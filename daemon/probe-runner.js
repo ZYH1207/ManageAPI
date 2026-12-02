@@ -3,8 +3,10 @@
  */
 import * as store from '../core/store.js'
 import * as inv from '../core/inventory.js'
+import * as bench from '../core/benchmark.js'
 import { probeModel } from '../core/probe.js'
 import { scoreOffers } from '../core/score.js'
+import { isFreeOffer } from '../core/free.js'
 import {
   isNonChatModel,
   isTransientError,
@@ -13,6 +15,7 @@ import {
   probeTimeoutMsOf,
   providerCooldowns,
   shouldProbeCache,
+  withFreeTargets,
 } from '../core/probe-policy.js'
 
 /**
@@ -30,6 +33,21 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, deep
     const wanted = new Set(offerIds)
     targets = targets.filter((o) => wanted.has(o.id))
   } else if (providerId) targets = targets.filter((o) => o.providerId === providerId)
+
+  // 免费池会用的行也要探：忽略名单只决定「比价页显不显示」，不该决定「探不探」
+  // （理由见 core/probe-policy.js 的 withFreeTargets）。不并进来的话，被忽略的
+  // 免费模型永远没有证据，免费页的闸门就永远停在「未探测」。
+  const benchmarks = await bench.readBenchmarks()
+  targets = withFreeTargets({
+    paid: targets,
+    all: inv.routeableOffers(db, { ignoreModels: false }),
+    benchmarks,
+  }).filter((offer) => {
+    if (offerId) return offer.id === offerId
+    if (Array.isArray(offerIds) && offerIds.length > 0) return offerIds.includes(offer.id)
+    if (providerId) return offer.providerId === providerId
+    return true
+  })
 
   const credentialFor = (offer) =>
     (offer.credentialId && db.credentials.find((c) => c.id === offer.credentialId)) ||

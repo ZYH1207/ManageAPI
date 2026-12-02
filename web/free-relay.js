@@ -334,6 +334,11 @@ export function renderFreeRelayPane({ offers = [], providers = [], crossPane = '
       const status = gate
         ? `<span class="badge warn" title="${esc(t(gate.why || gate.label))}">${esc(t(gate.label))}</span>`
         : `<span class="badge ok">${esc(t('可用'))}</span>`
+      // 闸门只说了「为什么不能用」，没给出口：以前想看它到底通不通只能跳到比价页去探。
+      // 免费页是自己的入口，探测按钮就该长在这里。
+      const probeBtn = `<button class="ghost tiny" data-act="probe-free" data-offer="${esc(offer.id)}" title="${esc(
+        t('真打一次请求：指纹、截断、计费，顺带量首字'),
+      )}">${esc(t('探测'))}</button>`
 
       return `
         <tr>
@@ -343,13 +348,18 @@ export function renderFreeRelayPane({ offers = [], providers = [], crossPane = '
           ${quotaCell(row, esc, t)}
           <td class="mono">${fp}</td>
           <td class="mono">${ttft}</td>
-          <td>${status}</td>
+          <td>${status} ${probeBtn}</td>
         </tr>`
     })
     .join('')
 
   return `
     ${stats}
+    <div style="display:flex;justify-content:flex-end;margin:0 0 8px">
+      <button class="ghost tiny" data-act="probe-free-all" title="${esc(
+        t('把这一页的免费模型逐个真打一遍，每条约 3~5 个请求'),
+      )}">${esc(t('探测全部免费模型'))}（${rows.length}）</button>
+    </div>
     <div class="table-wrap">
       <table>
         <thead><tr>

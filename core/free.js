@@ -62,6 +62,47 @@ export function splitOffers(offers, benchmarks = {}) {
 }
 
 /**
+ * 价目表里的一条模型，是不是「真零元」。
+ *
+ * 只认站点自己报的原价为 0：原价 0 乘任何倍率还是 0，所以这种模型在该分组里
+ * 无论怎么调价都免费。**不能**用解析后价格去反推——那需要倍率与基准价，
+ * 而同步阶段拿到的只有原价；也不设容差，0.000001 那种「看着像免费」的不算。
+ */
+export function isZeroPriceEntry(entry) {
+  if (!entry) return false
+  const mode = entry.billingMode || 'token'
+  const zero = (value) => value !== null && value !== undefined && Number(value) === 0
+  if (mode === 'per_call') return zero(entry.callPrice)
+  if (mode !== 'token') return false
+  return zero(entry.inPrice) && zero(entry.outPrice)
+}
+
+/**
+ * 从「分组 × 模型」的价目表里挑出所有真零元的模型，按分组归拢。
+ *
+ * 用来在同步时把免费模型补进台账：很多中转站的 `/v1/models` 对免费分组返回空
+ * （或干脆只列付费模型），价目表是唯一能看到「这组里到底有哪些免费模型」的地方。
+ *
+ * @param {Array<{name:string, group:string, inPrice:number|null, outPrice:number|null, callPrice?:number|null, billingMode?:string}>} byGroup
+ * @returns {Map<string, Array<{name:string, billingMode:string, callPrice:number|null}>>}
+ */
+export function zeroPriceModelsByGroup(byGroup = []) {
+  const out = new Map()
+  for (const entry of byGroup || []) {
+    const group = entry?.group ? String(entry.group) : ''
+    const name = entry?.name ? String(entry.name).trim() : ''
+    if (!group || !name) continue
+    if (!isZeroPriceEntry(entry)) continue
+    if (!out.has(group)) out.set(group, [])
+    const list = out.get(group)
+    // 同一分组里同名模型出现两遍（站点自己的价目表列重了）：留一条就够
+    if (list.some((m) => m.name === name)) continue
+    list.push({ name, billingMode: entry.billingMode || 'token', callPrice: entry.callPrice ?? null })
+  }
+  return out
+}
+
+/**
  * 解析客户端传来的模型名。
  *   'free/deepseek-v4.1-flash' → { isFree: true,  model: 'deepseek-v4.1-flash' }
  *   'deepseek-v4.1-flash'      → { isFree: false, model: 'deepseek-v4.1-flash' }

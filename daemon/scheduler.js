@@ -12,8 +12,9 @@
 import * as store from '../core/store.js'
 import * as inv from '../core/inventory.js'
 import * as fxLib from '../core/fx.js'
+import * as bench from '../core/benchmark.js'
 import { scoreOffers } from '../core/score.js'
-import { providerCooldowns } from '../core/probe-policy.js'
+import { providerCooldowns, withFreeTargets } from '../core/probe-policy.js'
 
 const MAX_PER_TICK = 10
 const CHECK_INTERVAL_MS = 60000
@@ -79,7 +80,13 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, logger =
     // 到期候选只用「在役」供给（未下线/站点未暂停/未忽略）——与 runProbes 同口径。
     // 此前直接对全量 db.offers 取前 10 个：下线行永久留在库前部且 lastProbeAt
     // 不更新，一旦占满名额，每轮探测 0 个目标，在役供给被饿死、评分陆续过期
-    const routable = inv.routeableOffers(db)
+    const routable = withFreeTargets({
+      // 免费池故意不看忽略名单，所以被忽略的免费模型也要有探测排期——
+      // 与 runProbes 用同一个合并口径，免得「手动能探、定时不探」
+      paid: inv.routeableOffers(db),
+      all: inv.routeableOffers(db, { ignoreModels: false }),
+      benchmarks: await bench.readBenchmarks(),
+    })
     if (routable.length === 0) return
 
     const scores = scoreOffers(db.probes, db.traffic, {

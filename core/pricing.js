@@ -9,6 +9,8 @@
  */
 
 import { ensureFx } from './fx.js'
+// 谷/峰比：手填价的谷价按基准价条目折算，口径只在这一处（core/peak.js）
+import { offPeakRatioOf, peakBasisOf } from './peak.js'
 // 币种只有一个真源（currency.js 零 import，不会成环）
 import { normalizeCurrency } from './currency.js'
 // 流量画像：输入占比与缓存命中率，用来算「期望成本」
@@ -45,22 +47,117 @@ export function resolveOfferPrice(offer, benchmarks = {}) {
   const wantsRatio = offer.pricingMode === 'ratio'
   if (wantsRatio && Number.isFinite(ratio) && ratio > 0 && base) {
     const scale = (v) => (v === null || v === undefined ? null : Number(v) * ratio)
+    const basisInfo = peakBasisOf(offer, base)
+    // 用户的计费模型：不分峰谷的站就是「峰价 × 倍率」一路到底，
+    // 只有真按峰谷计费的站才有两档。所以没有证据时一律单档，
+    // 宁可少显示一行谷价，也不要给每个模型都编一个谷价（2026-11-30 反馈）。
+    const useOff = basisInfo.basis === 'offpeak'
+    // 倍率行同样可能是「站点拿谷价当基准价挂出来」：峰价 = 谷价 × (1/谷峰比)。
+    // 系数只用于界面提示「0.09 ×2」，不改库里的 siteRatio。
+    const ratioOffRatio = offPeakRatioOf(base)
+    const ratioPeakFactor =
+      basisInfo.basis === 'offpeak' && ratioOffRatio !== null && ratioOffRatio > 0 && ratioOffRatio < 1
+        ? Math.round((1 / ratioOffRatio) * 1000) / 1000
+        : 1
     return {
       inPrice: scale(base.in),
       outPrice: scale(base.out),
-      // 峰谷：基准价里有空闲价就一起换算，仅供展示，不参与排序
-      offPeakInPrice: scale(base.offPeakIn),
-      offPeakOutPrice: scale(base.offPeakOut),
+      offPeakInPrice: useOff ? scale(base.offPeakIn) : null,
+      offPeakOutPrice: useOff ? scale(base.offPeakOut) : null,
+      peakBasis: basisInfo.basis,
+      peakBasisSource: basisInfo.source,
+      // 判定依据（site-offpeak / custom-base / unknown…）：界面只在「判不了」时给出修正入口
+      peakBasisEvidence: basisInfo.evidence || null,
+      peakFactor: ratioPeakFactor,
       // 倍率口径的币种 = 基准价的币种：价格是由基准价乘出来的，不是站点报价
       currency: normalizeCurrency(base.currency),
       source: 'ratio',
     }
   }
+  // 手填价同样可能是峰谷价：站点一般只报峰价，谷价按基准价条目的「谷/峰比」
+  // 折算（offPeakIn / in）——这样只要在基准价表里把空闲价填上，所有手填行
+  // 也能立刻算出谷价，不用逐条补绝对价。offer 上显式存过绝对谷价就以它为准。
+  const manualIn = offer.inPrice === null || offer.inPrice === undefined || offer.inPrice === '' ? null : Number(offer.inPrice)
+  const manualOut = offer.outPrice === null || offer.outPrice === undefined || offer.outPrice === '' ? null : Number(offer.outPrice)
+  const baseOffPeakRatio = offPeakRatioOf(base)
+  const explicitOffIn = Number(offer.siteBaseOffPeakIn)
+  const explicitOffOut = Number(offer.siteBaseOffPeakOut)
+  const hasExplicitOff =
+    (Number.isFinite(explicitOffIn) && explicitOffIn > 0) ||
+    (Number.isFinite(explicitOffOut) && explicitOffOut > 0)
+  const basisInfo = peakBasisOf(offer, base)
+  // 站点价目表里直接给了谷价绝对值的，等价于「标价是峰价」这条证据
+  const basis = basisInfo.basis === 'none' && hasExplicitOff ? 'peak' : basisInfo.basis
+  const ratioOk =
+    baseOffPeakRatio !== null && Number.isFinite(baseOffPeakRatio) && baseOffPeakRatio > 0 && baseOffPeakRatio < 1
+  // 等效倍率系数：标价是谷价时，真实倍率 = 站点倍率 × (峰价/谷价)。
+  // 库里不改 siteRatio（那是站点账面值），只把系数带出去给界面显示「0.09 ×2」。
+  const peakFactor = basis === 'offpeak' && ratioOk ? Math.round((1 / baseOffPeakRatio) * 1000) / 1000 : 1
+  // 手填的绝对谷价（价目表里「谷价（入/出）」两列）：优先级最高。
+  // 用户亲眼看过站点价格页，比我们从原价比对推出来的准；有了它就不用再猜峰/谷比。
+  const listOffIn = Number(offer.offPeakIn)
+  const listOffOut = Number(offer.offPeakOut)
+  const hasListOff =
+    manualIn !== null &&
+    Number.isFinite(listOffIn) &&
+    listOffIn > 0 &&
+    Number.isFinite(listOffOut) &&
+    listOffOut > 0
+  if (hasListOff) {
+    return {
+      inPrice: manualIn,
+      outPrice: manualOut,
+      offPeakInPrice: listOffIn,
+      offPeakOutPrice: listOffOut,
+      peakBasis: 'peak',
+      peakBasisSource: 'manual',
+      peakBasisEvidence: 'manual-offpeak-price',
+      // 标价是峰价、谷价是手填的：峰/谷比反过来给界面算「×N」用
+      peakFactor: manualIn > 0 ? Math.round((manualIn / listOffIn) * 1000) / 1000 : 1,
+      currency: normalizeCurrency(offer.currency),
+      source: 'manual',
+    }
+  }
+  // 库里 inPrice/outPrice 一律按**峰价**理解（用户定的规矩：有峰谷就填峰价）。
+  // 只有「这家站确实分峰谷」才折出谷价：basis === 'offpeak'（站点标价是谷价 ⇒ 该站按时段收费），
+  // 谷价 = 峰价 × 基准价的谷/峰比；basis === 'peak' 是单档价（秋 2/8），没有谷价。
+  // 站点/用户明确给过绝对谷价的，走上面的 hasListOff 分支，优先。
+  if ((basis === 'peak' || basis === 'offpeak') && manualIn !== null) {
+    const foldOff = basis === 'offpeak' && ratioOk
+    return {
+      inPrice: manualIn,
+      outPrice: manualOut,
+      offPeakInPrice: foldOff ? manualIn * baseOffPeakRatio : null,
+      offPeakOutPrice: foldOff && manualOut !== null ? manualOut * baseOffPeakRatio : null,
+      peakBasis: 'peak',
+      peakBasisSource: basisInfo.source,
+      peakBasisEvidence: basisInfo.evidence || null,
+      peakFactor: 1,
+      currency: normalizeCurrency(offer.currency),
+      source: 'manual',
+    }
+  }
+  // 说它是谷价、却查不到谷/峰比：不能瞎除，退回「只有一个价」
+  const noneBasis = basis === 'offpeak'
   return {
-    inPrice: offer.inPrice === null || offer.inPrice === undefined || offer.inPrice === '' ? null : Number(offer.inPrice),
-    outPrice: offer.outPrice === null || offer.outPrice === undefined || offer.outPrice === '' ? null : Number(offer.outPrice),
-    offPeakInPrice: null,
-    offPeakOutPrice: null,
+    inPrice: manualIn,
+    outPrice: manualOut,
+    offPeakInPrice:
+      noneBasis
+        ? null
+        : Number.isFinite(explicitOffIn) && explicitOffIn > 0
+          ? explicitOffIn
+          : null,
+    offPeakOutPrice:
+      noneBasis
+        ? null
+        : Number.isFinite(explicitOffOut) && explicitOffOut > 0
+          ? explicitOffOut
+          : null,
+    peakBasis: noneBasis ? 'none' : basis,
+    peakBasisSource: noneBasis ? 'auto' : basisInfo.source,
+    peakBasisEvidence: basisInfo.evidence || null,
+    peakFactor: 1,
     // 手填价的币种：落价时由 inventory 按站点价目表写好（core/currency.js），
     // 这里只做归一化——缺字段/脏值一律当美元
     currency: normalizeCurrency(offer.currency),
@@ -128,6 +225,8 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
       outCnyPerMtok: null,
       blendedCnyPerMtok: null,
       offPeakBlendedCnyPerMtok: null,
+      offPeakBlendedUsdPerMtokExpected: null,
+      offPeakBlendedCnyPerMtokExpected: null,
       // 按次供给没有「每百万 token」概念，期望口径同样为空（保持字段齐整）
       inUsdPerMtokEffective: null,
       blendedUsdPerMtokExpected: null,
@@ -193,6 +292,21 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
           cacheDiscount: cp.cacheDiscount,
           cacheDiscountEnabled: cp.cacheDiscountEnabled,
         })
+  // 谷段也要走同一条期望成本折算（真实输入占比 + 缓存折扣）。
+  // 否则会拿「谷价 × 25/75 老权重」去比「峰价 × 实测占比」，两种口径混着比必错：
+  // 实测 INAI 谷段算出来比峰段还贵，就是因为一边折了缓存、一边没折。
+  const offPeakExpectedBlend =
+    !hasOffPeak || cp.mode === 'legacy'
+      ? offPeakBlendedUsdPerMtok
+      : blendedWithProfile({
+          inUsdPerMtok: offPeakInUsd ?? inUsdPerMtok,
+          outUsdPerMtok: offPeakOutUsd ?? outUsdPerMtok,
+          inputShare: share,
+          hitRate: cacheHitRate,
+          cacheDiscount: cp.cacheDiscount,
+          cacheDiscountEnabled: cp.cacheDiscountEnabled,
+        })
+
   const profileUsed = {
     mode: cp.mode,
     inputShare: share,
@@ -225,6 +339,10 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
     offPeakInUsdPerMtok: offPeakInUsd,
     offPeakOutUsdPerMtok: offPeakOutUsd,
     offPeakBlendedUsdPerMtok,
+    // 谷段的期望成本（与峰段同一口径）：决策页「按时段价排序」用它，
+    // 不要用上面那个老权重的 blended，两者不可比
+    offPeakBlendedUsdPerMtokExpected: offPeakExpectedBlend,
+    offPeakBlendedCnyPerMtokExpected: toCny(offPeakExpectedBlend),
     // ---- 期望成本口径（排序用它）
     inUsdPerMtokEffective: profileInEffective,
     blendedUsdPerMtokExpected: expectedBlend,
@@ -233,9 +351,18 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
     // 展示用的人民币值（只影响显示，不参与排序）
     inCnyPerMtok: toCny(inUsdPerMtok),
     outCnyPerMtok: toCny(outUsdPerMtok),
+    // 谷段的输入/输出单价：比价页谷段要跟「综合成本」同口径，不能只换综合价、
+    // 入出价还挂着峰价，否则一行里两个时段混着看
+    offPeakInCnyPerMtok: toCny(offPeakInUsd),
+    offPeakOutCnyPerMtok: toCny(offPeakOutUsd),
     blendedCnyPerMtok: toCny(blendedUsdPerMtok),
     offPeakBlendedCnyPerMtok: toCny(offPeakBlendedUsdPerMtok),
     hasOffPeak,
+    // 这条供给的峰谷口径：none 不分峰谷 / peak 标价是峰价 / offpeak 标价是谷价
+    peakBasis: resolved.peakBasis || 'none',
+    peakBasisSource: resolved.peakBasisSource || 'auto',
+    peakBasisEvidence: resolved.peakBasisEvidence || null,
+    peakFactor: resolved.peakFactor || 1,
     complete,
   }
 }
@@ -246,12 +373,12 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
  * 不可信的供给仍然列出（价格信息本身有用），但不参与「最便宜」与价差的判定，
  * 否则会和 headline、路由的选择打架。
  */
-export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = () => true) {
+export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = () => true, profile = {}) {
   const groups = new Map()
   const unpriced = []
 
   for (const offer of offers) {
-    const cost = offerCost(offer, settings, benchmarks)
+    const cost = offerCost(offer, settings, benchmarks, profile)
     const row = { offer, cost }
     // 按次计费：有单价的进正常分组（前端显示「/次」、不参与按 token 的
     // 最便宜判定——量纲不同没法比），没填单价的才算未定价
@@ -325,9 +452,19 @@ export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = 
         offPeakBlendedUsdPerMtok: r.cost.offPeakBlendedUsdPerMtok,
         inCnyPerMtok: r.cost.inCnyPerMtok,
         outCnyPerMtok: r.cost.outCnyPerMtok,
+        offPeakInCnyPerMtok: r.cost.offPeakInCnyPerMtok,
+        offPeakOutCnyPerMtok: r.cost.offPeakOutCnyPerMtok,
         blendedCnyPerMtok: r.cost.blendedCnyPerMtok,
+        blendedCnyPerMtokExpected: r.cost.blendedCnyPerMtokExpected,
         offPeakBlendedCnyPerMtok: r.cost.offPeakBlendedCnyPerMtok,
+        offPeakBlendedCnyPerMtokExpected: r.cost.offPeakBlendedCnyPerMtokExpected,
         hasOffPeak: r.cost.hasOffPeak,
+        // 峰谷口径：解析结果（none/peak/offpeak）+ 用户声明的原始值（auto 表示跟随推断）
+        peakBasis: r.cost.peakBasis || 'none',
+        peakBasisDeclared: r.offer.peakBasis || 'auto',
+        peakBasisSource: r.cost.peakBasisSource || 'auto',
+        peakBasisEvidence: r.cost.peakBasisEvidence || null,
+        peakFactor: r.cost.peakFactor || 1,
         complete: r.cost.complete,
         trusted: isTrusted(r.offer.id),
         isCheapest: r.offer.id === cheapestId,
@@ -356,8 +493,8 @@ export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = 
  * 价差只统计 isTrusted 的供给——否则会把「便宜但不可用」的站算进去，
  * 和 headline 的口径不一致，用户会觉得两个数对不上。
  */
-export function summarize(offers, settings = {}, benchmarks = {}, isTrusted = () => true) {
-  const { ranked, unpriced } = rankByModel(offers, settings, benchmarks, isTrusted)
+export function summarize(offers, settings = {}, benchmarks = {}, isTrusted = () => true, profile = {}) {
+  const { ranked, unpriced } = rankByModel(offers, settings, benchmarks, isTrusted, profile)
 
   const spreads = []
   // 倍数口径：最贵 ÷ 最便宜。和「省百分之多少」是两回事——

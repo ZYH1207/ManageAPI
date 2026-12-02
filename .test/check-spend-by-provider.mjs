@@ -1,6 +1,8 @@
 /**
- * 概览图按站点拆分花费（纯函数，不联网）：
- * spendSeries 的每一天都要带 byProvider，否则「各站花费堆叠柱」画不出来。
+ * 概览图花费（纯函数，不联网）：
+ *   - spendSeries 是「站点账单」口径：和「真实花费」卡同一份数据，合计必须相等；
+ *   - spendEstimateSeries 是 token 估算口径：只给监控页对数，不进图表。
+ * 两个口径以前混用，图上「花费合计」和卡片差 2 倍多，这里锁死。
  *
  * 用法：node .test/check-spend-by-provider.mjs
  */
@@ -19,6 +21,10 @@ const today = new Date()
 const pad = (n) => String(n).padStart(2, '0')
 const dayKey = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`
 
+const bill = (cost, requests = 1) => ({
+  [dayKey]: { actualCost: cost, totalCost: cost * 4, requests, fetchedAt: new Date().toISOString(), truncated: false, at: new Date().toISOString() },
+})
+
 const db = {
   settings: { fx: { rates: { CNY: 7 } }, blendInputWeight: 0.25 },
   providers: [
@@ -29,7 +35,15 @@ const db = {
     { id: 'oa', providerId: 'pa', modelKey: 'm', upstreamName: 'm', pricingMode: 'manual', inPrice: 2, outPrice: 8, priceUnit: 'per_mtok', currency: 'CNY' },
     { id: 'ob', providerId: 'pb', modelKey: 'm', upstreamName: 'm', pricingMode: 'manual', inPrice: 2, outPrice: 8, priceUnit: 'per_mtok', currency: 'CNY' },
   ],
-  monitor: { balance: [], rates: [], announcements: [], alerts: [], runs: [], snapshot: {} },
+  monitor: {
+    balance: [],
+    rates: [],
+    announcements: [],
+    alerts: [],
+    runs: [],
+    snapshot: {},
+    siteSpend: { pa: bill(0.3, 4), pb: bill(0.7, 6) },
+  },
   credentials: [],
   manualOrder: {},
 }
@@ -46,22 +60,35 @@ const usageData = {
 const view = buildMonitorView(db, { usageData, benchmarks: {}, days: 1 })
 const point = view.spendSeries[0]
 
-console.log('[1] spendSeries 带按站点拆分')
+console.log('[1] 图表花费 = 站点账单，且按站点拆分')
 {
-  ok(Boolean(point.byProvider), 'byProvider 存在')
-  ok(point.byProvider.pa === 2, `甲站 ¥2（实际 ${point.byProvider.pa}）`)
-  ok(point.byProvider.pb === 8, `乙站 ¥8（实际 ${point.byProvider.pb}）`)
-  ok(point.cny === 10, `合计 ¥10（实际 ${point.cny}）`)
+  ok(point.byProvider.pa === 0.3, `甲站 ¥0.3（实际 ${point.byProvider.pa}）`)
+  ok(point.byProvider.pb === 0.7, `乙站 ¥0.7（实际 ${point.byProvider.pb}）`)
+  ok(point.cny === 1, `合计 ¥1（实际 ${point.cny}）`)
   ok(Object.keys(point.byProvider).length === 2, '两站各自独立，不合并')
 }
 
-console.log('[2] 没有用量的站不出现在拆分里')
+console.log('[2] 图表合计 == 概览卡「真实花费」今日合计')
+{
+  const cardToday = Object.values(view.siteSpend.byProvider).reduce((sum, row) => sum + (row.today || 0), 0)
+  ok(Math.abs(cardToday - point.cny) < 1e-9, `卡片今日 ${cardToday.toFixed(4)} / 图上今日 ${point.cny}`)
+}
+
+console.log('[3] 估算口径单独放 spendEstimateSeries，不进图表')
+{
+  const est = view.spendEstimateSeries[0]
+  ok(est && Number.isFinite(est.cny) && est.cny > 0, `估算合计有数（${est && est.cny}）`)
+  ok(point.cny !== undefined && est !== point, '两个数组不是同一个对象')
+  ok(est.byProvider.pa !== undefined && est.byProvider.pb !== undefined, '估算也按站点拆分')
+}
+
+console.log('[4] 没有账单的站不出现在图表里')
 {
   const empty = buildMonitorView(
     { ...db, providers: [...db.providers, { id: 'pc', name: '丙站', currency: 'CNY' }] },
     { usageData, benchmarks: {}, days: 1 },
   ).spendSeries[0]
-  ok(!('pc' in (empty.byProvider || {})), '丙站没有用量 → 不进 byProvider')
+  ok(!('pc' in (empty.byProvider || {})), '丙站没有账单 → 不进 byProvider')
 }
 
 console.log('')

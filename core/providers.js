@@ -362,13 +362,33 @@ export async function fetchAvailableChannels({ baseUrl, adminToken, timeoutMs = 
 
   const groups = []
   const models = []
+  const byGroup = []
+  // 站方给的是「每 token 单价」，界面用「每百万 token」，乘 1e6。
+  // 0.8e-6 * 1e6 在浮点下是 0.7999999999999999，所以统一收敛到 6 位。
+  const perM = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 1e6 * 1e6) / 1e6)
   for (const channel of channels) {
     if (!channel || typeof channel !== 'object') continue
     for (const platform of channel.platforms || []) {
+      // 先把这个 platform 下的模型摊平一次，再按分组复制——
+      // 以前只 push 到扁平的 models，分组归属就丢了，于是「同一模型在不同分组
+      // 不同原价」只能靠猜（byGroup 为空时落价退回全站价）
+      const platformModels = (platform.supported_models || [])
+        .filter((model) => model?.name)
+        .map((model) => {
+          const p = model.pricing || {}
+          return {
+            name: String(model.name),
+            platform: platform.platform || null,
+            inPrice: perM(p.input_price),
+            outPrice: perM(p.output_price),
+            cacheReadPrice: perM(p.cache_read_price),
+          }
+        })
       for (const group of platform.groups || []) {
         if (!group?.name) continue
+        const name = String(group.name)
         groups.push({
-          name: String(group.name),
+          name,
           rate: group.rate_multiplier === null || group.rate_multiplier === undefined
             ? null
             : Number(group.rate_multiplier),
@@ -377,25 +397,13 @@ export async function fetchAvailableChannels({ baseUrl, adminToken, timeoutMs = 
           platform: platform.platform || null,
           channel: channel.name || null,
         })
+        for (const model of platformModels) byGroup.push({ ...model, group: name })
       }
-      for (const model of platform.supported_models || []) {
-        if (!model?.name) continue
-        const p = model.pricing || {}
-        // 站方给的是「每 token 单价」，界面用「每百万 token」，乘 1e6。
-        // 0.8e-6 * 1e6 在浮点下是 0.7999999999999999，所以统一收敛到 6 位。
-        const perM = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 1e6 * 1e6) / 1e6)
-        models.push({
-          name: String(model.name),
-          platform: platform.platform || null,
-          inPrice: perM(p.input_price),
-          outPrice: perM(p.output_price),
-          cacheReadPrice: perM(p.cache_read_price),
-        })
-      }
+      models.push(...platformModels)
     }
   }
 
-  return { groups, models, raw: payload }
+  return { groups, models, byGroup, raw: payload }
 }
 
 /**
@@ -845,7 +853,13 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
     try {
       const result = await fetchAvailableChannels({ baseUrl, adminToken })
       if (result.groups.length > 0 || result.models.length > 0) {
-        return { groups: result.groups, models: result.models, byGroup: [], source: 'channels' }
+        // byGroup 也一并给出去：同一模型在不同分组原价不同，缺了它落价只能退回全站价
+        return {
+          groups: result.groups,
+          models: result.models,
+          byGroup: result.byGroup || [],
+          source: 'channels',
+        }
       }
     } catch (error) {
       channelError = error

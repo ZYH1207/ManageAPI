@@ -61,18 +61,58 @@ export function decisionModeMeta(value) {
 
 const INF = Number.POSITIVE_INFINITY
 
+/** 时段口径：'peak' 峰价（默认，等同历史行为）| 'offpeak' 谷价（此刻正是谷段时） */
+const offSlot = (slot) => String(slot || 'peak').toLowerCase() === 'offpeak'
+
+/** 成本口径：'conservative' 保守（不假设缓存命中，默认）| 'measured' 实测（按缓存命中率折算） */
+const measuredBasis = (basis) => String(basis || 'conservative').toLowerCase() === 'measured'
+
+/**
+ * 参与比较的名义单价。
+ *
+ * basis='measured' 用「按缓存命中率折算后的实付价」，否则用保守价。
+ * 两种口径必须由**同一个来源**决定（settings.costBasis），页面和网关不能各选各的——
+ * 否则又会出现「表格第 1 行最便宜，网关却选了第 7 行」这种自相矛盾的画面。
+ */
+function priceOf(candidate, slot, basis) {
+  const measured = measuredBasis(basis)
+  if (offSlot(slot)) {
+    if (measured && Number.isFinite(candidate?.priceMeasuredOffUsd)) return candidate.priceMeasuredOffUsd
+    if (Number.isFinite(candidate?.priceOffUsd)) return candidate.priceOffUsd
+  }
+  if (measured && Number.isFinite(candidate?.priceMeasuredUsd)) return candidate.priceMeasuredUsd
+  return Number.isFinite(candidate?.priceUsd) ? candidate.priceUsd : INF
+}
+
+/** 参与比较的有效成本（价格 ÷ 质量）：时段与成本口径同理。 */
+function effectiveOf(candidate, slot, basis) {
+  const measured = measuredBasis(basis)
+  if (offSlot(slot)) {
+    if (measured && Number.isFinite(candidate?.effectiveMeasuredOffUsd)) return candidate.effectiveMeasuredOffUsd
+    if (Number.isFinite(candidate?.effectiveOffUsd)) return candidate.effectiveOffUsd
+  }
+  if (measured && Number.isFinite(candidate?.effectiveMeasuredUsd)) return candidate.effectiveMeasuredUsd
+  return Number.isFinite(candidate?.effectiveUsd) ? candidate.effectiveUsd : INF
+}
+
 /**
  * 参与排序的键（升序）。返回数组是为了让「质量档」能表达词典序：
  * 先按 -quality，再按价格。
  *
- * @param {{priceUsd?:number|null, quality?:number|null, effectiveUsd?:number|null}} candidate
+ * slot：'offpeak' 时价格取谷价（只有分时段计价的站有，其它站回落峰价）。
+ * basis：'measured' 时价格取「按缓存命中率折算后的实付价」，否则取保守价。
+ * 网关与决策页必须传同一个 slot / basis，否则「页面第 1 行」和「网关会调谁」又是一对打架的答案。
+ *
+ * @param {{priceUsd?:number|null, quality?:number|null, effectiveUsd?:number|null, priceOffUsd?:number|null, effectiveOffUsd?:number|null, priceMeasuredUsd?:number|null, effectiveMeasuredUsd?:number|null, priceMeasuredOffUsd?:number|null, effectiveMeasuredOffUsd?:number|null}} candidate
  * @param {string} mode
+ * @param {'peak'|'offpeak'|string} [slot]
+ * @param {'conservative'|'measured'|string} [basis]
  * @returns {number[]}
  */
-export function orderKey(candidate, mode) {
-  const price = Number.isFinite(candidate?.priceUsd) ? candidate.priceUsd : INF
+export function orderKey(candidate, mode, slot = 'peak', basis = 'conservative') {
+  const price = priceOf(candidate, slot, basis)
   const quality = Number.isFinite(candidate?.quality) ? candidate.quality : null
-  const effective = Number.isFinite(candidate?.effectiveUsd) ? candidate.effectiveUsd : INF
+  const effective = effectiveOf(candidate, slot, basis)
   switch (normalizeDecisionMode(mode)) {
     case 'price':
       return [price]
@@ -85,9 +125,9 @@ export function orderKey(candidate, mode) {
 }
 
 /** 按档位比较两个候选（升序，排在前面的返回负数）。 */
-export function compareByMode(a, b, mode) {
-  const ka = orderKey(a, mode)
-  const kb = orderKey(b, mode)
+export function compareByMode(a, b, mode, slot = 'peak', basis = 'conservative') {
+  const ka = orderKey(a, mode, slot, basis)
+  const kb = orderKey(b, mode, slot, basis)
   const len = Math.max(ka.length, kb.length)
   for (let i = 0; i < len; i += 1) {
     const va = ka[i] ?? 0
@@ -103,13 +143,17 @@ export function compareByMode(a, b, mode) {
  * 否则用户看到的数字和排名顺序对不上。
  * @returns {number|null}
  */
-export function sortValueOf(candidate, mode) {
+export function sortValueOf(candidate, mode, slot = 'peak', basis = 'conservative') {
   switch (normalizeDecisionMode(mode)) {
-    case 'price':
-      return Number.isFinite(candidate?.priceUsd) ? candidate.priceUsd : null
+    case 'price': {
+      const p = priceOf(candidate, slot, basis)
+      return Number.isFinite(p) && p !== INF ? p : null
+    }
     case 'quality':
       return Number.isFinite(candidate?.quality) ? candidate.quality : null
-    default:
-      return Number.isFinite(candidate?.effectiveUsd) ? candidate.effectiveUsd : null
+    default: {
+      const v = effectiveOf(candidate, slot, basis)
+      return Number.isFinite(v) && v !== INF ? v : null
+    }
   }
 }

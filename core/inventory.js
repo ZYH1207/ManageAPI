@@ -12,6 +12,7 @@ import * as providers from './providers.js'
 import { declaredPriceCurrency, normalizeCurrency } from './currency.js'
 // 速度样本的保留条数与分档口径集中在 speed-profile.js，避免两处各写一个常数
 import { SPEED_SAMPLE_KEEP } from './speed-profile.js'
+import { peakBasisOf, peakFactorOf } from './peak.js'
 
 // 站点价目表的币种：落价时由调用方透传，读的时候也从这里取，写读同一个函数
 export { declaredPriceCurrency, currencyOf, inferSiteCurrency } from './currency.js'
@@ -604,6 +605,121 @@ export async function syncOffers(providerId, credentialId, models, group = '') {
 }
 
 /**
+ * 把「真零元」的模型补进某个分组，并把该组里价目表已经不再列出的旧行标下线。
+ *
+ * 为什么单独一个函数：`syncOffers` 只认 Key 的 `/v1/models`，而很多中转站对
+ * 免费分组的 `/v1/models` 返回空列表——那些模型只出现在价目表里。光靠列表同步，
+ * 免费页会永远停在「本站原先那几个、现在可能已经不存在」的行上。
+ *
+ * 与 `syncOffers` 的分工：
+ *   - 这里只处理零元模型（价格由价目表定死为 0），不碰付费模型
+ *   - 顺手把价格对齐成 0，新行不会以「未定价」挂在比价页
+ *   - 组内下线只在该组价目表非空时做，避免站点抽风（空价目表）把整组误杀
+ *
+ * @param {string} providerId
+ * @param {{credentialId?:string|null, group?:string, zeroModels?:Array<{name:string,billingMode?:string,callPrice?:number|null}>, listedModels?:string[]}} opts
+ *   listedModels 是该分组价目表里出现过的**全部**模型名（含付费的），用来判断「还在不在」
+ * @returns {Promise<{added:number, revived:number, repriced:number, delisted:number}>}
+ */
+export async function adoptFreeOffers(
+  providerId,
+  { credentialId = null, group = '', zeroModels = [], listedModels = [] } = {},
+) {
+  return mutate((db) => {
+    const provider = db.providers.find((p) => p.id === providerId)
+    if (!provider) throw new Error(`站点不存在：${providerId}`)
+    const siteCurrency = declaredPriceCurrency(provider) || normalizeCurrency(provider.currency)
+    const g = normalizeGroup(group)
+    const keyed = new Map(
+      db.offers
+        .filter((o) => o.providerId === providerId)
+        .map((o) => [offerKey(o.group, o.upstreamName), o]),
+    )
+
+    let added = 0
+    let revived = 0
+    let repriced = 0
+    const want = new Set()
+
+    for (const model of zeroModels || []) {
+      const upstreamName = String(model?.name || '').trim()
+      if (!upstreamName) continue
+      const key = offerKey(g, upstreamName)
+      want.add(key)
+      const perCall = (model.billingMode || 'token') === 'per_call'
+      let row = keyed.get(key)
+      if (!row) {
+        row = {
+          id: newId('o'),
+          providerId,
+          credentialId: credentialId || null,
+          upstreamName,
+          modelKey: normalizeModelKey(upstreamName),
+          group: g,
+          inPrice: 0,
+          outPrice: 0,
+          ratio: null,
+          siteRatio: null,
+          ratioSource: null,
+          pricingMode: 'manual',
+          benchmarkKey: null,
+          currency: siteCurrency,
+          currencySource: 'site',
+          // 按次计费的模型把「每次 0 元」放 inPrice，见 core/free.js isFreeOffer
+          priceUnit: perCall ? 'per_call' : 'per_mtok',
+          listedAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        db.offers.push(row)
+        keyed.set(key, row)
+        added += 1
+        continue
+      }
+      if (row.delistedAt) {
+        delete row.delistedAt
+        row.listedAt = nowIso()
+        revived += 1
+      }
+      // 价目表说是 0 就是 0：这行是我们按价目表认领的免费供给，
+      // 价格不该由别处（手填/倍率落价）盖成非零，否则免费页会漏掉它
+      const nextUnit = perCall ? 'per_call' : 'per_mtok'
+      if (
+        Number(row.inPrice) !== 0 ||
+        Number(row.outPrice) !== 0 ||
+        row.pricingMode !== 'manual' ||
+        row.priceUnit !== nextUnit
+      ) {
+        row.inPrice = 0
+        row.outPrice = 0
+        row.ratio = null
+        row.pricingMode = 'manual'
+        row.priceUnit = nextUnit
+        row.updatedAt = nowIso()
+        repriced += 1
+      }
+    }
+
+    // 覆盖「本站原先已经不存在的免费模型」：同组里价目表不再列出的旧行标下线。
+    // 价目表为空说明这次没读到，宁可不动——误杀比漏标更难解释
+    let delisted = 0
+    const listed = new Set((listedModels || []).map((n) => normalizeModelKey(n)))
+    if (listed.size > 0) {
+      for (const offer of db.offers) {
+        if (offer.providerId !== providerId) continue
+        if (normalizeGroup(offer.group) !== g) continue
+        if (offer.delistedAt) continue
+        if (listed.has(normalizeModelKey(offer.upstreamName))) continue
+        offer.delistedAt = nowIso()
+        offer.updatedAt = nowIso()
+        delisted += 1
+      }
+    }
+
+    return { added, revived, repriced, delisted }
+  })
+}
+
+/**
  * 同一个模型在不同分组下的价格和降智程度可能完全不同
  * （特价池 / Pro 号池 / 企业通道），所以支持复制一条出来单独填。
  */
@@ -843,11 +959,18 @@ export async function recordProbe(record) {
  * 把币种写对——广场/channels 不带币种字段，以前这里猜 'CNY'，美元标价站的价
  * 会被当成人民币，`offerCost` 再除一次汇率，比价直接便宜 6.68 倍。
  */
-export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, currency, benchCurrency }) {
+export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, currency, benchCurrency, bench = null, groupPeakEnabled = null }) {
   const siteRatio = typeof rate === 'number' ? rate : null
   // 调用方没给（站点还没声明也没推断出来）就沿用这条供给自己的币种：
   // 存量数据里币种本来就是对的，不能被一个默认值静默翻转
   const siteCurrency = currency ? normalizeCurrency(currency) : normalizeCurrency(offer.currency)
+  // 站点对「这个分组分不分峰谷」的声明，跟着每次落价一起刷新：
+  // null = 没说，交给 peak.js 按原价推断；false = 明确不分，标价即唯一价
+  if (groupPeakEnabled !== null && groupPeakEnabled !== undefined) {
+    offer.sitePeakEnabled = Boolean(groupPeakEnabled)
+  } else if (offer.sitePeakEnabled === undefined) {
+    offer.sitePeakEnabled = null
+  }
 
   // 缓存读价跟着同一次落价一起写：命中缓存的部分按它计费（通常只有输入价的 1/10），
   // 不写的话花费只能按输入全价算，缓存占比高的用户会被高估好几倍
@@ -926,6 +1049,16 @@ export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, curr
       // 记下站点原价，供倍率变化时重算（见 setGroupRatio）
       offer.siteBaseIn = Number(sitePrice.inPrice)
       offer.siteBaseOut = Number(sitePrice.outPrice)
+      // 站点标价到底是峰价还是谷价：拿站点原价对基准价的两档价比一遍。
+      // 挂谷价的站（INAI 1/4）等效倍率 = 0.09 × 2；只记派生系数，绝不动 siteRatio
+      // （那是站点账面值，改了和站点后台对不上，且基价一变就要重算）。
+      // 注意：站点的 peak_rate_enabled 声明不可信（Fox 全 false 但价格页写 ×2），
+      // 这里只按原价与官方两档价比对，见 peak.js。
+      const peakInfo = peakBasisOf(offer, bench)
+      offer.peakBasis = peakInfo.basis
+      offer.peakBasisEvidence = peakInfo.evidence
+      offer.peakFactor = peakFactorOf(offer, bench, peakInfo)
+      offer.peakBasisAt = new Date().toISOString()
       offer.currency = siteCurrency
       offer.currencySource = 'site'
       if (sitePrice.cacheReadPrice != null) {

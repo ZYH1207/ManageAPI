@@ -2,6 +2,7 @@
  * 探测策略：哪些「失败」值得立刻再试一次，哪些供给根本不该用 chat 探针，
  * 以及探测超时该给多长。都是纯函数，方便单独测。
  */
+import { isFreeOffer } from './free.js'
 
 /** 探测超时下限：真实请求里 prompt 可以到 20 万 token、TTFT 能到 90 秒，
  *  45 秒的超时会把「忙」判成「死」。低于这个数一律按它算。 */
@@ -22,6 +23,24 @@ export function isTransientError(message) {
   if (!text) return false
   if (DEFINITE_RE.test(text)) return false
   return TRANSIENT_RE.test(text)
+}
+
+/**
+ * 探测目标池 = 在役供给 ∪ 免费池会用的供给。
+ *
+ * 免费池故意不看「忽略模型」名单（`daemon/server.js` 的 freePool 注释解释了原因：
+ * 一起藏会让免费池少掉本来能用的供给），但探测以前只看 `routeableOffers(db)`
+ * ——它的默认口径是「过滤忽略名单」。于是被忽略的免费模型永远拿不到证据，
+ * `rank-free.js` 的闸门就永远停在「未探测」，免费页永远是灰的。
+ *
+ * 忽略名单只该决定「比价页显不显示」，不该决定「探不探」。
+ */
+export function withFreeTargets({ paid = [], all = [], benchmarks = {} } = {}) {
+  const seen = new Set((paid || []).map((offer) => offer?.id))
+  const extra = (all || []).filter(
+    (offer) => offer && !seen.has(offer.id) && isFreeOffer(offer, benchmarks),
+  )
+  return [...(paid || []), ...extra]
 }
 
 /** 画图 / 向量 / 语音 / 视频模型不能用 /v1/chat/completions 探，白烧额度还永远判失败。 */

@@ -104,12 +104,28 @@ export function seedReferenceBenchmarks(modelKeys) {
   return mutateBenchmarks((table) => {
     const added = []
     const skipped = []
+    const backfilled = []
     for (const key of modelKeys) {
       if (!key) continue
       const existing = table[key]
       // 用户手填或从站导入的，绝不覆盖；只刷新之前由参考价写入的条目
       if (existing && !String(existing.source || '').startsWith('reference:')) {
-        skipped.push(key)
+        // 例外：峰价绝不动，但如果这一条还缺谷价，而参考价知道谷价，就把谷价
+        // 补上——谷价只用于展示和「现在是不是谷段」的标注，改它不会动峰价，
+        // 却能立刻让手填行/站点行算出谷价（此前一律 null，比价页看不出峰谷）。
+        const refOff = resolveReference(key)
+        const needIn = existing.offPeakIn === null || existing.offPeakIn === undefined
+        const needOut = existing.offPeakOut === null || existing.offPeakOut === undefined
+        if (refOff && (refOff.offPeakIn ?? null) !== null && (needIn || needOut)) {
+          table[key] = {
+            ...existing,
+            offPeakIn: needIn ? refOff.offPeakIn : existing.offPeakIn,
+            offPeakOut: needOut ? refOff.offPeakOut ?? null : existing.offPeakOut,
+          }
+          backfilled.push(key)
+        } else {
+          skipped.push(key)
+        }
         continue
       }
       const ref = resolveReference(key)
@@ -129,7 +145,7 @@ export function seedReferenceBenchmarks(modelKeys) {
       }
       added.push({ modelKey: key, matchedKey: ref.matchedKey, in: ref.in, out: ref.out, currency: ref.currency })
     }
-    return { added, skipped, total: Object.keys(table).length }
+    return { added, skipped, backfilled, total: Object.keys(table).length }
   })
 }
 

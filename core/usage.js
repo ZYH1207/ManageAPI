@@ -163,9 +163,11 @@ const GATEWAY_ALIAS_RE = /^(?:dsh[-_])?manage[-_]?api(?:\/|$)/i
  * DSH 直连渠道没有供给、没有价格，混进来既不参与比价，还会让人误以为
  * 凭空多了几个站。插件端要看自己的出口，用 source=dsh 单独取。
  */
-export async function usageSummary({ days = 30, source = 'gateway' } = {}) {
+export async function usageSummary({ days = 30, source = 'gateway', sinceDay = null } = {}) {
   const data = await readUsage()
-  const range = recentDays(days)
+  // sinceDay（YYYY-MM-DD）用于「本周 / 本月」这种自然周期：先取最近 days 天，
+  // 再把窗口之前的日期剔掉。不直接用「最近 N 天」是因为周一/月初不是固定回看长度。
+  const range = recentDays(Math.max(1, Number(days) || 1)).filter((day) => !sinceDay || day >= sinceDay)
   const rangeSet = new Set(range)
 
   const totals = emptyRow()

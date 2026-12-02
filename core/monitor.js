@@ -518,9 +518,13 @@ function spendByDay(usageData, offers, settings, benchmarks, providerById) {
       if (!sum) continue
       acc.estimated += sum
       // 系数按「这条供给的标价币种」算，不是按站点余额币种
-      acc.actual += sum * spendFactorOf(providerById.get(providerId), settings)
-      // 按站点拆分：概览图要画「各站花费堆叠柱」和单站视图
-      acc.byProvider[providerId] = (acc.byProvider[providerId] || 0) + sum
+      const factor = spendFactorOf(providerById.get(providerId), settings)
+      const paid = sum * factor
+      acc.actual += paid
+      // 按站点拆分：概览图要画「各站花费堆叠柱」和单站视图。
+      // 这里必须是实付（× 站点系数），否则同一张图上「花费合计」和
+      // 概览卡的「真实花费」会差一倍，用户会以为哪个算错了。
+      acc.byProvider[providerId] = (acc.byProvider[providerId] || 0) + paid
     }
     dayMap.set(day, acc)
   }
@@ -538,7 +542,31 @@ function buildSpendSeries(dayMap, days) {
     for (const [pid, value] of Object.entries(row?.byProvider || {})) {
       byProvider[pid] = round4(value)
     }
-    return { day, cny: round4(row?.estimated ?? 0), byProvider }
+    // 估算口径（token × 标价 × 站点系数）：监控页拿它和站点账单对数，不进图表
+    return { day, cny: round4(row?.actual ?? 0), byProvider }
+  })
+}
+
+/**
+ * 图表口径：站点自己的按天账单（和「真实花费」卡同一份数据）。
+ *
+ * 之前图表画的是 token 估算，卡画的是站点账单，两处差 2 倍多：用户看到
+ * 「真实花费 ¥0.33」和图上「花费合计 ¥0.75」必然以为算错了。
+ * 现在两边都取 siteSpend[providerId][day].actualCost，合计天然相等。
+ * 站点账单只有拉到快照的那些天才会有记录，没有快照的天就是 0（不编数）。
+ */
+function buildSpendSeriesFromBills(m, days) {
+  const bills = m.siteSpend || {}
+  return days.map((day) => {
+    const byProvider = {}
+    let total = 0
+    for (const [providerId, dayMap] of Object.entries(bills)) {
+      const cost = Number(dayMap?.[day]?.actualCost)
+      if (!Number.isFinite(cost) || cost <= 0) continue
+      byProvider[providerId] = round4(cost)
+      total += cost
+    }
+    return { day, cny: round4(total), byProvider }
   })
 }
 
@@ -748,7 +776,9 @@ export function buildMonitorView(db, { usageData = null, benchmarks = {}, days =
     },
     balanceSeries: buildBalanceSeries(m, range, settings),
     // 花费：图表用 estimated（站点口径，行为不变）；KPI 卡另外给今日/本周/本月两口径
-    spendSeries: spendDays ? buildSpendSeries(spendDays, range) : [],
+    spendSeries: buildSpendSeriesFromBills(m, range),
+    // 估算口径留给监控页对数（图表只用站点账单，见 buildSpendSeriesFromBills）
+    spendEstimateSeries: spendDays ? buildSpendSeries(spendDays, range) : [],
     spendSummary: buildSpendSummary(spendDays || new Map()),
     // 站点账单口径的花费（今日/本周/本月），以及「哪些站读得到账单」
     siteSpend: buildSiteSpendSummary(m, settings),

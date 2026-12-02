@@ -83,6 +83,11 @@
           <span id="page-sub" class="topbar-sub"></span>
         </div>
         <div class="topbar-right">
+          <button id="ignore-btn" class="top-btn ignore-btn" type="button" data-act="ignored-models" title="忽略模型：全局生效，不参与比价、决策、路由和探针" data-i18n-title="忽略模型：全局生效，不参与比价、决策、路由和探针">
+            <span class="ignore-icon" id="ignore-icon"></span>
+            <span data-i18n="忽略模型">忽略模型</span>
+            <span id="ignore-count" class="ignore-count" hidden></span>
+          </button>
           <button class="top-btn" type="button" data-act="show-help">
             <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 18.5V5.5"/><path d="M8 7h8"/></svg>
             <span data-i18n="文档">文档</span>
@@ -170,9 +175,15 @@
             <h4 class="doc-h4">概览</h4>
             <p>
               打开就能看的总结页，不需要填任何东西。<br />
-              · <b>一句话结论</b> —— 你在用的那个模型，现在哪家最便宜、省多少<br />
+              · <b>余额与流量</b> —— 各站余额走势，以及最近 14 次路由结果（图上的花费堆叠柱取站点自己的按天账单，和「真实花费」卡同一口径，合计对得上）<br />
               · <b>四个指标</b> —— 站点数、模型供给数、可比较的模型数、最大价差<br />
               · <b>需要关注</b> —— 探针判定有问题的站，按站聚合，写明原因<br />
+              · <b>站点排行榜</b> —— 六个榜可切换：<b>调用次数</b>（真实网关请求与错误率）、
+              <b>性价比</b>（实付单价 ÷ 质量 × 可用性，只比同模型、剔除不可信供给）、
+              <b>质量</b>（探针质量与真实成功率各占一半，再叠可用性）、
+              <b>稳定</b>（探针可用性 × 真实成功率）、<b>宝藏</b>（质量与可用性都高、你还没怎么用的站）、
+              <b>余额续航</b>（余额 ÷ 日均实付花费，还能撑多少天）；时间窗口可切<b>本周 / 本月</b>，
+              榜下会列出没上榜的站和原因<br />
               · <b>站点排名</b> —— 按长期评分排序，绿点健康、黄点需关注、红点不稳定
             </p>
             <p>
@@ -331,7 +342,7 @@
             <p>
               行里的标记：<b>「最便宜」</b>是该模型当前最低价；<b>「可疑」</b>是探针判定不可信的站，
               价格照常显示但不参与推荐。
-              缓存命中率在单独的「缓存」列；综合成本下方的小字是空闲时段价。
+              缓存命中率在单独的「缓存」列。综合成本一律是<b>此刻真实单价</b>：峰段显示峰价、谷段显示谷价（挂了谷价的站才会换），另一档以「峰 / 谷」小字写在下面。
             </p>
             <p>
               一个站挂了多个分组时，同一个模型会出现在同一列的多行里，行内标着是哪个分组。
@@ -527,7 +538,7 @@
             <p>
               「不可信」这一条是可以用探针页的 <b>放行可疑供给</b> 开关关掉的：打开后它们不再被压到后面，
               而是和健康的站一起按有效成本竞争。快慢（首字与输出速度）只通过质量折算进有效成本，不受这个开关影响。
-              注意开关会同时影响比价页的「最便宜」和概览页的结论，保证推荐和实际路由是同一套口径。
+              注意开关会同时影响比价页的「最便宜」和概览页的「性价比榜」，保证推荐和实际路由是同一套口径。
             </p>
             <p>
               为什么用除法而不是加权求和？因为「便宜 10% 但降智 30%」的站，加权后可能仍然胜出；
@@ -653,9 +664,17 @@
             <h4 class="doc-h4">Overview</h4>
             <p>
               A summary you can open without filling anything in.<br />
-              · <b>Headline</b> — which site is cheapest right now for the model you actually use, and by how much<br />
+              · <b>Balance and traffic</b> — balance trend per site and the last 14 routing results (spend bars come from each site's own daily bill, the same source as the 真实花费 card, so the totals match)<br />
               · <b>Four stats</b> — sites, model supplies, comparable models, max price spread<br />
               · <b>Needs attention</b> — sites the probes flagged, grouped by site with the reason<br />
+              · <b>Site leaderboard</b> — six switchable boards: <b>Requests</b> (real gateway
+              traffic and error rate), <b>Value</b> (effective price ÷ quality × availability,
+              same model only, untrusted offers excluded), <b>Quality</b> (probe quality blended
+              with real success rate, then availability), <b>Stability</b> (probe uptime × real
+              success rate), <b>Hidden gems</b> (high quality and uptime that you barely use),
+              <b>Quota runway</b> (quota ÷ average daily spend, how many days it lasts);
+              the window switches between <b>this week / this month</b>, and sites left out are
+              listed with the reason<br />
               · <b>Sites at a glance</b> — ranked by long-term score: green healthy, yellow watch, red unstable
             </p>
             <p>
@@ -847,8 +866,9 @@
             </p>
             <p>
               Row markers: <b>Cheapest</b> is the lowest price for that model; <b>Suspicious</b> means the probes do not
-              trust the site — the price is still shown but it is not recommended. Cache hit rate has its own column;
-              the small text under blended cost is the off-peak price.
+              trust the site — the price is still shown but it is not recommended. Cache hit rate has its own column.
+              The blended cost is always the price you pay right now: peak price during peak hours, off-peak price when
+              a site lists one, with the other figure in small text underneath.
             </p>
             <p>
               When a site has several groups, the same model appears on several rows, each tagged with its group.
