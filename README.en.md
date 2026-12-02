@@ -156,7 +156,7 @@ It reads as "what you actually pay for one trustworthy answer". A weighted sum l
 
 ![Routing](docs/screenshot-decision.png)
 
-Each row has ↑↓ for manual ordering; the **first row's** button is **Pin** instead — it freezes the current top order into a manual order (manual mode), and clicking it again unpins and returns to automatic ranking. But **availability is a hard judgement that manual order cannot override** — untrusted or stale supplies won't move (enable "Allow suspicious supplies" to let them compete).
+Drag the ⠿ handle at the start of a row to reorder it; the drop is saved immediately and the next routing decision follows the new order. Click Pin on any row to move that row to the top — the first row then shows Unpin, which clears the manual order and returns to automatic ranking. But **availability is a hard judgement that manual order cannot override** — untrusted or stale supplies have no handle and cannot be moved (enable "Allow suspicious supplies" to let them compete).
 
 TTFT **does not factor into** effective cost (different unit; weighting distorts it). Instead, first-token latency and output speed form a **speed score** — scored against the *usual level* of the same model in the same **chat-length tier** (short: prompt < 60k, medium: 60k–180k, long: ≥ 180k, each tier with its own usual level), then multiplied into quality. There is **no fixed ceiling** any more: a slow supply simply costs more, it is not excluded. When a request has no sample in its own tier it is marked "size not matched" and gets no bonus (score capped at 1.00); with fewer than 3 samples the deviation shrinks towards 1.00, so one sample can move it at most 1/3.
 
