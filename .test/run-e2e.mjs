@@ -1,5 +1,6 @@
 /** 端到端验证：三个 mock 站 → 同步模型 → 探针 → 评分。 */
-const BASE = 'http://127.0.0.1:4399'
+// 默认端口写死，方便照着 README 直接跑；本机端口被占时用 E2E_BASE 指到实际实例
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1:4399'
 
 async function api(method, path, body) {
   const res = await fetch(BASE + path, {

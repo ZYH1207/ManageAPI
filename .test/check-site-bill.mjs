@@ -1,6 +1,7 @@
 /**
  * 站点账单口径自检（纯函数，不联网）：
- *   1. 站点账单按天落盘后，能算出今日/本周/本月
+ *   1. 站点账单按天落盘后，能算出今日/近7天/近30天
+ *   1b. 区间是滚动窗口（第 8 天只进近30天）
  *   2. 读不到账单的站不计入（不是记 0）
  *   3. 45 天滚动上限
  *
@@ -49,10 +50,30 @@ console.log('[1] 站点账单落盘并汇总')
   })
   const view = buildMonitorView(db, { days: 7 })
   ok(Math.abs(view.siteSpend.today.actual - 5.5) < 1e-9, `今日 ${view.siteSpend.today.actual}`)
-  ok(view.siteSpend.week.actual >= 5.5, `本周 ${view.siteSpend.week.actual} ≥ 今日`)
-  ok(view.siteSpend.month.actual >= view.siteSpend.week.actual, '本月 ≥ 本周')
+  ok(view.siteSpend.d7.actual >= 5.5, `近7天 ${view.siteSpend.d7.actual} ≥ 今日`)
+  ok(view.siteSpend.d30.actual >= view.siteSpend.d7.actual, '近30天 ≥ 近7天')
   ok(view.siteSpend.today.providers === 1, '只有 1 个站有账单')
   ok(view.siteSpend.byProvider.pa.today === 5.5, '按站拆分正确')
+}
+
+console.log('[1b] 区间是滚动窗口：第 8 天只进近30天，不进近7天')
+{
+  const db = freshDb()
+  applySnapshot(db, {
+    providerId: 'pa',
+    at: new Date().toISOString(),
+    siteSpendDays: {
+      [dayKey(0)]: { actualCost: 1, requests: 10 },
+      [dayKey(6)]: { actualCost: 2, requests: 10 },
+      [dayKey(7)]: { actualCost: 4, requests: 10 },
+      [dayKey(29)]: { actualCost: 8, requests: 10 },
+      [dayKey(30)]: { actualCost: 16, requests: 10 },
+    },
+  })
+  const view = buildMonitorView(db, { days: 40 })
+  ok(Math.abs(view.siteSpend.d7.actual - 3) < 1e-9, `近7天 = 今天 + 第6天 = ${view.siteSpend.d7.actual}`)
+  ok(Math.abs(view.siteSpend.d30.actual - 15) < 1e-9, `近30天 = 3 + 第7天 + 第29天 = ${view.siteSpend.d30.actual}`)
+  ok(view.siteSpend.byProvider.pa.d30 > view.siteSpend.byProvider.pa.d7, '按站拆分也按同一窗口')
 }
 
 console.log('[2] 读不到账单的站不参与汇总')

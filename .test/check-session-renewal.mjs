@@ -38,6 +38,8 @@ const check = (name, ok, extra = '') => {
 const stats = { login: 0, refresh: 0, profile: 0 }
 let currentRefresh = 'refresh-1'
 let seq = 1
+// 模拟「站方拒绝刷新令牌」：打开后所有 refresh 都回 401（用来验失败留痕与熔断）
+let rejectRefresh = false
 const validAccess = new Set(['access-1'])
 const validRefresh = new Set(['refresh-1'])
 
@@ -59,6 +61,10 @@ const server = createServer((req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/v1/auth/refresh') {
       stats.refresh += 1
+      if (rejectRefresh) {
+        json(401, { message: 'refresh token revoked' })
+        return
+      }
       let parsed = {}
       try {
         parsed = JSON.parse(body || '{}')
@@ -198,7 +204,69 @@ try {
     }),
   )
 
-  console.log('8) 解析：裸令牌 / 带 Bearer / 嵌套 data / expires_in 都能认')
+  console.log('8) 刷新被站方拒绝：原因落库、会话熔断、只有手动才放行')
+  rejectRefresh = true
+  const beforeRefuse = stats.refresh
+  const refused = await inv.autoRelogin(created.id, { ignoreCooldown: true })
+  check('续期失败', refused.ok === false, String(refused.reason))
+  p = await readProvider(created.id)
+  check('失败原因落库', /刷新会话已失效/.test(String(p.tokenRenewError)), String(p.tokenRenewError))
+  check('会话标记为已死', p.sessionDead === true)
+  check('令牌状态标红', p.tokenStatus === 'invalid', String(p.tokenStatus))
+  check('确实打了一次刷新', stats.refresh === beforeRefuse + 1, String(stats.refresh - beforeRefuse))
+  const fused = await inv.autoRelogin(created.id)
+  check(
+    '熔断后不再空打站点',
+    fused.ok === false && stats.refresh === beforeRefuse + 1,
+    `${fused.reason} / ${stats.refresh - beforeRefuse}`,
+  )
+  const forced = await inv.autoRelogin(created.id, { force: true, ignoreCooldown: true })
+  check('手动强制会再试一次', forced.ok === false && stats.refresh === beforeRefuse + 2, String(stats.refresh - beforeRefuse))
+
+  console.log('9) 到期前主动续期：按 expiresAt 提前续，不等 401')
+  rejectRefresh = false
+  validAccess.add('access-20')
+  validRefresh.add('refresh-20')
+  await inv.importProviderSession(created.id, {
+    data: { access_token: 'access-20', refresh_token: 'refresh-20', expires_in: 60 },
+  })
+  p = await readProvider(created.id)
+  check('重新导入后解熔断', p.sessionDead === false && p.tokenStatus === 'ok', `${p.sessionDead}/${p.tokenStatus}`)
+  await inv.updateProvider(created.id, {
+    adminTokenExpiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
+    tokenRenewedAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
+  })
+  inv.clearReloginCooldown(created.id)
+  const quiet = { info() {}, warn() {} }
+  const beforeProactive = stats.refresh
+  const proactive = await inv.renewExpiringSessions({ logger: quiet })
+  check(
+    '快过期的站被提前续上',
+    proactive.some((row) => row.providerId === created.id && row.ok),
+    JSON.stringify(proactive),
+  )
+  check('打了一次刷新', stats.refresh === beforeProactive + 1, String(stats.refresh - beforeProactive))
+  // 反向：还有 48 小时的站不该被动
+  await inv.updateProvider(created.id, {
+    adminTokenExpiresAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+  })
+  inv.clearReloginCooldown(created.id)
+  const beforeIdle = stats.refresh
+  const idle = await inv.renewExpiringSessions({ logger: quiet })
+  check(
+    '没到期的站不打扰',
+    !idle.some((row) => row.providerId === created.id) && stats.refresh === beforeIdle,
+    String(stats.refresh - beforeIdle),
+  )
+
+  console.log('10) 手动续期不受 10 分钟冷却限制')
+  inv.markRelogin(created.id)
+  const cooled = await inv.autoRelogin(created.id)
+  check('自动续期仍守冷却', cooled.ok === false && /冷却/.test(String(cooled.reason)), String(cooled.reason))
+  const manual = await inv.autoRelogin(created.id, { ignoreCooldown: true })
+  check('手动点能立刻续上', manual.ok === true, String(manual.reason))
+
+  console.log('11) 解析：裸令牌 / 带 Bearer / 嵌套 data / expires_in 都能认')
   const a = inv.parseProviderSession('sk-raw-token-123')
   check('裸令牌', a.token === 'sk-raw-token-123')
   const b = inv.parseProviderSession('{"access_token":"Bearer abc-def","refresh_token":"r1","expires_in":30}')

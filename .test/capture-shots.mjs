@@ -35,6 +35,56 @@ const MOCK_GROUPS = {
   ],
 }
 
+/**
+ * 「分组与价格」面板下半部分走的是 /price-list（站点价目表），虚构站点读不到，
+ * 所以连它一起拦。数字按 seed 里的倍率 × 基准价编，折算列走的是真实计算（offerId 对得上）。
+ */
+const row = (offerId, model, inPrice, outPrice, benchIn, benchOut, ratioIn) => ({
+  offerId,
+  modelKey: model,
+  model,
+  inPrice,
+  outPrice,
+  offPeak: false,
+  offIn: null,
+  offOut: null,
+  benchIn,
+  benchOut,
+  ratioIn,
+  peakMultiplier: null,
+  ignored: false,
+  manual: false,
+  suspect: null,
+  fromOffer: true,
+})
+
+const MOCK_PRICE_LIST = {
+  providerId: 'p_show01',
+  keyGroups: ['特价池'],
+  ownGroups: ['特价池', '默认分组', 'Pro 号池', '企业通道', '生图专用', 'Claude 专用'],
+  previewGroup: null,
+  source: 'channels',
+  error: null,
+  groups: [
+    {
+      group: '特价池',
+      rate: 0.1,
+      derivedRate: 0.1,
+      rateMatches: true,
+      benchGap: 1,
+      models: [row('o_show01', 'deepseek-v4.1-flash', 0.2, 0.8, 2, 8, 0.1), row('o_show02', 'deepseek-v4-pro', 0.9, 2.7, 9, 27, 0.1)],
+    },
+    {
+      group: '默认分组',
+      rate: 0.4,
+      derivedRate: 0.4,
+      rateMatches: true,
+      benchGap: 1,
+      models: [row('o_show03', 'glm-5.3', 3.2, 11.2, 8, 28, 0.4), row('o_show04', 'qwen3.8-max', 4.8, 14.4, 12, 36, 0.4)],
+    },
+  ],
+}
+
 const list = await (await fetch(`${CDP}/json/list`)).json()
 const page = list.find((t) => t.type === 'page')
 if (!page) throw new Error('没有可用的 page target')
@@ -97,14 +147,19 @@ await send('Page.navigate', { url: `${APP}/` })
 await sleep(1200)
 await evalJs(`localStorage.setItem('manageapi.lang', '${LANG}'); localStorage.setItem('manageapi.theme', '${THEME}')`)
 
-// 拦截 /api/providers/*/groups，回一份假的分组列表
+// 拦截 /api/providers/*/groups 与 /price-list，回形状一致的假数据
 listeners.set('Fetch.requestPaused', async ({ requestId, request }) => {
-  if (request.url.endsWith('/groups')) {
+  const fake = request.url.endsWith('/groups')
+    ? MOCK_GROUPS
+    : request.url.endsWith('/price-list')
+      ? MOCK_PRICE_LIST
+      : null
+  if (fake) {
     await send('Fetch.fulfillRequest', {
       requestId,
       responseCode: 200,
       responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
-      body: Buffer.from(JSON.stringify(MOCK_GROUPS)).toString('base64'),
+      body: Buffer.from(JSON.stringify(fake)).toString('base64'),
     })
   } else {
     await send('Fetch.continueRequest', { requestId })
@@ -145,9 +200,10 @@ for (const { name, hash, scroll } of pages) {
   await shot(name)
 }
 
-console.log('抓分组弹窗…')
+console.log('抓分组与价格弹窗…')
 await goto('#monitor')
-await evalJs(`document.querySelector('[data-act="prov-panel"][data-panel="rates"]').click()`)
+// 面板从「价格」改名成「分组与价格」，data-panel 也跟着从 rates 变成 groups
+await evalJs(`document.querySelector('[data-act="prov-panel"][data-panel="groups"]').click()`)
 await sleep(1200)
 await shot('groups')
 await evalJs(`document.querySelector('[data-act="close-prov-panel"]').click()`)

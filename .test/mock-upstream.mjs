@@ -24,7 +24,7 @@ function readBody(req) {
   })
 }
 
-function sse(res, deltas, { usage, finishReason }) {
+function sse(res, deltas, { usage, finishReason, toolCalls }) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -32,6 +32,37 @@ function sse(res, deltas, { usage, finishReason }) {
   })
   const emit = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
   setTimeout(() => {
+    if (toolCalls) {
+      // 模拟上游把工具调用拆成多帧：先 id+name，再分片 arguments
+      toolCalls.forEach((call, index) => {
+        emit({
+          choices: [{
+            delta: {
+              tool_calls: [{
+                index,
+                id: call.id,
+                type: 'function',
+                function: { name: call.name, arguments: '' },
+              }],
+            },
+            index: 0,
+          }],
+        })
+        const args = call.arguments
+        emit({
+          choices: [{
+            delta: { tool_calls: [{ index, function: { arguments: args.slice(0, 10) } }] },
+            index: 0,
+          }],
+        })
+        emit({
+          choices: [{
+            delta: { tool_calls: [{ index, function: { arguments: args.slice(10) } }] },
+            index: 0,
+          }],
+        })
+      })
+    }
     for (const delta of deltas) {
       emit({ choices: [{ delta: { content: delta }, index: 0 }] })
     }
@@ -64,8 +95,15 @@ createServer(async (req, res) => {
     let answer = 'ok'
     let usage = { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }
     let finishReason = 'stop'
+    let toolCalls = null
 
-    if (prompt.includes('7Q2K')) {
+    if (prompt.includes('USE_TOOL')) {
+      // 工具调用场景：非流式给 tool_calls，流式分片吐 arguments
+      toolCalls = [{ id: 'call_mock_1', name: 'get_weather', arguments: '{"city":"Shanghai","unit":"c"}' }]
+      answer = ''
+      finishReason = 'tool_calls'
+      usage = { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35 }
+    } else if (prompt.includes('7Q2K')) {
       answer = MODE === 'degraded' ? '{"fp":"XX99","calc":0}' : '{"fp":"7Q2K","calc":391}'
       const pt = MODE === 'degraded' ? 500 : 46
       usage = { prompt_tokens: pt, completion_tokens: 12, total_tokens: pt + 12 }
@@ -93,12 +131,20 @@ createServer(async (req, res) => {
     }
 
     if (body.stream !== true) {
+      const message = { role: 'assistant', content: toolCalls ? null : answer }
+      if (toolCalls) {
+        message.tool_calls = toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments },
+        }))
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({
         id: 'chatcmpl-mock',
         object: 'chat.completion',
         model: body.model,
-        choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: finishReason }],
+        choices: [{ index: 0, message, finish_reason: finishReason }],
         usage,
       }))
       return
@@ -113,7 +159,7 @@ createServer(async (req, res) => {
       return
     }
 
-    return sse(res, [answer.slice(0, 8), answer.slice(8)], { usage, finishReason })
+    return sse(res, answer ? [answer.slice(0, 8), answer.slice(8)] : [], { usage, finishReason, toolCalls })
   }
 
   res.writeHead(404).end('not found')

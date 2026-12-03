@@ -29,10 +29,13 @@ const BENCH = {
 }
 
 const PROVIDERS = [
-  { id: 'p_show01', name: '云雀 API', baseUrl: 'https://api.yunque.dev/v1', quota: 186.4 },
-  { id: 'p_show02', name: '星链 API', baseUrl: 'https://api.xinglian.io/v1', quota: 92.8 },
-  { id: 'p_show03', name: '极光 API', baseUrl: 'https://api.jiguang.cc/v1', quota: 41.5 },
-  { id: 'p_show04', name: '苍穹 API', baseUrl: 'https://api.cangqiong.ai/v1', quota: null },
+  // unitPrice = 充值汇率（充 1 元到账多少站点额度），是 billingUnitCny 的倒数：
+  // 星链页面上的数字是美元、充 1 元只到账 0.139 额度，所以 1/7.2 = 0.1389。
+  // 两边都填，卡片上的「充值汇率」和面板里的「成本口径 ×N」才对得上，不会一个说 1:1 一个说 ×7.2。
+  { id: 'p_show01', name: '云雀 API', baseUrl: 'https://api.yunque.dev/v1', quota: 186.4, unitPrice: 1 },
+  { id: 'p_show02', name: '星链 API', baseUrl: 'https://api.xinglian.io/v1', quota: 92.8, unitPrice: 0.1389 },
+  { id: 'p_show03', name: '极光 API', baseUrl: 'https://api.jiguang.cc/v1', quota: 41.5, unitPrice: null },
+  { id: 'p_show04', name: '苍穹 API', baseUrl: 'https://api.cangqiong.ai/v1', quota: null, unitPrice: null },
 ]
 
 /** 每个站卖哪些模型、在哪个分组、倍率多少 */
@@ -65,12 +68,51 @@ const PROFILE = {
 
 const spread = ([lo, hi], seed) => Math.round(lo + (((seed * 9301 + 49297) % 233280) / 233280) * (hi - lo))
 
+/**
+ * 本地日期键（YYYY-MM-DD），必须跟 daemon 的 core/dates.js localDayKey 一致。
+ * 以前这里用的是 toISOString().slice(0,10)（UTC 日），在 UTC+8 每天 08:00 前会差一天：
+ * 概览的「今日 Token / 平均响应」按本地日期取桶，结果永远取到空的那一格，只能显示「今天还没有请求」。
+ */
+const pad2 = (n) => String(n).padStart(2, '0')
+const localDay = (offsetDays = 0) => {
+  const d = new Date(now - offsetDays * DAY)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+/**
+ * 成本口径（billingUnitCny）的三种状态都要有，否则截图里只剩一种分支：
+ *   p_show01 手填 ×1（页面印 $，但充 1 元就是 1 美元额度）
+ *   p_show02 实测 ×7.2（页面数字真是美元，充值按汇率）
+ *   p_show03/p_show04 还没测过 → 面板显示「未实测」
+ * 只写站点级的字段：offer 上的价是 seed 直接编的，再乘一次口径反而假。
+ */
+const UNIT = {
+  p_show01: { billingUnitCny: 1, billingUnitSource: 'manual' },
+  p_show02: {
+    billingUnitCny: 7.2,
+    billingUnitSource: 'probe',
+    billingUnitEvidence: {
+      at: iso(6 * HOUR),
+      reason: '余额差 ¥0.0031 ÷ 页面数字 0.00043 = ×7.2',
+      cost: 0.0031,
+      unit: 7.2,
+      confidence: 'high',
+    },
+  },
+}
+
 const providers = PROVIDERS.map((p) => ({
   id: p.id,
   name: p.name,
   baseUrl: p.baseUrl,
   kind: 'sub2api',
   note: '',
+  // 页面印的符号 vs 真正记账的币种：云雀故意让两边不一致（最常见的那种站）
+  siteLabelCurrency: p.id === 'p_show01' ? 'USD' : 'CNY',
+  priceCurrency: 'CNY',
+  priceCurrencySource: 'declared',
+  unitPrice: p.unitPrice,
+  ...(UNIT[p.id] || {}),
   createdAt: iso(30 * DAY),
   updatedAt: iso(HOUR),
 }))
@@ -333,6 +375,15 @@ const db = {
   version: 1,
   settings: {
     fxUsdCny: 7.2,
+    // 固定汇率并标成手动：否则 daemon 一启动就去 er-api 拉实时汇率，
+    // 同一份种子数据每次跑出来的金额都不一样，截图和 README 里的数字就对不上了。
+    fx: {
+      base: 'USD',
+      rates: { USD: 1, CNY: 7.2, HKD: 7.8, TWD: 31.5, EUR: 0.92, JPY: 148, GBP: 0.78, SGD: 1.34, KRW: 1340, AUD: 1.5, CAD: 1.36 },
+      updatedAt: iso(3 * HOUR),
+      source: 'manual',
+      manual: true,
+    },
     blendInputWeight: 0.25,
     probeTimeoutMs: 45000,
     probeIntervalMinutes: 0,
@@ -378,28 +429,59 @@ for (const [key, b] of Object.entries(BENCH)) {
   }
 }
 
-// 用量：最近 30 天，按 天 × Key × 站点 × 模型 聚合
+// 用量：最近 30 天，按 天 × Key × 站点 × 模型 聚合（日键必须是本地日期，见 localDay）
 const days = {}
 for (let d = 0; d < 30; d += 1) {
-  const day = new Date(now - d * DAY).toISOString().slice(0, 10)
   const bucket = {}
-  for (const offer of offers) {
-    const reqs = 2 + ((d * 7 + offer.id.charCodeAt(5)) % 12)
-    const input = reqs * (2400 + ((d * 13 + offer.id.charCodeAt(5)) % 9) * 780)
+  for (const [idx, offer] of offers.entries()) {
+    // 盐要按「第几条供给」算，不能用 offer.id 的某个字符：id 是 of_show010 这种格式，
+    // 第 5 位全是 s，四个站算出来的调用次数会一模一样，排行榜上三行 136 次像假的。
+    const salt = idx * 17 + offer.upstreamName.length * 7
+    const reqs = 2 + ((d * 7 + salt) % 12)
+    const input = reqs * (2400 + ((d * 13 + salt) % 9) * 780)
     const output = reqs * (320 + ((d * 5) % 7) * 88)
+    // 延迟别写成「越今天越慢」：真实数据是抖的，而且概览卡会拿今天这一行当门面
+    const latency = 1800 + ((d * 37 + salt) % 11) * 95
+    const ttft = 430 + ((d * 29 + salt) % 9) * 55
     bucket[`gk_show01|${offer.providerId}|${offer.upstreamName}`] = {
       requests: reqs,
       errors: 0,
       input,
       output,
       cached: Math.round(input * 0.62),
-      latencySum: reqs * (2100 + d * 60),
+      latencySum: reqs * latency,
       latencyCount: reqs,
-      ttftSum: reqs * (520 + d * 30),
+      ttftSum: reqs * ttft,
       ttftCount: reqs,
     }
   }
-  days[day] = bucket
+  days[localDay(d)] = bucket
+}
+
+/**
+ * 站点自己的按天账单（monitor.siteSpend），「真实花费」卡和花费趋势图共用这一份。
+ * 站点级而非全局：卡片要显示「N 站」和今天最后一次拉取时刻，缺了就只能写「未采集」。
+ */
+for (const [providerId, daily] of Object.entries({
+  p_show01: [3.42, 2.86, 4.15, 3.77, 2.94, 3.31, 4.62, 3.08, 3.55, 4.01],
+  p_show02: [1.24, 1.68, 1.42, 1.95, 1.31, 1.74, 1.52, 1.88, 1.63, 1.77],
+  p_show03: [0.62, 0.71, 0.58, 0.83, 0.69, 0.77, 0.64, 0.72, 0.68, 0.81],
+})) {
+  monitor.siteSpend = monitor.siteSpend || {}
+  monitor.siteSpend[providerId] = {}
+  daily.forEach((cost, i) => {
+    const offset = daily.length - 1 - i
+    const requests = Math.round(cost * 420) + 12
+    monitor.siteSpend[providerId][localDay(offset)] = {
+      actualCost: cost,
+      totalCost: Math.round(cost * 1.08 * 100) / 100,
+      requests,
+      // 今天的账单还在长：界面据此标「截至 HH:mm」
+      fetchedAt: offset === 0 ? iso(20 * MIN) : iso(offset * DAY),
+      truncated: false,
+      at: offset === 0 ? iso(20 * MIN) : iso(offset * DAY),
+    }
+  })
 }
 
 /**
