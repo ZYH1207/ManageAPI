@@ -1,0 +1,1 @@
+> 招募文案已移到仓库根目录：[`RECRUITING.md`](../RECRUITING.md)。这个文件是空的占位，可以删。

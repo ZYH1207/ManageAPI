@@ -55,7 +55,7 @@ Nine pages on the left, one job each.
 
 | Page | Purpose |
 |---|---|
-| **Overview** | Headline conclusion, key stats, sites needing attention, site ranking |
+| **Overview** | Headline conclusion, key stats (today's tokens / latency / real spend), balance trend, site ranking |
 | **Sites** | Balance trend, ratio changes, upstream notices; relay and key management (layout inspired by [bejix/upstream-ops](https://github.com/bejix/upstream-ops)) |
 | **Free** | Free models and platform credits, kept out of paid comparison |
 | **Pricing** | The same model compared across sites, prices editable inline |
@@ -96,6 +96,43 @@ Data source: with a site **login session** it reads `/api/v1/channels/available`
 ![Sites](docs/screenshot-providers.png)
 
 Ratio state is one of three: **site value** (untouched), **custom** (you edited it; the original is shown alongside), **mixed** (individual models in that group were changed). A **Restore** button appears whenever you can go back.
+
+---
+
+## Price conversion: quoted prices, currencies, and cost basis
+
+Whether "`$2.5/M`" and "0.4×" are even comparable depends on three numbers that sites rarely put on the same page.
+
+**1. Two currencies, not one.** The wallet currency (`provider.currency`) is what balances and bills are denominated in; the price-list currency (`provider.priceCurrency`) is what those digits mean. Most sites use CNY for both, but "quoted in USD, charged in CNY" is common — conflating them turns a 7× difference into a fake price gap.
+
+**2. One digit may not mean one yuan.** This is the layer below the ratio: **how much money one quoted digit actually costs** (the cost basis, `billingUnitCny`). Some sites treat ¥1 as $1 (basis ×1); others convert at 7.2 (basis ×7.2).
+
+Three sources, highest priority first:
+
+| Source | Where it comes from | Shown as |
+|---|---|---|
+| **Measured** | One minimal request costing about ¥0.00002, then "balance delta ÷ digits" | Cost basis ×7.2 (measured) |
+| **Typed in** | The recharge rate: "you top up ¥100, how much quota shows up?" — 100 means ×1, 13.9 (USD) means ×7.2 | Cost basis ×1 (manual) |
+| **Not measured** | Neither measured nor typed in; treated as ×1 and **labelled as a guess** | Cost basis ×1 (unmeasured) |
+
+Measurement wins because hand-entered rates get skewed by top-up bonuses and rounding; one measurement costs a fraction of a cent, and **Re-measure cost basis** re-runs it after a site changes its price list. **×1 is a default, not an exchange rate** — using the FX rate as a cost basis merges "the site's digits" and "yuan" into one thing.
+
+**3. Ratios are derived, not trusted.** Your actual unit price ÷ the same-tier benchmark = the computed ratio. The ratio a site advertises is only a cross-check: within 8% counts as agreeing, over 20% is flagged as "claims and actual don't match" — usually the wrong group, or a site charging in ratio terms against USD-quoted prices.
+
+Everything therefore lands in one coordinate system: **CNY per million tokens, at peak**.
+
+```
+converted (CNY/Mtok) = quoted price × group ratio × cost basis ÷ FX rate
+```
+
+The pricing table, routing, and gateway all read that number. A few hard rules:
+
+- **Peak/off-peak comes only from site declarations** (row labels or per-model period tables). Never back-infer peak prices from the benchmark; at most borrow the benchmark's 0.5 peak/valley ratio and mark it as assumed.
+- **Different dimensions never mix**: `per 1K` ×1000 is a separate concern from cost basis; per-request billing is never compared against per-token billing.
+- **Impossible rows are excluded from ranking**: a computed ratio below half the site's own claim (advertised ×0.4 but computed ×0.05) is flagged `unit-implausible` and kept out of the order — better no ranking than a fake cheapest on top.
+- **Official prices are corroboration only**: an implausible gap raises a hint but never reorders.
+
+Full rules (R1–R12, the four diagnostic classes, staged rollout status) live in [`docs/price-normalization-spec.md`](docs/price-normalization-spec.md) (Chinese).
 
 ---
 
@@ -207,6 +244,18 @@ In your client:
 
 Set `model` to the normalised name (`GET /v1/models` lists them). You never touch upstream keys again.
 
+The same gateway also speaks **Anthropic Messages** and **Gemini v1beta** as *inbound* dialects: internally it translates them into OpenAI `chat/completions` before calling upstream, so upstream still only has to be one of those OpenAI-compatible relays — you don't need a native Anthropic or Gemini site.
+
+| Client dialect | Base URL | Auth header |
+|---|---|---|
+| OpenAI-compatible | `http://127.0.0.1:4319/v1` | `Authorization: Bearer sk-mapi-...` |
+| Anthropic Messages | `http://127.0.0.1:4319` (the SDK appends `/v1/messages`) | `x-api-key: sk-mapi-...` |
+| Gemini | `http://127.0.0.1:4319` (the SDK appends `/v1beta`) | `x-goog-api-key: sk-mapi-...`, `?key=` also accepted |
+
+All three share one set of keys, site selection, accounting and monthly caps. Covered: text and image input, streaming, tool calling (Anthropic `tool_use` ⇄ OpenAI `tool_calls` ⇄ Gemini `functionCall`), `count_tokens` / `countTokens` (estimated locally, no upstream tokens spent), and model listings.
+
+Dialect differences: Anthropic's `max_tokens` defaults to 4096; `thinking` blocks are passed through as ordinary reasoning content without the signature; Gemini's `responseMimeType: application/json` maps to `response_format` and `responseSchema` to `json_schema`; capabilities upstream lacks, such as `candidateCount > 1` and `safetySettings`, are ignored.
+
 ![Gateway](docs/screenshot-gateway.png)
 
 **Selection order**: drop untrusted / expired → sort the rest by effective cost → if the first one fails, switch to the next **before** answering the client.
@@ -239,7 +288,7 @@ Comparison and probes answer "which site is best right now"; monitoring answers 
 
 Collection runs every 30 minutes by default (can be turned off). It only reads site APIs and burns no tokens, so it can be more frequent than probing:
 
-- **Balance** — via the site's dashboard API; requires a **site login session** first (Account login, or Import session with the login-response JSON; after that the refresh token renews it automatically). When unreadable it says "no data" rather than inventing a number.
+- **Balance** — via the site's dashboard API; requires a **site login session** first (Account login, or Import session with the login-response JSON; after that the refresh token renews it automatically). When unreadable it says "no data" rather than inventing a number. **If the site has a CAPTCHA, automated login cannot get through** — expand **Import login response** in the login dialog and paste the JSON from your browser instead (the refresh token may have expired too, in which case you import again).
 - **Actual spend** — read **straight from the site's own bill** (`/api/v1/usage`, summing `actual_cost` per request). Why not the gateway's estimate: about **26% of tokens never arrive with `usage`** (requests that don't return it can only be recorded as 0), and `cached_tokens` is unstable (same site, same day: sometimes 553216, sometimes 128). Together those put estimates anywhere from 7× to 10× off. An unreadable bill shows **"not collected"** plus the actual reason: *N sites have an expired login session, renew to read their bills* (the card then offers **Renew all**, which renews each one and re-collects), *no site login yet: sign in on the Sites page first*, or *some sites expose no billing API*. Collection failures are no longer silent either: an expired token / no permission is recorded as "bill: &lt;reason&gt;" and the site is marked session-invalid.
 - **Auto-renewal at collection time** — when the 30-minute collection hits a 401/403 it renews the session once by itself and re-reads that round's bills, no manual step needed.
 - **Group ratios** — from `/api/v1/channels/available`, which also brings back model base prices.
@@ -276,7 +325,8 @@ Everything lives in `~/.manage-api/`:
 ## Known limitations
 
 - **Balance and billing both need a site login session.** one-api's `/api/user/self` and sub2api's `/api/v1/usage` want a login session, not an `sk-` key, and many sites disable such endpoints. Connect the site once with **Account login** (or **Import session**); after that an expired session **renews itself** (refresh token first, falling back to a fresh account/password login), and sites that cannot auto-renew say why on the card. When it can't be read you get "no data" / "not collected" — the tool won't guess.
-- **Only `/v1/chat/completions` and `/v1/models` are proxied.** Embeddings and images are not implemented.
+- **The cost basis has to be measured or typed in; otherwise it is ×1.** A site with neither is converted as if one digit were one yuan, so a USD-quoted / CNY-charged site looks about 7× cheaper than it is. Such rows are labelled "unmeasured", and **Re-measure cost basis** pulls the real value back. The granularity is per **site (per group)** right now; sites whose groups differ need a manual override.
+- **Conversational endpoints only**: OpenAI `/v1/chat/completions` and `/v1/models`, Anthropic `/v1/messages` (including `count_tokens`), Gemini `/v1beta/models/*:generateContent|streamGenerateContent|countTokens`. Embeddings and images are not implemented.
 - **Usage depends on upstream returning `usage`.** A few sites refuse even when asked; those requests record 0 tokens but still count as requests. A request the client cut short *after* upstream had delivered the whole turn is recorded as **"delivered · client hung up"**, and its `usage` and first-token time still count (long conversations almost always end this way — throwing them away would leave the long-chat bucket with no data forever).
 - **A probe proves "not slow", never "fast".** A probe is a 45-token request plus a 14.5k cache pair every 6 hours; a real 200k-token conversation waits 2.6–11.9× longer for its first token. Speed scoring therefore prefers real traffic samples and compares **within prompt-size buckets** (60k / 180k boundaries); with fewer than 3 samples in a bucket the deviation is damped toward 1.00, and a bucket with no samples gets no bonus. New sites, and sites whose context size just changed, look conservative.
 - **One "Probe all" click covers at most 20 models**: it always starts with the ones probed longest ago and skips sites in cooldown, so two clicks sweep everything.
@@ -294,6 +344,11 @@ node .test/run-monitor.mjs     # self-contained: spins up a fake upstream, runs,
 node .test/check-fx.mjs        # FX: auto / manual / failure fallback (fake fetch, offline)
 node .test/run-e2e.mjs         # end-to-end probing (needs 3 fake sites + a 4399 instance)
 node .test/run-gateway.mjs     # gateway: routing, failover, streaming, auth
+node .test/check-protocols.mjs # Anthropic / Gemini inbound: plain, streaming, tool calls, error shapes
+node .test/check-currency.mjs  # currencies: wallet vs price-list inference, dirty values
+node .test/check-price-normalize.mjs  # normalisation R1–R12, diagnostics, ranking gates
+node .test/check-price-unit.mjs       # cost basis: propagation, measurement classes, ×N consistency
+node .test/check-price-audit.mjs      # read-only audit: suspicious rows, claim vs actual
 ```
 
 `core/` has no host dependencies and can be reused on its own. See [`docs/`](docs/) for design documents and `package.json` for the full script list.
