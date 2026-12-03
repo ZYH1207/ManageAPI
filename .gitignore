@@ -29,6 +29,18 @@ master.key
 
 # 测试期间的真实数据快照备份
 .test/manage-api-backups/
+# daemon 每次启动都会在仓库根目录做的自动备份（本机数据，不进库）
+manage-api-backups/
+
+# 抓图 / 端到端测试用的临时数据目录与截图输出（seed + daemon + headless chrome）
+.tmp-show/
+.tmp-shots-en/
+.tmp-e2e/
+.tmp-e2e2/
+.tmp-home/
+.tmp-*
+*.TMP
+*.tmp
 
 # 调试期的一次性脚本（_ 开头 / patch-*）与截图、慢诊断产物：属于本机现场，不进库
 .test/_*
