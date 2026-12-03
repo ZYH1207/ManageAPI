@@ -41,17 +41,37 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
     const apiKey = apiKeys[0] || ''
     let adminToken = await inv.revealAdminToken(provider.id)
 
+    // 整轮只续一次：余额/账单/倍率打的是同一枚令牌，第一处 401 续上之后后面几处
+    // 直接用新令牌。分开各续一次的话，旋转式刷新令牌会互相作废，还会连续撞站点风控。
+    let renewTried = false
+    const renewOnce = async () => {
+      if (renewTried || provider.adminTokenSource === 'manual') return null
+      renewTried = true
+      const renewed = await inv.autoRelogin(provider.id).catch(() => null)
+      if (!renewed?.ok) return null
+      adminToken = (await inv.revealAdminToken(provider.id)) || ''
+      return adminToken || null
+    }
+
     // ---------------------------------------------------------------- 余额
     if (apiKey || adminToken) {
-      try {
-        snap.balance = await providers.tryBalanceWithKeys({
+      const readBalance = () =>
+        providers.tryBalanceWithKeys({
           baseUrl: inv.apiBaseOf(provider),
           apiKeys,
           adminToken,
           kind: provider.kind,
           timeoutMs: 10000,
         })
-        // ok:false 的 reason 由 applySnapshot 记成 info 级告警，不算采集失败
+      try {
+        snap.balance = await readBalance()
+        // 401/403 = 后台令牌过期：续一次再读。以前这里只记一行「余额：HTTP 401」，
+        // 于是 one-api/new-api 这类不做账单采集的站，令牌过期后余额就永远停在旧值。
+        // ok:false 的其它 reason 由 applySnapshot 记成 info 级告警，不算采集失败
+        if (!snap.balance.ok && adminToken && /HTTP (401|403)/.test(String(snap.balance.reason || ''))) {
+          const fresh = await renewOnce()
+          if (fresh) snap.balance = await readBalance()
+        }
       } catch (error) {
         errors.push(`余额：${error.message}`)
       }
@@ -100,13 +120,9 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
       // 所谓「自动续期」只在点按钮和同步遇 401 时发生，定时采集从不续，
       // 于是令牌一过期，真实花费就永久停在「未采集」
       const authFail = settled.find((row) => row.error && /HTTP (401|403)/.test(row.error))
-      if (authFail && provider.adminTokenSource !== 'manual') {
-        const renewed = await inv.autoRelogin(provider.id).catch(() => null)
-        const fresh = renewed?.ok ? await inv.revealAdminToken(provider.id) : null
-        if (fresh) {
-          adminToken = fresh
-          settled = await Promise.all(dayList.map(({ day }) => fetchDay(fresh, day)))
-        }
+      if (authFail) {
+        const fresh = await renewOnce()
+        if (fresh) settled = await Promise.all(dayList.map(({ day }) => fetchDay(fresh, day)))
       }
       const days = Object.fromEntries(settled.filter((row) => row.spend).map((row) => [row.day, row.spend]))
       if (Object.keys(days).length > 0) snap.siteSpendDays = days
@@ -139,25 +155,46 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
     // 现实里存在「/api/status 出公告 + channels 出倍率」的混合站，按 kind
     // 硬排除会误伤——系别分支保留在收益明确的 tryBalance/公告上
     if (adminToken) {
-      try {
+      const fetchChannels = async (token) => {
         const pricing = await providers.fetchAvailableChannels({
           baseUrl: inv.apiBaseOf(provider),
-          adminToken,
+          adminToken: token,
         })
         snap.groups = pricing.groups
         snap.models = pricing.models
+      }
+      let channelError = null
+      try {
+        await fetchChannels(adminToken)
         await inv.setTokenStatus(provider.id, { ok: true })
       } catch (error) {
+        channelError = error
+      }
+      // 401/403 = 令牌过期：续一次再取。这是「能不能自动续期」最关键的一处，
+      // 以前 401 只把卡片标红，令牌永远续不上，只能等用户手动点
+      if (channelError && /HTTP (401|403)/.test(String(channelError?.message || ''))) {
+        const fresh = await renewOnce()
+        if (fresh) {
+          try {
+            await fetchChannels(fresh)
+            await inv.setTokenStatus(provider.id, { ok: true })
+            channelError = null
+          } catch (retryError) {
+            channelError = retryError
+          }
+        }
+      }
+      if (channelError) {
         // 404 = 这个站没有 Sub2API 的可用渠道接口（one-api/new-api 系就没有），
         // 属于「不支持」而不是「采集失败」——记一行日志即可，不进 errors；
         // 否则每轮采集都出一条 danger 告警（约一天 12 条/站），淹没真正的告警
-        if (/HTTP 404/.test(String(error?.message || ''))) {
+        if (/HTTP 404/.test(String(channelError?.message || ''))) {
           logger.info?.(`[监控] ${provider.name}：无可用渠道接口（404），跳过倍率采集`)
         } else {
-          errors.push(`倍率：${error.message}`)
+          errors.push(`倍率：${channelError.message}`)
           // 401/403 才是令牌失效；超时、404、结构不对都不该给令牌判死刑
-          if (/HTTP (401|403)/.test(String(error?.message || ''))) {
-            await inv.setTokenStatus(provider.id, { ok: false, message: error.message })
+          if (/HTTP (401|403)/.test(String(channelError?.message || ''))) {
+            await inv.setTokenStatus(provider.id, { ok: false, message: channelError.message })
           }
         }
       }

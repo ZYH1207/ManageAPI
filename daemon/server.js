@@ -14,15 +14,19 @@ import * as inv from '../core/inventory.js'
 // 速度样本的保留条数：与 inventory 落盘时用的是同一个常数，别各写一份
 import { SPEED_SAMPLE_KEEP } from '../core/speed-profile.js'
 // 币种口径的唯一真源：站点价目表的币种由站点声明，不在这里猜
-import { declaredPriceCurrency, normalizeCurrency } from '../core/currency.js'
+import { declaredPriceCurrency, normalizeCurrency, detectPriceCurrency, currencyDrift, decidePriceCurrency, rateFitCurrency } from '../core/currency.js'
 import {
   planCurrencyReconcile,
   applyCurrencyReconcile,
   reconcileCurrencies,
 } from '../core/currency-reconcile.js'
 import * as pricing from '../core/pricing.js'
+// 「单价 ÷ 基准价 = 倍率」的唯一实现（同币种、同峰谷档），价目表与落价都走它
+import { deriveQuote, median, ratioFromOffer } from '../core/quote.js'
 import * as bench from '../core/benchmark.js'
 import * as providers from '../core/providers.js'
+// 标价单位实测：发一次最小请求看余额差，唯一不依赖站点自述的判据
+import { measureBillingUnit } from '../core/billing-unit.js'
 import { scoreOffers, isRoutable, longTermScores, NO_EVIDENCE_QUALITY } from '../core/score.js'
 import {
   costProfileOf,
@@ -49,6 +53,10 @@ import {
   FREE_PREFIX,
   FREE_BASE_PATH,
 } from '../core/free.js'
+// 入站协议适配：Anthropic Messages 与 Gemini v1beta 都翻成 OpenAI 再发上游
+import * as anthropic from '../core/protocols/anthropic.js'
+import * as gemini from '../core/protocols/gemini.js'
+import { ProtocolError } from '../core/protocols/common.js'
 import { rankFreePool } from '../core/rank-free.js'
 import * as platforms from '../core/platforms/index.js'
 import { recordUsage, usageSummary, tokensUsedByKey, readUsage, localMonthStart } from '../core/usage.js'
@@ -404,6 +412,39 @@ function buildSiteRanking(providers, paidOffers, longTerm) {
     .sort((a, b) => b.score - a.score)
 }
 
+/**
+ * 站点「自洽度」：站点公布的 base 价 × 它自己写的分组倍率，是否等于它给出的成交价。
+ *
+ * 为什么单列一个指标：站点写「×0.05」永远是相对**它自己的 base** 说的，而「算出倍率」
+ * 是相对**基准价页**算的。两者分母不同，硬比只会得到假警报——凌风 base 0.3、基准价 2，
+ * 站点 ×0.05 算出必然 ×0.0075，差的正是 0.3÷2。真正该报警的是「站点没按自己写的倍率给价」，
+ * 比如 GLM 那档写 ×0.25、模型实际按 ×0.2 和 ×0.25 分别卖。
+ *
+ * @returns {number|null} 该分组内最大的相对偏差（0.05 = 5%），算不出返回 null
+ */
+function stationDriftOf(byGroup, groupName, groupRate) {
+  const drifts = []
+  for (const m of byGroup || []) {
+    if (inv.normalizeGroup(m.group) !== inv.normalizeGroup(groupName)) continue
+    const base = Number(m.inPrice)
+    // 只在该条目自己带倍率时才能做这道核对：广场条目常常只给成交价（absoluteIn）
+    // 而 inPrice 已经是折后价，再乘一次分组倍率就必然对不上，会造出一堆假警报。
+    const rate = Number.isFinite(m.rate) ? Number(m.rate) : null
+    if (!Number.isFinite(base) || base <= 0 || rate === null || rate <= 0) continue
+    // 成交价：广场条目自带 absoluteIn（已含倍率），渠道条目没有就按 base×率 推
+    const actual = Number.isFinite(m.absoluteIn) ? Number(m.absoluteIn) : base * rate
+    const expected = base * rate
+    if (!(expected > 0)) continue
+    // 站点的成交价是四舍五入过的（0.15 × 0.05 = 0.0075，站点写 0.008；1.2 × 0.05 = 0.06 写成 0.064），
+    // 所以「绝对差 ≤ 0.0015 或相对差 ≤ 15%」都算一致。真要出问题（倍率没生效）
+    // 是两个数量级的差，这里留 15% 足够宽松，也不会把四舍五入报成「没按倍率给价」。
+    const tolerance = Math.max(0.0015, expected * 0.15)
+    if (Math.abs(actual - expected) <= tolerance) continue
+    drifts.push(Math.abs(actual - expected) / expected)
+  }
+  return drifts.length ? Math.max(...drifts) : null
+}
+
 /** 前端站点卡视图：排序 + 脱敏字段 + 免费模型标记。 */
 function buildProviderViews(db, freeOffers) {
   // 令牌与余额挂在站点上：它们是「一个后台账号一套」，跟下面挂几个 Key 无关
@@ -430,6 +471,17 @@ function buildProviderViews(db, freeOffers) {
       // 只有用户显式设过才有值；null 表示「还没定，靠自动推断」
       priceCurrencyDeclared: declaredPriceCurrency(p),
       priceCurrencySource: p.priceCurrencySource || null,
+      priceCurrencyVerdict: p.priceCurrencyVerdict || null,
+      // 站点价格页上印的符号（$ / ¥）。只是标签：中转站普遍「1 元 = 1 美元额度」，
+      // 所以 $0.06 的数字就是 ¥0.06，真正决定换算的是 settings.quotaRate。
+      siteLabelCurrency: p.siteLabelCurrency || null,
+      // 购汇成本：1 个单位站点数字实际花多少元。null = 用市场汇率（默认）
+      billingUnitCny: Number.isFinite(Number(p.billingUnitCny)) && Number(p.billingUnitCny) > 0
+        ? Number(p.billingUnitCny)
+        : null,
+      // 这个数是实测来的还是手填的：probe = 余额实测，manual = 用户手填
+      billingUnitSource: p.billingUnitSource || null,
+      billingUnitEvidence: p.billingUnitEvidence || null,
       quotaUpdatedAt: p.quotaUpdatedAt ?? null,
       // 登录态：令牌从哪来、什么时候过期、401 时能靠什么续
       adminTokenSource: p.adminTokenSource ?? null,
@@ -438,8 +490,11 @@ function buildProviderViews(db, freeOffers) {
       tokenRenewedAt: p.tokenRenewedAt ?? null,
       tokenRenewMethod: p.tokenRenewMethod ?? null,
       tokenRenewError: p.tokenRenewError ?? null,
-      // 'refresh'（sub2api 刷新令牌）/ 'login'（账号密码）/ null（不可自动续期）
-      renewable: renewModeOf(p),
+      tokenRenewAttemptAt: p.tokenRenewAttemptAt ?? null,
+      // 站方明确拒绝了刷新令牌（4xx）：再自动续也是白打，卡片要请用户重新导入
+      sessionDead: Boolean(p.sessionDead),
+      // 'refresh'（有刷新令牌）/ 'login'（账号密码）/ null（不可自动续期）
+      renewable: inv.renewModeOf(p),
       // 免费池里这个站有哪几个模型（卡片上标「免费 N」）
       freeModels: freeOffers
         .filter((o) => o.providerId === p.id)
@@ -453,15 +508,6 @@ function buildProviderViews(db, freeOffers) {
       delete view.refreshTokenEnc
       return view
     })
-}
-
-/** 这个站的令牌能不能自动续、靠什么续。界面与「立即续期」按钮共用这一个口径。 */
-function renewModeOf(p) {
-  if (!p) return null
-  if (!['login', 'session'].includes(p.adminTokenSource)) return null
-  if (p.kind === 'sub2api' && p.refreshTokenEnc) return 'refresh'
-  if (p.adminTokenSource === 'login' && p.loginCred) return 'login'
-  return null
 }
 
 /** 全量模型索引（含被忽略的）与覆盖站点数：忽略模型弹窗要用，不能从过滤后的 offers 推。 */
@@ -636,6 +682,23 @@ export async function buildState({ light = false, panel = false } = {}) {
   const { paid: paidOffers, free: freeOffers } = splitOffers(liveOffers, benchmarks)
   const { free: freeOffersAll } = splitOffers(freePoolSource, benchmarks)
 
+  // 老数据兜底：ratioIn / ratioOut 是后加的字段，早期同步落下的行没有。
+  // 站点卡的倍率胶囊、比价页的倍率列、决策页的分组徽章都读它，缺了就会出现
+  // 「面板算出 ×0.0075、卡片还写 ×0.05」这种自相矛盾。这里只按「单价 ÷ 基准价」
+  // 在内存里补一份视图，不写库、不改价格——不必为了显示让用户把所有站重新同步一遍。
+  const quoteFx = fxLib.ensureFx(db.settings || {}).rates.CNY
+  for (const offer of liveOffers) {
+    // 手填价的行必须重算：价格是人改的，倍率却是上一次同步按站点价算的，
+    // 不改就会出现「卡片写 ×0.0075、实际单价 0.1」这种自相矛盾。
+    const manualPrice = offer.priceSource === 'manual-list'
+    if (Number.isFinite(offer.ratioIn) && !manualPrice) continue
+    const benchRow = benchmarks[inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '')] || null
+    const derived = ratioFromOffer(offer, benchRow, quoteFx)
+    if (!derived) continue
+    offer.ratioIn = derived.ratioIn
+    if (Number.isFinite(derived.ratioOut)) offer.ratioOut = derived.ratioOut
+  }
+
   // 比价页的「标价折算」必须和决策页的保守价同一个数：都按实测输入占比、不看缓存。
   // 以前 rankByModel 不传画像，落回 0.9 的默认输入占比，于是同一个站在两页差一截。
   const { ranked, unpriced } = pricing.rankByModel(
@@ -662,6 +725,10 @@ export async function buildState({ light = false, panel = false } = {}) {
     : Math.max(0, freePoolSource.length - liveOffers.length)
 
   const usage = await usageSummary({ days: 30 })
+  // 概览「今日 Token / 平均响应」两张卡只关心当天：单独取一次 days:1 的汇总，口径用 all
+  // （网关流量 + DSH 插件推来的直连用量），否则卡片上的数字和用户今天实际消耗对不上。
+  // usageSummary 读的是内存里的 usage.json，多算一次很便宜。
+  const usageTodayAll = await usageSummary({ days: 1, source: 'all' })
   // 关注度：有真实用量 > 调过手动顺序 > 探过。headline 优先推你真正在用的模型
   const focusOrder = [
     ...new Set([
@@ -795,18 +862,27 @@ export async function buildState({ light = false, panel = false } = {}) {
     // 站点卡的「免费 N」徽章与免费池同口径（都不过滤忽略模型），
     // 否则徽章说 2 个、点进去只有 1 个，用户会以为丢数据
     providers: buildProviderViews(db, freeOffersAll),
-    credentials: db.credentials.map((c) => ({
-      id: c.id,
-      providerId: c.providerId,
-      label: c.label,
-      group: c.group || '',
-      tail: c.tail,
-      expiresAt: c.expiresAt,
-      // 后台令牌列表里的名字与倍率：完整同步读回来后给站点卡「密钥」栏展示，
-      // 免得用户对着 sk-xxx 猜哪把是哪个套餐
-      tokenName: c.tokenName || '',
-      tokenRate: typeof c.tokenRate === 'number' ? c.tokenRate : null,
-    })),
+    credentials: db.credentials.map((c) => {
+      // 「算出倍率」= 这把 Key 名下供给的 单价 ÷ 基准价（中位数）。
+      // 站点后台给 Key 配的 tokenRate 是另一回事：站点经常改名/改价，
+      // 两处不一致时界面必须显示算出来的那个，否则站点卡写 ×0.05、面板写 ×0.0075。
+      const own = liveOffers
+        .filter((o) => o.credentialId === c.id && Number.isFinite(o.ratioIn) && o.ratioIn > 0)
+        .map((o) => o.ratioIn)
+      return {
+        id: c.id,
+        providerId: c.providerId,
+        label: c.label,
+        group: c.group || '',
+        tail: c.tail,
+        expiresAt: c.expiresAt,
+        // 后台令牌列表里的名字与倍率：完整同步读回来后给站点卡「密钥」栏展示，
+        // 免得用户对着 sk-xxx 猜哪把是哪个套餐
+        tokenName: c.tokenName || '',
+        tokenRate: typeof c.tokenRate === 'number' ? c.tokenRate : null,
+        derivedRate: median(own),
+      }
+    }),
     offers: liveOffers,
     modelIndex: buildModelIndex(db.offers),
     // 免费池：与付费侧完全隔离。两栏数据分开给，前端不用自己筛。
@@ -836,6 +912,8 @@ export async function buildState({ light = false, panel = false } = {}) {
     cacheLive: await cacheLiveStats({ days: 1 }),
     gateway: buildGatewaySection(db.settings),
     usage,
+    // 当天一张汇总（概览卡用）：input/output/cached 是净值，三者相加才是「今天一共用了多少 token」
+    usageToday: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
     routing: (db.routing || []).slice(-40).reverse(),
   }
   // 轻量版：自动刷新轮询用，只裁 decisions（每模型候选表，最大的一块）。
@@ -1049,6 +1127,13 @@ function applyDisplaySettings(db, body) {
     if (!Number.isFinite(v) || v < 0) throw new HttpError(400, '监控采集间隔不能为负')
     db.settings.monitorIntervalMinutes = v
   }
+  if (body.quotaRate !== undefined) {
+    // 额度汇率：1 美元额度 = ? 元人民币。中转站基本都是 1:1，站点价目表上写的
+    // $0.06 就是你付的 ¥0.06。改这个只影响「价格怎么显示」，不影响成本核算。
+    const v = Number(body.quotaRate)
+    if (!Number.isFinite(v) || v <= 0) throw new HttpError(400, '额度汇率必须大于 0')
+    db.settings.quotaRate = v
+  }
   if (body.displayCurrency !== undefined) {
     const v = String(body.displayCurrency).toUpperCase()
     if (v !== 'CNY' && v !== 'USD') throw new HttpError(400, '显示币种只能是 CNY 或 USD')
@@ -1189,7 +1274,9 @@ route('POST', /^\/api\/providers\/([\w-]+)\/session-import$/, async (ctx) => {
 
 /** 手动触发一次续期（站点卡上的「立即续期」），走与 401 自动续期完全相同的路径。 */
 route('POST', /^\/api\/providers\/([\w-]+)\/renew$/, async (ctx) => {
-  const result = await inv.autoRelogin(ctx.params[0])
+  // 用户主动点的：不给 10 分钟冷却拦住（刚自动失败过也能立刻重试），
+  // 也会对已判定失效的会话放行一次（站点可能已经恢复）
+  const result = await inv.autoRelogin(ctx.params[0], { force: true, ignoreCooldown: true })
   if (!result.ok) throw new HttpError(400, result.reason || '续期失败')
   invalidatePricing(ctx.params[0])
   collectProviderSnapshots({ providerId: ctx.params[0] }).catch((error) => {
@@ -1501,13 +1588,40 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
   const provider = db.providers.find((p) => p.id === ctx.params[0])
   if (!provider) throw new HttpError(404, '站点不存在')
   const creds = db.credentials.filter((c) => c.providerId === provider.id)
-  const keyGroups = [...new Set(creds.map((c) => String(c.group || '').trim()).filter(Boolean))]
-  if (!keyGroups.length) return { providerId: provider.id, keyGroups, groups: [], error: null }
+  const ownGroups = [...new Set(creds.map((c) => String(c.group || '').trim()).filter(Boolean))]
+  // ?group= 用来「预览别的档」：面板里点某个分组名，就能先看清那一档有哪些模型、什么价，
+  // 再决定要不要切过去。不传就只列自己 Key 所在的分组。
+  const previewGroup = String(ctx.query?.get('group') || '').trim()
+  const keyGroups = previewGroup ? [previewGroup] : ownGroups
+  const previewing = Boolean(previewGroup && !ownGroups.some((g) => inv.normalizeGroup(g) === inv.normalizeGroup(previewGroup)))
+  if (!keyGroups.length) return { providerId: provider.id, keyGroups, ownGroups, groups: [], error: null }
 
   const offers = db.offers.filter((o) => o.providerId === provider.id)
   const offerKeys = new Set(offers.map((o) => inv.normalizeModelKey(o.modelKey || o.upstreamName || '')))
   // 判断「这个模型有没有谷价档」要看基准价里配没配谷价（基准价在 benchmarks.json，不在 db.json）
   const benchmarks = await bench.readBenchmarks()
+  // 站点报价币种 + 汇率：倍率必须「同币种相除」才算得准（core/quote.js 负责折算）
+  const siteCurrency = declaredPriceCurrency(provider)
+  const fx = fxLib.ensureFx(db.settings || {}).rates.CNY
+  // 读价可疑的判据与 full-sync 那段保持一致：只给理由，不猜数——
+  // 猜一个数字比缺价更糟，用户会照着错价去比价。
+  const probedUnit = Number(provider.billingUnitCny)
+  const unitKnown = Number.isFinite(probedUnit) && probedUnit > 0
+  const labelsUsd = String(provider.siteLabelCurrency || '').toUpperCase() === 'USD'
+  const suspectReasonOf = (offer) => {
+    if (!offer) return null
+    if (offer.priceSource === 'manual-list') return null
+    const codes = Array.isArray(offer.priceAudit?.codes) ? offer.priceAudit.codes : []
+    if (codes.includes('currency-suspect')) return '站点给的数字和它的币种/官方价自相矛盾，按人民币读可能高估或低估'
+    if (unitKnown && Math.abs(probedUnit - 1) > 0.2) {
+      return `实测成本口径是 ×${probedUnit}，页面数字不是「1 元」，要乘这个系数才是实付`
+    }
+    if (!unitKnown && labelsUsd) return '站点价格页按 $ 标价，但成本口径还没实测过——不确定页面数字是「1 元」还是「1 美元」'
+    if (codes.includes('unit-unverified') && offer.pricingMode === 'manual') {
+      return '这条价是「站点原价 × 分组倍率」推出来的，没能用成交价或余额反推单位'
+    }
+    return null
+  }
 
   let pricing = null
   let error = null
@@ -1532,17 +1646,38 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
       .map((o) => [inv.normalizeModelKey(o.modelKey || o.upstreamName || ''), o]),
   )
   const groups = []
+  // 分组倍率有两个出处：实时价目表（plaza/channels）与同步时存档的 provider.siteGroups
+  // （来自 /api/pricing 或 groups/available）。两个清单口径不同、条数也不同，
+  // 以前这里只查前者，于是「同步认得、价目表查不到」的分组直接按 ×1 不打折显示
+  // （凌风 0.03 倍率的分组被显示成原价就是这么来的）。两处都查，实时优先。
+  const siteGroupRate = new Map(
+    (provider.siteGroups || [])
+      .filter((g) => g && g.name && Number.isFinite(g.rate))
+      .map((g) => [norm(g.name), g.rate]),
+  )
   for (const name of keyGroups) {
     const key = norm(name)
-    const rate = pricing?.groups?.find((g) => norm(g.name) === key)?.rate ?? null
-    const mul = Number.isFinite(rate) && rate > 0 ? rate : 1
-    const rows = (pricing?.byGroup || []).filter((m) => m.group && norm(m.group) === key)
+    const liveRate = pricing?.groups?.find((g) => norm(g.name) === key)?.rate
+    const storedRate = siteGroupRate.get(key)
+    const rate = Number.isFinite(liveRate) ? liveRate : (Number.isFinite(storedRate) ? storedRate : null)
+    const rateKnown = Number.isFinite(rate) && rate > 0
+    const rateSource = Number.isFinite(liveRate) ? 'pricing' : Number.isFinite(storedRate) ? 'siteGroups' : null
+    const mul = rateKnown ? rate : 1
+    // channels 站给的是「平台上架了什么模型」的目录，分组条目里没有模型清单，
+    // 所以 (分组 × 模型) 是笛卡尔积：秋 API 这个分组实际只有 2 个模型，接口把整个
+    // 平台的 46 个都摊了进来。这类站的行只能来自「这个 Key 自己拉到的模型」，
+    // 目录只用来查原价（下面 offer 兜底块会用到）。
+    const catalog = pricing?.catalog === true
+    const rows = catalog ? [] : (pricing?.byGroup || []).filter((m) => m.group && norm(m.group) === key)
     const manual = manualAll
     const models = []
     const seenKeys = new Set()
-    const pushModel = (modelName, modelKey, inBase, outBase) => {
+    const pushModel = (modelName, modelKey, inBase, outBase, peakMultiplier = null) => {
       const offer = offerByKey.get(modelKey) || null
-      const manualEntry = manual[modelKey] || null
+      // 手填价是按「分组」存的：预览别的档时，不能拿当前档的手填价盖住那一档的站点价，
+      // 否则用户看到的是「别的档的价 + 这一档的倍率」，两句话互相矛盾。
+      const manualRaw = manual[modelKey] || null
+      const manualEntry = manualRaw && (!manualRaw.group || norm(manualRaw.group) === key) ? manualRaw : null
       const round = (v) => (Number.isFinite(v) ? Math.round(v * 10000) / 10000 : null)
       // 显示价：手填 > 已接入 offer 的成交价 > 站点原价 × 分组倍率
       const manualIn = Number.isFinite(manualEntry?.in) ? manualEntry.in : null
@@ -1557,9 +1692,40 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
             Number.isFinite(offer.offPeakOut))) ||
           (manualEntry && (Number.isFinite(manualEntry.offIn) || Number.isFinite(manualEntry.offOut))),
       )
-      const inPrice = manualIn ?? (Number.isFinite(offer?.inPrice) ? offer.inPrice : round(inBase === null ? null : inBase * mul))
-      const outPrice =
-        manualOut ?? (Number.isFinite(offer?.outPrice) ? offer.outPrice : round(outBase === null ? null : outBase * mul))
+      // 单价 = 站点原价 × 站点分组倍率（这是站点实际扣的钱，唯一事实）
+      const unitIn = rateKnown && Number.isFinite(inBase) ? round(inBase * mul) : null
+      const unitOut = rateKnown && Number.isFinite(outBase) ? round(outBase * mul) : null
+      // 倍率**不读站点**：单价 ÷ 基准价页的同档价（同币种），见 core/quote.js。
+      // 站点账面 rate_multiplier 只放在 group.rate 里做「对不对得上」的校验
+      const quote = deriveQuote({
+        siteIn: unitIn,
+        siteOut: unitOut,
+        siteCurrency,
+        bench: benchmarks[modelKey] || null,
+        peakMultiplier,
+        fx,
+      })
+      const baseIn = unitIn
+      const baseOut = unitOut
+      // 只有「这条供给确实属于正在显示的这一档」时才拿它的成交价；预览别的档时用站点价算出来
+      const ownOffer = offer && norm(offer.group || '') === key ? offer : null
+      const inPrice = manualIn ?? (Number.isFinite(ownOffer?.inPrice) ? ownOffer.inPrice : quote.inPrice)
+      const outPrice = manualOut ?? (Number.isFinite(ownOffer?.outPrice) ? ownOffer.outPrice : quote.outPrice)
+      // 手填价的行，倍率必须按「手填价 ÷ 基准价」重算：否则会出现
+      // 「价格是我填的、倍率还是站点算的」两套口径，改完价看着像没生效。
+      let ratioIn = quote.ratioIn
+      let ratioOut = quote.ratioOut
+      if (Number.isFinite(manualIn) && manualIn > 0) {
+        const manualQuote = ratioFromOffer(
+          { inPrice: manualIn, outPrice: manualOut ?? manualIn, currency: siteCurrency },
+          benchmarks[modelKey] || null,
+          fx,
+        )
+        if (manualQuote) {
+          ratioIn = manualQuote.ratioIn
+          ratioOut = manualQuote.ratioOut
+        }
+      }
       models.push({
         model: modelName,
         modelKey,
@@ -1567,16 +1733,32 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
         outBase,
         inPrice,
         outPrice,
+        // 倍率：派生值。null = 基准价页没有这个模型（不许拿 1 顶替）
+        ratioIn,
+        ratioOut,
+        benchIn: quote.benchIn,
+        benchOut: quote.benchOut,
+        benchCurrency: quote.benchCurrency,
+        // 峰谷：站点用 time_pricing 声明过就是「标价=谷价、峰价=标价×N」
+        peakMultiplier: quote.peakMultiplier,
+        peakIn: quote.peakMultiplier ? quote.inPrice : null,
+        peakOut: quote.peakMultiplier ? quote.outPrice : null,
         // 这个模型本身有没有谷价档：基准价里配了 offPeak 才有，没配就是单档价
         offPeak,
         // 谷价：手填优先，其次是 offer 上已经折出来的那档；都没填时前端显示「自动」
-        offIn: Number.isFinite(manualEntry?.offIn) ? manualEntry.offIn : (offer?.offPeakInPrice ?? null),
-        offOut: Number.isFinite(manualEntry?.offOut) ? manualEntry.offOut : (offer?.offPeakOutPrice ?? null),
-        hasOffer: Boolean(offer),
-        offerId: offer?.id || null,
+        offIn: Number.isFinite(manualEntry?.offIn)
+          ? manualEntry.offIn
+          : (ownOffer?.offPeakInPrice ?? quote.offPeakIn ?? null),
+        offOut: Number.isFinite(manualEntry?.offOut)
+          ? manualEntry.offOut
+          : (ownOffer?.offPeakOutPrice ?? quote.offPeakOut ?? null),
+        hasOffer: Boolean(ownOffer),
+        offerId: ownOffer?.id || null,
         ignored: ignoredKeys.has(modelKey),
         manual: Boolean(manualEntry),
         editedAt: manualEntry?.editedAt || null,
+        // 读价可疑时给一句理由（界面挂「可疑」徽标，点它直接进手填）；不猜数
+        suspect: ownOffer ? suspectReasonOf(ownOffer) : null,
       })
       seenKeys.add(modelKey)
     }
@@ -1587,6 +1769,7 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
         modelKey,
         Number.isFinite(m.inPrice) ? m.inPrice : null,
         Number.isFinite(m.outPrice) ? m.outPrice : null,
+        Number(m.peakWindows?.maxMultiplier) > 1 ? Number(m.peakWindows.maxMultiplier) : null,
       )
     }
     // 站点这次没返回、但用户手填过价的模型也要列出来（按手填时记住的分组归位），否则填完就消失
@@ -1595,7 +1778,31 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
       if (entry.group && norm(entry.group) !== key) continue
       pushModel(entry.model || modelKey, modelKey, null, null)
     }
-    groups.push({ group: name, rate: Number.isFinite(rate) ? rate : null, models })
+    // 分组倍率取「该分组各模型派生倍率的中位数」：个别模型可能是按次计费或
+    // 站点定价异常，中位数比平均值稳。站点账面 rate 单独放在 siteRate 里，
+    // 界面可以并排显示「站点说 ×0.06 / 实测 ×0.06」，对不上就是站点改了价
+    const derivedRate = median(models.map((m) => m.ratioIn).filter((v) => v > 0))
+    // 「对不对得上」只比站点自己那套账（base×它写的倍率 = 它给的价）。
+    // 拿 derivedRate 去比站点 rate 是错的：分母不同（站点 base ≠ 基准价），
+    // 凌风 base 0.3 / 基准价 2 会永远显示「对不上」，那是站点定价策略不是我们算错。
+    const drift = stationDriftOf(pricing?.byGroup, name, rate)
+    groups.push({
+      group: name,
+      // 兼容老界面：rate 仍是站点账面倍率（读不到为 null）
+      rate: Number.isFinite(rate) ? rate : null,
+      siteRate: Number.isFinite(rate) ? rate : null,
+      // 新口径：倍率由「单价 ÷ 基准价」算出，不读站点
+      derivedRate,
+      rateMatches: Number.isFinite(drift) ? drift < 0.05 : null,
+      // 站点 base 与基准价的倍数：解释「站点 ×0.05」和「算出 ×0.0075」为什么不相等
+      benchGap:
+        Number.isFinite(derivedRate) && Number.isFinite(rate) && rate > 0 && derivedRate > 0
+          ? Math.round((derivedRate / rate) * 1000) / 1000
+          : null,
+      rateKnown,
+      rateSource,
+      models,
+    })
   }
   // 站点没给这个分组的模型清单时，至少把「已经接进来的模型」列出来，
   // 否则这个分组永远是一张空白（用户看到的正是「站点没有返回这个分组的模型」）。
@@ -1603,9 +1810,44 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
     if (g.models.length) continue
     const key = norm(g.group)
     for (const offer of offers) {
+      if (offer.delistedAt) continue
       if (norm(offer.group || '') !== key) continue
       const modelKey = inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '')
       const manualEntry = manualAll[modelKey] || null
+      // 没有站点模型清单时，用这条供给自己记住的「原价 × 倍率」当单价，
+      // 倍率照样按「单价 ÷ 基准价」重算一遍（不读站点账面 rate）
+      const offerMul = Number(offer.siteRatio ?? offer.ratio)
+      const unitIn =
+        Number.isFinite(offer.siteBaseIn) && Number.isFinite(offerMul)
+          ? Math.round(offer.siteBaseIn * offerMul * 10000) / 10000
+          : Number.isFinite(offer.inPrice)
+            ? offer.inPrice
+            : null
+      const unitOut =
+        Number.isFinite(offer.siteBaseOut) && Number.isFinite(offerMul)
+          ? Math.round(offer.siteBaseOut * offerMul * 10000) / 10000
+          : Number.isFinite(offer.outPrice)
+            ? offer.outPrice
+            : null
+      // 峰谷口径要从这条供给自己的两个数反推：落库的 inPrice 是峰价、offPeakIn 是谷价，
+      // 两者之比就是站点声明的峰时倍率。只信 peakFactor 会踩到「旧的 1 锁死在库里」，
+      // 算出来的倍率就成了「谷价 ÷ 峰基准」——凭空少一半（INAI 显示 ×0.03 就是这么来的）。
+      const offUnitIn = Number.isFinite(offer.offPeakIn) && offer.offPeakIn > 0 ? offer.offPeakIn : unitIn
+      const offUnitOut = Number.isFinite(offer.offPeakOut) && offer.offPeakOut > 0 ? offer.offPeakOut : unitOut
+      const peakFromOffer =
+        Number.isFinite(offer.offPeakIn) && offer.offPeakIn > 0 && Number.isFinite(offer.inPrice) && offer.inPrice > offer.offPeakIn
+          ? Math.round((offer.inPrice / offer.offPeakIn) * 100) / 100
+          : Number(offer.peakFactor) > 1
+            ? Number(offer.peakFactor)
+            : null
+      const quote = deriveQuote({
+        siteIn: offUnitIn,
+        siteOut: offUnitOut,
+        siteCurrency: offer.currency || siteCurrency,
+        bench: benchmarks[modelKey] || null,
+        peakMultiplier: peakFromOffer,
+        fx,
+      })
       g.models.push({
         model: offer.upstreamName || offer.modelKey || modelKey,
         modelKey,
@@ -1613,9 +1855,15 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
         outBase: Number.isFinite(offer.siteBaseOut) ? offer.siteBaseOut : null,
         inPrice: manualEntry?.in ?? (Number.isFinite(offer.inPrice) ? offer.inPrice : null),
         outPrice: manualEntry?.out ?? (Number.isFinite(offer.outPrice) ? offer.outPrice : null),
+        ratioIn: quote.ratioIn,
+        ratioOut: quote.ratioOut,
+        benchIn: quote.benchIn,
+        benchOut: quote.benchOut,
+        benchCurrency: quote.benchCurrency,
+        peakMultiplier: quote.peakMultiplier,
         offPeak: offer.peakBasis === 'offpeak' || Number.isFinite(offer.offPeakIn) || Number.isFinite(offer.offPeakOut),
-        offIn: manualEntry?.offIn ?? (Number.isFinite(offer.offPeakIn) ? offer.offPeakIn : null),
-        offOut: manualEntry?.offOut ?? (Number.isFinite(offer.offPeakOut) ? offer.offPeakOut : null),
+        offIn: manualEntry?.offIn ?? (Number.isFinite(offer.offPeakIn) ? offer.offPeakIn : quote.offPeakIn),
+        offOut: manualEntry?.offOut ?? (Number.isFinite(offer.offPeakOut) ? offer.offPeakOut : quote.offPeakOut),
         hasOffer: true,
         offerId: offer.id,
         ignored: ignoredKeys.has(modelKey),
@@ -1625,6 +1873,16 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
       })
     }
     g.models.sort((a, b) => String(a.model).localeCompare(String(b.model)))
+    // 行是这里才补上的，分组倍率得跟着重算——否则面板会显示「算出 —」，
+    // 明明每一行都有 ×0.065（秋 API 的 46→7 行修复后就是这样露出来的）
+    g.derivedRate = median(g.models.map((m) => m.ratioIn).filter((v) => Number.isFinite(v) && v > 0))
+    // 口径与分组列表一致：只判断「站点有没有按自己写的倍率给价」，不拿 derivedRate 去比 rate
+    const rowDrift = stationDriftOf(pricing?.byGroup, g.group, g.rate)
+    g.rateMatches = Number.isFinite(rowDrift) ? rowDrift < 0.05 : null
+    g.benchGap =
+      Number.isFinite(g.derivedRate) && Number.isFinite(g.rate) && g.rate > 0 && g.derivedRate > 0
+        ? Math.round((g.derivedRate / g.rate) * 1000) / 1000
+        : null
   }
 
   // 分组名读到了、模型一个都没有：多半是站点令牌失效（接口只回分组不认模型），
@@ -1640,7 +1898,15 @@ route('GET', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
         ? '站点只返回了分组名，没有模型清单——多半是站点令牌已失效，去「站点」页重新登录后再同步'
         : '站点没有开放价目表接口，读不到模型清单'
   }
-  return { providerId: provider.id, keyGroups, groups, error, source: pricing?.source || null }
+  return {
+    providerId: provider.id,
+    keyGroups,
+    ownGroups,
+    previewGroup: previewing ? previewGroup : null,
+    groups,
+    error,
+    source: pricing?.source || null,
+  }
 })
 
 route('PATCH', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
@@ -1658,6 +1924,7 @@ route('PATCH', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
   const offIn = num(body.offIn)
   const offOut = num(body.offOut)
 
+  const benchTable = await bench.readBenchmarks().catch(() => ({}))
   const changedOffer = await store.mutate((db) => {
     const provider = db.providers.find((p) => p.id === providerId)
     if (!provider) throw new HttpError(404, '站点不存在')
@@ -1690,12 +1957,125 @@ route('PATCH', /^\/api\/providers\/([\w-]+)\/price-list$/, async (ctx) => {
       if (outPrice !== null) offer.outPrice = outPrice
       if (offIn !== null) offer.offPeakIn = offIn
       if (offOut !== null) offer.offPeakOut = offOut
+      // 改完价必须当场把倍率重算一遍：倍率是「单价 ÷ 基准价」的派生量，
+      // 价格变了倍率不跟着变，站点卡胶囊、比价页倍率列就会继续显示改价前的折扣
+      // （用户看到的就是「我改了价，倍率没动」）。
+      const benchKey = offer.benchmarkKey || offer.modelKey || offer.upstreamName
+      const benchRow = benchKey ? benchTable[inv.normalizeModelKey(benchKey)] || benchTable[benchKey] : null
+      if (benchRow) {
+        const fx = fxLib.ensureFx(db.settings || {}).rates.CNY
+        const quote = ratioFromOffer(offer, benchRow, fx)
+        if (quote) {
+          offer.ratioIn = quote.ratioIn
+          offer.ratioOut = quote.ratioOut
+          offer.ratio = quote.ratioIn
+          offer.ratioSource = 'manual'
+          offer.benchIn = benchRow.in
+          offer.benchOut = benchRow.out
+          offer.benchCurrency = benchRow.currency || 'CNY'
+          offer.quoteAt = new Date().toISOString()
+        }
+      }
+    }
+    if (offer && body.clear) {
+      // 手填痕迹要一起清掉：只删 settings 里那条的话，行上还留着 manual-list 的成交价，
+      // 而价目表的显示优先级是「手填 > offer 价 > 站点原价×倍率」，旧数字继续顶在最前面，
+      // 用户点了「清除手填」却发现价格没变——这就是以前「手填价删不掉」的真相。
+      delete offer.priceSource
+      // 峰谷来源一起清：让人工断言失效，下一次算价按站点原价重新判
+      delete offer.peakBasisSource
     }
     return { offerId: offer?.id || null }
   })
 
+  if (body.clear) {
+    // 手填一删就立刻按站点价重落一次，不然得等到下一次同步才回到正确价格
+    await repriceOfferFromSite(providerId, { group, modelKey }).catch((error) =>
+      console.error('[price-list] 重落价异常：', error?.stack || error),
+    )
+  }
+
   const state = await buildState()
   return { ...state, priceListEdit: { providerId, group, model: body.model || modelKey, offerId: changedOffer.offerId } }
+})
+
+/**
+ * 实测标价单位：发一次最小请求（几十 token，约 ¥0.00002），用余额差反推
+ * 「价目表上 1 个数字实际花我多少钱」。
+ *
+ * 为什么不能靠符号：鑫旺页面写 `$0.11`，实测扣费 31×0.11+47×0.44 = 0.00002409，
+ * 分毫不差 —— 页面的 `$` 只是标签；而真按美元结算的站，余额差会是页面数字的 fx 倍。
+ * 也不靠「官方价比例」：那要求站点把官方价写对，实测一半站点是编的。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/probe-unit$/, async (ctx) => {
+  const providerId = ctx.params[0]
+  const db = await store.readDb()
+  const provider = db.providers.find((p) => p.id === providerId)
+  if (!provider) throw new HttpError(404, '站点不存在')
+
+  const baseUrl = inv.apiBaseOf(provider) || provider.siteUrl || ''
+  const adminToken = await inv.revealAdminToken(provider.id).catch(() => null)
+  const offerRows = db.offers.filter((o) => o.providerId === provider.id && !o.delistedAt && !o.delisted)
+  const credentials = db.credentials.filter((c) => c.providerId === provider.id)
+  const fx = fxLib.ensureFx(db.settings || {}).rates.CNY
+
+  if (!credentials.length) throw new HttpError(400, '这个站还没有 Key，无法实测（需要一把能用的 Key 发请求看余额）')
+
+  // 候选模型：按页面单价从便宜到贵，优先有谷价的（便宜、扣费小、误差小）
+  const candidates = offerRows
+    .filter((o) => Number.isFinite(Number(o.inPrice)) && Number(o.inPrice) > 0)
+    .map((o) => ({
+      model: o.modelKey || o.upstreamName,
+      inPrice: Number(o.inPrice),
+      outPrice: Number.isFinite(Number(o.outPrice)) ? Number(o.outPrice) : Number(o.inPrice),
+      offPeakIn: Number.isFinite(Number(o.offPeakIn)) ? Number(o.offPeakIn) : null,
+      offPeakOut: Number.isFinite(Number(o.offPeakOut)) ? Number(o.offPeakOut) : null,
+    }))
+    .sort((a, b) => a.inPrice - b.inPrice)
+
+  let verdict = null
+  const attempts = []
+  for (const credential of credentials.slice(0, 3)) {
+    const apiKey = await inv.revealSecret(credential.id)
+    if (!apiKey) continue
+    const measured = await measureBillingUnit({ baseUrl, apiKey, adminToken, kind: provider.kind, candidates, fx })
+    attempts.push({ credentialId: credential.id, label: credential.label, ...measured, tried: undefined })
+    if (measured.ok) {
+      verdict = measured
+      break
+    }
+  }
+
+  if (!verdict) {
+    return {
+      ok: false,
+      providerId,
+      reason: attempts[0]?.reason || '实测失败',
+      attempts,
+    }
+  }
+
+  const evidence = {
+    at: new Date().toISOString(),
+    model: verdict.model,
+    delta: verdict.delta,
+    expected: verdict.expected,
+    raw: verdict.raw,
+    confidence: verdict.confidence,
+    usage: verdict.usage,
+    fx,
+    reason: verdict.reason,
+  }
+
+  await inv.updateProvider(providerId, {
+    billingUnitCny: verdict.unit,
+    billingUnitSource: 'probe',
+    billingUnitEvidence: evidence,
+  })
+
+  // 单位变了，本站所有报价的成本口径都要重算（价格本身不动，改的是「数字 → 元」）
+  const state = await buildState()
+  return { ok: true, providerId, ...verdict, tried: undefined, attempts, ...state }
 })
 
 route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
@@ -1711,12 +2091,14 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     startedAt: new Date(startedAt).toISOString(),
     identity: null,
     pricing: null,
-    keys: { existing: 0, matched: 0, imported: 0, importedKeys: [] },
+    keys: { existing: 0, matched: 0, imported: 0, importedKeys: [], groupRenamed: [], groupUnresolved: [] },
     models: { fetched: 0, added: 0, pruned: 0, perKey: [] },
     balance: null,
-    changes: { offersPriced: 0, offersUnpriced: 0, groups: 0 },
+    changes: { offersPriced: 0, offersUnpriced: 0, offersKept: 0, groups: 0, manualStale: [] },
     // 峰谷识别结果：站点标价是峰价还是谷价，按基准价原价比对得出
     peak: { offpeak: [], peak: 0, none: 0, checked: 0 },
+    // 读价可疑的条目（有具体理由才会进），界面据此提示「这一条建议手填」
+    priceSuspect: [],
     errors: [],
     notes: [],
     elapsedMs: 0,
@@ -1784,6 +2166,20 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     }
   }
 
+  // ---- 2b. 分组名归一（早做一次）：站点改套餐名后，库里的旧名既查不到倍率、也查不到
+  // 模型清单。等到第 5 步再改就晚了——第 4 步已经按旧分组名把新行写进去，改完两边撞键成重复行。
+  // 这里先只用「公开分组表 + 倍率」对一次；第 5 步拿到实时价目表后再补一次（幂等）。
+  const earlyGroupFix = await reconcileCredentialGroups(provider.id, { pricing: null, ratioTable })
+  for (const item of earlyGroupFix.renamed) {
+    report.keys.groupRenamed.push(item)
+    report.notes.push(`分组改名：${item.label} 「${item.from || '空'}」→「${item.to}」（按倍率 ${item.rate} 认领）`)
+  }
+  for (const item of earlyGroupFix.unresolved) {
+    if (!report.keys.groupUnresolved.some((u) => u.credentialId === item.credentialId && u.reason === item.reason)) {
+      report.keys.groupUnresolved.push(item)
+    }
+  }
+
   // ---- 3. 后台令牌列表：导入缺的 Key、补令牌名与倍率、补空分组
   let items = []
   if (adminToken) {
@@ -1822,10 +2218,60 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       const credentialId = owner[0]
       const credential = existing.find((c) => c.id === credentialId)
       const patch = { tokenName: item.name || null, tokenRate: item.rate ?? null }
-      // 分组只补「还没定」的：手选的商务事实不覆盖，留空才写自动识别结果
-      if (item.group && !credential?.group) {
-        patch.group = item.group
-        patch.groupSource = 'auto'
+      // 分组：站点令牌列表说的就是「这把 Key 现在挂在哪个分组」，是事实而不是猜测。
+      // 以前只在「库里为空」时才写，于是站点一改套餐名（INAI 0.09x→0.06x、凌风 0.03→0.05）
+      // 库里就永久留着旧名，按名字查倍率必然查空、落价退化成全站原价。
+      // 手选的（groupSource='manual'）仍然不动——那是用户买的档位，但把它记成 siteGroup，
+      // 好在报告里明确告诉用户「站点说它现在是另一个分组」。
+      if (item.group) {
+        const nextGroup = inv.normalizeGroup(item.group)
+        const prevGroup = inv.normalizeGroup(credential?.group || '')
+        if (credential?.groupSource === 'manual') {
+          patch.siteGroup = nextGroup
+          if (nextGroup && prevGroup && nextGroup !== prevGroup) {
+            report.keys.groupUnresolved.push({
+              credentialId,
+              label: credential.label,
+              group: credential.group || '',
+              siteGroup: nextGroup,
+              reason: 'pinned-stale',
+            })
+          }
+        } else if (nextGroup && nextGroup !== prevGroup) {
+          // 令牌列表的分组名不一定等于「模型广场里的分组名」：鑫旺的令牌页写
+          // 「Deepseek《常规全天峰谷价》实际倍率0.1左右」，广场里只有「Deepseek《常规》」。
+          // 直接照抄过去会让按名字查价全部落空（byGroupModel 命中不了，价格退回全站价），
+          // 所以只有当站点自己的分组表里确实有这个名字时，才认定它是真的改名。
+          const siteKnown = new Set()
+          for (const g of ratioTable?.groups || []) {
+            const k = inv.normalizeGroup(g.name || '')
+            if (k) siteKnown.add(k)
+          }
+          for (const g of provider.siteGroups || []) {
+            const k = inv.normalizeGroup(g.name || '')
+            if (k) siteKnown.add(k)
+          }
+          if (siteKnown.size && !siteKnown.has(nextGroup)) {
+            patch.siteGroup = nextGroup
+            report.keys.groupUnresolved.push({
+              credentialId,
+              label: credential?.label || '',
+              group: credential.group || '',
+              siteGroup: nextGroup,
+              reason: 'token-name-not-in-site',
+            })
+          } else {
+            patch.group = nextGroup
+            patch.groupSource = 'auto'
+            report.keys.groupRenamed.push({
+              credentialId,
+              label: credential?.label || '',
+              from: credential?.group || '',
+              to: nextGroup,
+              source: 'token-list',
+            })
+          }
+        }
       }
       await inv.updateCredential(credentialId, patch)
       report.keys.matched += 1
@@ -1962,9 +2408,198 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     const key = inv.normalizeGroup(group.name)
     if (!rateOfGroup.has(key)) rateOfGroup.set(key, group.rate)
   }
+  // 站点分组存档（第 2 步刚写进 provider.siteGroups 的那份）也要算进来：
+  // channels 站的 priceSource 是 channels，pricing.groups 常常只带「有模型的分组」，
+  // 而 ratioTable 又可能 404——两边都没覆盖到的分组，倍率会变成 null，
+  // 落价时就把「原价」当成「成交价」写进去（等于凭空给用户涨价/降价）。
+  for (const group of provider.siteGroups || []) {
+    const key = inv.normalizeGroup(group.name || '')
+    if (!key) continue
+    if (!rateOfGroup.has(key) || !(Number(rateOfGroup.get(key)) > 0)) {
+      if (Number.isFinite(Number(group.rate)) && Number(group.rate) > 0) {
+        rateOfGroup.set(key, Number(group.rate))
+      }
+    }
+  }
+
+  // ---- 5a. 判「标价币种」。广场/价目表只给数字、不给单位：实测 /api/pricing 是 404、
+  // /api/v1/settings/public 里没有 currency、前端是 SPA 空壳连 ¥/$ 都不在 HTML 里。
+  // 所以同一个 0.000001 既可能是 ¥1/Mtok 也可能是 $1/Mtok，差 6.7 倍。
+  // 参照物用同一个模型对象里的 official_pricing（官方美元价）：中转站普遍报「官方价打几折」，
+  // 哪种读法能把 base 放回官方价附近，就是哪种币种（倍率约掉了，不参与判定）。
+  // 这一轮**只记录判定结果与证据，不改 priceCurrency、不改任何价格数字**——
+  // 20 个站已经存着的价格是按旧口径落的，静默翻币种等于凭一个推断改掉整站的钱。
+  const syncFx = fxLib.ensureFx(db.settings || {}).rates.CNY
+  const priceModels = (pricing?.byGroup || []).map((m) => ({
+    name: m.name,
+    baseIn: Number.isFinite(Number(m.baseIn)) ? Number(m.baseIn) : Number(m.inPrice),
+    officialIn: Number(m.officialIn),
+    group: m.group,
+  }))
+  const statistical = detectPriceCurrency(priceModels, { fx: syncFx })
+  // 更硬的一手：站点自己写的「0.05 倍率」跟它的成交价 ÷ 我们基准价 对得上吗？
+  // 只在某一种币种读法下对得上，那种读法就是它报价的单位。
+  const rateFitBench = await bench.readBenchmarks().catch(() => ({}))
+  const rateFitEntries = (pricing?.byGroup || []).map((m) => {
+    const groupRate = rateOfGroup.get(inv.normalizeGroup(m.group || '')) ?? null
+    const unit = Number.isFinite(Number(m.absoluteIn))
+      ? Number(m.absoluteIn)
+      : Number.isFinite(Number(m.inPrice)) && Number(groupRate) > 0
+        ? Number(m.inPrice) * Number(groupRate)
+        : null
+    return { name: m.name, rate: groupRate, unit, benchKey: inv.normalizeModelKey(m.name) }
+  })
+  const rateFit = rateFitCurrency(rateFitEntries, rateFitBench, { fx: syncFx })
+  // 站点自己说了币种（sub2api 的 settings.public.currency）就不用统计推断
+  const declared = String(identity?.displayInCurrency ?? '').trim().toUpperCase()
+  const declaredCurrency = ['USD', 'CNY', 'RMB', 'USDT'].includes(declared)
+    ? declared === 'RMB' ? 'CNY' : declared === 'USDT' ? 'USD' : declared
+    : null
+  const verdict = declaredCurrency
+    ? {
+        currency: declaredCurrency,
+        confident: true,
+        source: 'declared',
+        votes: null,
+        abstain: null,
+        comparable: null,
+        medianError: statistical.medianError,
+        samples: statistical.samples,
+        reason: `站点自己在设置里声明了 ${declaredCurrency}`,
+      }
+    : {
+        currency: statistical.currency,
+        confident: statistical.confident,
+        source: 'official',
+        votes: statistical.votes,
+        abstain: statistical.abstain,
+        comparable: statistical.comparable,
+        medianError: statistical.medianError,
+        samples: statistical.samples,
+        reason: statistical.reason,
+      }
+  const drift = verdict.currency ? currencyDrift(priceModels, verdict.currency, { fx: syncFx }) : null
+  const currentPriceCurrency = declaredPriceCurrency(provider)
+
+  // 把「判出来的币种」真正落到 provider 上：这一步必须在下面的落价循环之前，
+  // 因为 applySitePricing 用的是 declaredPriceCurrency(provider)=provider.priceCurrency。
+  // 顺序错了就会出现「币种判成 CNY，但价格已经按 USD 写好」——同一个站一半对一半错。
+  // 充值比例：站点自己的（1 美元额度值多少元）优先，没填就用网关全局口径
+  const verdictUnitPrice = provider.unitPrice ?? (db.settings || {}).quotaRate ?? null
+  const decision = decidePriceCurrency({    statistical:
+      verdict.source === 'official'
+        ? {
+            currency: verdict.currency,
+            confident: verdict.confident,
+            medianError: verdict.medianError,
+            votes: verdict.votes,
+            reason: verdict.reason,
+          }
+        : null,
+    declared: verdict.source === 'declared' ? verdict.currency : null,
+    rateFit,
+    pageLabel: provider.siteLabelCurrency || null,
+    current: currentPriceCurrency,
+    source: provider.priceCurrencySource || null,
+    unitPrice: verdictUnitPrice,
+  })
+  if (decision.changed && decision.currency) {
+    await inv.updateProvider(provider.id, {
+      priceCurrency: decision.currency,
+      priceCurrencySource: decision.source,
+      priceCurrencyEvidence: {
+        at: new Date().toISOString(),
+        from: currentPriceCurrency || null,
+        by: decision.source,
+        reason: decision.reason,
+        fx: syncFx,
+        medianError: verdict.medianError || null,
+        votes: verdict.votes || null,
+        samples: verdict.samples || null,
+      },
+    })
+    // 就地改，下一段落价才会用新币种（不要只改库里的副本）
+    provider.priceCurrency = decision.currency
+    provider.priceCurrencySource = decision.source
+    report.notes.push(
+      `币种：${currentPriceCurrency || '未定'} → ${decision.currency}（${decision.reason}），` +
+        `本次同步的价格按 ${decision.currency} 落库。`,
+    )
+  }
+
+  const priceCurrencyVerdict = {
+    at: new Date().toISOString(),
+    currency: verdict.currency,
+    confident: verdict.confident,
+    source: verdict.source,
+    // 「官方价比例」是主判据（用户 2026-12-03 定：按证据自动判）；页面符号只在
+    // 官方价样本不够时兜底。判定结论与生效值分开记，方便回看「为什么这个站按 $ 读」。
+    advisory: verdict.source === 'official' && !verdict.confident,
+    decidedBy: decision.source,
+    // 生效的标价币种（不是「统计旁证倾向的那个」——两者在退化证据下经常不一致）
+    effective: decision.currency || currentPriceCurrency || null,
+    applied: decision.changed ? decision.currency : null,
+    previous: currentPriceCurrency || null,
+    unitPrice: verdictUnitPrice,
+    quotaRate: (db.settings || {}).quotaRate ?? null,
+    // 「成交价 ÷ 基准价 = 站点写的倍率」这条实证的票数，面板/报告里用来解释结论
+    rateFit: {
+      currency: rateFit.currency,
+      confident: rateFit.confident,
+      votes: rateFit.votes,
+      total: rateFit.total,
+      reason: rateFit.reason,
+    },
+    votes: verdict.votes,
+    abstain: verdict.abstain,
+    comparable: verdict.comparable,
+    medianError: verdict.medianError,
+    drift,
+    fx: syncFx,
+    samples: verdict.samples,
+    reason: verdict.reason,
+    decisionReason: decision.reason,
+    // 与库里现有口径是否一致：false 表示「这个站的价可能一直是按错的币种读的」
+    matchesCurrent: verdict.currency ? verdict.currency === (decision.currency || currentPriceCurrency) : null,
+  }
+  report.currency = priceCurrencyVerdict
+  if (!verdict.currency) {
+    report.notes.push(`币种：没判出来（${verdict.reason}），沿用库里现有口径 ${currentPriceCurrency || '未定'}`)
+  } else if (verdict.currency && verdict.currency !== (decision.currency || currentPriceCurrency)) {
+    // 官方价旁证与实际采用的判据打架时，明确说「以哪条为准」，否则用户只看到一句
+    // 「算出来是 USD、库里是 CNY」，不知道到底改了没改、信谁
+    report.notes.push(
+      `币种：官方价旁证倾向 ${verdict.currency}，但按「${decision.reason}」定为 ${decision.currency || currentPriceCurrency || '未定'}（旁证在这些站会退化：站点把官方价也印成同一套数字）`,
+    )
+  }
+  if (verdict.source === 'official' && !verdict.confident) {
+    report.notes.push(`币种：官方价样本不足（${verdict.samples ?? 0} 条），判定只当旁证`)
+  }
+  if (Number.isFinite(drift) && drift > 0.3) {
+    report.notes.push(`币种复核：按 ${verdict.currency} 读，报价与官方价中位偏差 ${(drift * 100).toFixed(0)}%，站点可能改了标价方式`)
+  }
+
+  // ---- 5b. 分组名漂移：库里存的名字站点上已经不存在时，按「倍率 + 手里有哪些模型」对回现名。
+  // 不做这一步，INAI「DS 0.09x 特惠」会一直查不到倍率，落价只能退回全站原价。
+  const groupFix = await reconcileCredentialGroups(provider.id, { pricing, ratioTable })
+  const alreadyRenamed = new Set(report.keys.groupRenamed.map((r) => `${r.credentialId}::${r.to}`))
+  for (const item of groupFix.renamed) {
+    if (alreadyRenamed.has(`${item.credentialId}::${item.to}`)) continue
+    report.keys.groupRenamed.push(item)
+    report.notes.push(`分组改名：${item.label} 「${item.from || '空'}」→「${item.to}」（按倍率 ${item.rate} 认领）`)
+  }
+  for (const item of groupFix.unresolved) {
+    if (report.keys.groupUnresolved.some((u) => u.credentialId === item.credentialId && u.reason === item.reason)) continue
+    report.keys.groupUnresolved.push(item)
+  }
+  if (groupFix.renamed.length) {
+    report.notes.push('改名只动了分组归属，价格仍按站点原价 × 倍率落，想要旧名可以点「应用分组」重新选')
+  }
+  // 改名之后要重新读一次 Key：下面落价用的 group 就是这里的值
+  const credentialsNow = (await store.readDb()).credentials.filter((c) => c.providerId === provider.id)
 
   const rows = []
-  for (const credential of credentials) {
+  for (const credential of credentialsNow) {
     const secret = await inv.revealSecret(credential.id)
     const hit = providers.matchTokenBySecret(items, secret)
     const group = credential.group || (hit?.group ? String(hit.group) : '')
@@ -1979,38 +2614,129 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       pinned: credential.groupSource === 'manual',
       updated: 0,
       unpriced: 0,
+      manualKept: 0,
     })
   }
 
   await store.mutate((d) => {
-    const migrated = { moved: 0 }
+    const migrated = { moved: 0, pinned: 0 }
+    // 手填价即真相：先把 settings 里手填的数字写回行上，再谈落价。
+    // 不然会出现「价目表显示 0.1（读手填）、胶囊显示 ×0.004（读被覆盖后的 0.008）」，
+    // 同一行两个数，用户只会觉得倍率自己在变。
+    const manualOf = d.settings.priceListManual?.[provider.id] || {}
+    for (const offer of d.offers) {
+      if (offer.providerId !== provider.id || offer.delistedAt) continue
+      if (offer.priceSource !== 'manual-list') continue
+      const entry = manualOf[inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '')]
+      if (!entry) continue
+      if (Number.isFinite(entry.in) && entry.in >= 0) offer.inPrice = entry.in
+      if (Number.isFinite(entry.out) && entry.out >= 0) offer.outPrice = entry.out
+      if (Number.isFinite(entry.offIn) && entry.offIn >= 0) offer.offPeakIn = entry.offIn
+      if (Number.isFinite(entry.offOut) && entry.offOut >= 0) offer.offPeakOut = entry.offOut
+    }
     for (const row of rows) {
       if (!row.matched) continue
-      // 手选过分组的 Key：分组归属与倍率都不动（用户买的那一档是商务事实）
-      if (row.pinned) continue
-      // 分组只认 Key：先把这把 Key 的行迁到它当前的分组，再落价
+      // 手选过分组的 Key：分组归属与倍率取用户买的那一档（商务事实），不从站点重新推断。
+      // 但价格必须继续跟站点走——「锁分组」不等于「锁价格」：以前这里直接 continue，
+      // 结果这把 Key 从此不再参与同步，站点改价/改峰谷/下架都看不见，
+      // 手改过的价也永远烂在行上（INAI「DS 0.09x」就是这么变成 0.12/0.48 化石的）。
+      if (row.pinned) {
+        migrated.pinned += 1
+        // 倍率不知道时不能瞎落：applySitePricing 会把「没有倍率」当成 ×1，
+        // 一跑就把打过折的价格还原成站点原价，比不跑更糟。
+        // 具体能不能落，到每行再看它自己记的倍率（见 ownRateOf）。
+      }
+      // 分组只认 Key：先把这把 Key 的行迁到它当前的分组，再落价。
+      // pinned 的行也走这一步——迁到的正是用户手选的那个分组，等于把分组钉住。
       migrated.moved += inv.rekeyCredentialOffers(d, row.credentialId, row.group).moved
       for (const offer of d.offers) {
         if (offer.providerId !== provider.id) continue
         if (offer.credentialId !== row.credentialId) continue
+        const rate = Number(row.rate) > 0 ? row.rate : ownRateOf(offer)
+        // 倍率不明也照样落价：广场给的是「该分组该模型的成交价」，单价不依赖倍率
+        // （真的没法定价时 applySitePricing 返回 skip，下面统一计入 unpriced）
         const applied = applyPricingRow(offer, {
           match,
           group: row.group,
-          rate: row.rate,
+          rate,
           byGroupModel,
           benchTable,
           currency: declaredPriceCurrency(provider),
           requireHit: false,
           groups: pricing.groups || [],
+          fx: fxLib.ensureFx(d.settings || {}).rates.CNY,
+          billingUnitCny: siteUnitOf(provider),
         })
         if (applied.via === 'skip') row.unpriced += 1
+        else if (applied.via === 'manual-kept') row.manualKept += 1
         else row.updated += 1
+        // 手填价和站点价打架：改过分组的站，手填的数字往往还停在旧倍率上
+        // （INAI 的 0.12/0.48 是「0.09x 时代」抄下来的，现在该是 0.06/0.24）。
+        // 同步不替用户改手填值（那是人工决定），但必须报出来——否则界面上永远
+        // 挂着一个站点上根本不存在的价，而且它压住同步结果，看起来像「同步没生效」。
+        //
+        // 比价必须「同档比同档」：站点是谷价时，峰时段的成交价 = 谷价 × 站点时段倍率。
+        // 手填 0.12 在峰时段就是对的价，不能拿它去比谷价 0.06 然后报「不符」。
+        const manualRow = d.settings?.priceListManual?.[provider.id]?.[offer.modelKey]
+        const round3 = (v) => Math.round(v * 1000) / 1000
+        const baseIn = Number(offer.siteBaseIn)
+        const baseOut = Number(offer.siteBaseOut)
+        const peakMult = Number(offer.peakFactor) > 1 ? Number(offer.peakFactor) : 1
+        const offIn = Number.isFinite(baseIn) && baseIn > 0 ? round3(baseIn * rate) : null
+        const offOut = Number.isFinite(baseOut) && baseOut > 0 ? round3(baseOut * rate) : null
+        const peakIn = offIn !== null ? round3(offIn * peakMult) : null
+        const peakOut = offOut !== null ? round3(offOut * peakMult) : null
+        const near = (a, b) =>
+          Number.isFinite(a) && Number.isFinite(b) && b > 0 && Math.abs(a - b) / b <= 0.005
+        if (manualRow && (offIn !== null || peakIn !== null)) {
+          const mIn = Number(manualRow.in)
+          const mOut = Number(manualRow.out)
+          const mOffIn = Number(manualRow.offIn)
+          const mOffOut = Number(manualRow.offOut)
+          // 手填的可能是峰价也可能是谷价，任一对得上就不算不符
+          const inOk = near(mIn, offIn) || near(mIn, peakIn)
+          const outOk = !Number.isFinite(mOut) || near(mOut, offOut) || near(mOut, peakOut)
+          const offOk =
+            (!Number.isFinite(mOffIn) || near(mOffIn, offIn)) &&
+            (!Number.isFinite(mOffOut) || near(mOffOut, offOut))
+          if (Number.isFinite(mIn) && !(inOk && outOk && offOk)) {
+            report.changes.manualStale.push({
+              offerId: offer.id,
+              model: offer.modelKey || offer.upstreamName || '',
+              group: row.group || '',
+              manualIn: mIn,
+              manualOut: Number.isFinite(mOut) ? mOut : null,
+              siteIn: offIn,
+              siteOut: offOut,
+              peakIn,
+              peakOut,
+              peakFactor: peakMult,
+              editedAt: manualRow.editedAt || null,
+            })
+          }
+        }
       }
+    }
+    // 改名/迁移之后必须去重：第 4 步按「分组 + 模型名」写行时用的还是旧分组名，
+    // 迁移把旧行搬到新键上，两边就撞成两条（同一模型两行、一条有价一条没价）。
+    const dedup = inv.mergeDuplicateOffers(d)
+    if (dedup.merged.length) {
+      report.changes.mergedDuplicates = dedup.droppedCount
+      report.notes.push(
+        `合并重复行 ${dedup.merged.length} 组（分组改名后旧行与新行撞键，已保留有价的那条）`,
+      )
+    }
+    if (report.changes.manualStale.length) {
+      report.notes.push(
+        `${report.changes.manualStale.length} 个模型的手填价与站点价不符：界面显示手填值、实际成交按站点价，在价目表点「清除手填」即可对齐`,
+      )
+      report.changes.manualStale = report.changes.manualStale.slice(0, 20)
     }
     // 峰谷识别汇总：谁「按谷价挂」要能一眼看出来，否则用户只看到价格悄悄变了
     const seenPeak = new Map()
     for (const offer of d.offers) {
-      if (offer.providerId !== provider.id || !offer.peakBasis) continue
+      if (offer.providerId !== provider.id || offer.delistedAt) continue
+      if (!offer.peakBasis) continue
       seenPeak.set(offer.id, offer)
     }
     const peakList = [...seenPeak.values()]
@@ -2034,9 +2760,14 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     // 连基准价都没有的则是「缺价」，跟峰谷无关——两类都不该混进待补里吓人。
     const peakUnknown = []
     const priceGaps = []
-    for (const o of peakList) {
-      if (o.peakBasis !== 'none' || o.peakBasisSource === 'manual') continue
+    // 遍历全部在架供给，而不是只遍历「有 peakBasis 的行」：
+    // 被 skip 掉的行（分组对不上、站点没给价）压根没有 peakBasis，旧写法里它们
+    // 既不算缺价也不进待补，报告一片绿、价目表却是一片空。
+    for (const o of d.offers) {
+      if (o.providerId !== provider.id) continue
+      if (o.delistedAt) continue // 已下架的行不参与体检，否则报告里全是「僵尸模型」
       if (o.peakBasisEvidence === 'per-call') continue
+      if (o.pricingMode === 'free') continue
       const benchKey = o.benchmarkKey || o.modelKey || o.upstreamName
       const bench = benchKey ? benchTable[benchKey] : null
       const benchHasOffPeak =
@@ -2046,6 +2777,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
         priceGaps.push({ offerId: o.id, model: o.modelKey || o.upstreamName || '', group: o.group || '' })
         continue
       }
+      // 峰谷判不了的只可能是「该判但没判出」的行
+      if (o.peakBasis !== 'none' || o.peakBasisSource === 'manual') continue
       if (!benchHasOffPeak) continue
       peakUnknown.push({
         offerId: o.id,
@@ -2067,6 +2800,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     report.priceDiffs = []
     for (const offer of d.offers) {
       if (offer.providerId !== provider.id) continue
+      if (offer.delistedAt) continue // 下架行不参与价差体检
       const siteIn = Number(offer.siteBaseIn)
       const siteOut = Number(offer.siteBaseOut)
       if (!Number.isFinite(siteIn) || !Number.isFinite(siteOut) || siteIn <= 0) continue
@@ -2094,11 +2828,51 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       })
       if (report.priceDiffs.length >= 12) break
     }
+    // 读价可疑：这几种情况说明「写进去的数字可能不是站点真正扣的钱」，
+    // 与其让用户自己盯，不如逐条说清哪里可疑、可疑到什么程度，给一个手填入口。
+    // 注意：只报「可疑」，不猜数——猜错比缺价更糟（用户会照着错价去比价）。
+    report.priceSuspect = []
+    const unitProbed = Number(provider.billingUnitCny)
+    const unitKnown = Number.isFinite(unitProbed) && unitProbed > 0
+    const labelsUsd = String(provider.siteLabelCurrency || '').toUpperCase() === 'USD'
+    for (const offer of d.offers) {
+      if (offer.providerId !== provider.id) continue
+      if (offer.delistedAt) continue
+      if (offer.priceSource === 'manual-list') continue // 已经是人填的，不用再劝
+      const audit = offer.priceAudit || null
+      const codes = Array.isArray(audit?.codes) ? audit.codes : []
+      let reason = ''
+      let severity = 'warn'
+      if (codes.includes('currency-suspect')) {
+        reason = '站点给的数字和它的币种/官方价自相矛盾，按人民币读可能高估或低估'
+      } else if (unitKnown && Math.abs(unitProbed - 1) > 0.2) {
+        reason = `实测成本口径是 ×${unitProbed}，页面数字不是「1 元」，标价要乘这个系数才是实付`
+        severity = 'bad'
+      } else if (!unitKnown && labelsUsd) {
+        reason = '站点价格页按 $ 标价，但成本口径还没实测过——不确定页面数字是「1 元」还是「1 美元」'
+      } else if (codes.includes('unit-unverified') && offer.pricingMode === 'manual') {
+        reason = '这条价是「站点原价 × 分组倍率」推出来的，没能用成交价或余额反推单位'
+      }
+      if (!reason) continue
+      report.priceSuspect.push({
+        offerId: offer.id,
+        model: offer.modelKey || offer.upstreamName || '',
+        group: offer.group || '',
+        reason,
+        severity,
+        inPrice: Number.isFinite(offer.inPrice) ? offer.inPrice : null,
+      })
+      if (report.priceSuspect.length >= 12) break
+    }
     applyCurrencyReconcile(d, planCurrencyReconcile(d, benchTable, fxOfSettings(d)))
   })
   report.changes.offersPriced = rows.reduce((n, r) => n + r.updated, 0)
   report.changes.offersUnpriced = rows.reduce((n, r) => n + r.unpriced, 0)
-  report.changes.groups = rows.filter((r) => r.matched).length
+  // 手填价的行不算「落价」：它们的价是人定的，同步只是没去覆盖
+  report.changes.offersKept = rows.reduce((n, r) => n + r.manualKept, 0)
+  report.changes.groups = new Set(
+    rows.filter((r) => r.matched).map((r) => inv.normalizeGroup(r.group)),
+  ).size
 
   // ---- 6. 余额：所有 Key 都试，令牌 401 时自动重登一次
   try {
@@ -2146,7 +2920,37 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
 
   await inv.updateProvider(provider.id, {
     lastFullSyncAt: new Date().toISOString(),
+    // 判出来的标价币种（只记录，不改 priceCurrency：见 5a 的注释）
+    priceCurrencyVerdict,
     priceSource: pricing?.source || ratioTable?.source || null,
+    // 只留「需要人看一眼」的结论：分组改了名、哪些 Key 没认领、哪些手填价压着站点价、
+    // 合并了几组重复行。整份 report 太大（每个 Key 每行都有明细），不入库。
+    lastSyncSummary: {
+      at: new Date().toISOString(),
+      offersPriced: report.changes.offersPriced,
+      offersUnpriced: report.changes.offersUnpriced,
+      offersKept: report.changes.offersKept,
+      priceGaps: (report.priceGaps || []).slice(0, 20),
+      groupRenamed: report.keys.groupRenamed.slice(0, 10).map((x) => ({ label: x.label, from: x.from, to: x.to, rate: x.rate })),
+      groupUnresolved: report.keys.groupUnresolved.slice(0, 10).map((x) => ({ label: x.label, reason: x.reason })),
+      manualStale: report.changes.manualStale.slice(0, 20),
+      // 读价可疑的条目也留一份：刷新页面后仍要能看到「这几条建议手填」
+      priceSuspect: (report.priceSuspect || []).slice(0, 12),
+      // 币种结论也要留一份，否则刷新页面后「标价币种」那一行整个消失
+      currency: report.currency
+        ? {
+            effective: report.currency.effective,
+            decidedBy: report.currency.decidedBy,
+            unitPrice: report.currency.unitPrice,
+            decisionReason: report.currency.decisionReason,
+            applied: report.currency.applied,
+            previous: report.currency.previous,
+            drift: report.currency.drift,
+          }
+        : null,
+      mergedDuplicates: report.changes.mergedDuplicates || 0,
+      errorCount: report.errors.length,
+    },
   })
   report.elapsedMs = Date.now() - startedAt
   return { ...(await buildState()), fullSync: report }
@@ -2236,15 +3040,63 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
   const byGroupModel = new Map()
   for (const model of pricing.byGroup || []) {
     if (!model.group) continue
-    byGroupModel.set(`${model.group}::${inv.normalizeModelKey(model.name)}`, model)
+    // 键一律归一化：令牌列表/广场/用户手选三处的分组名常差一个空格或全半角
+    byGroupModel.set(`${inv.normalizeGroup(model.group)}::${inv.normalizeModelKey(model.name)}`, model)
+  }
+  // 同一个分组在两个接口里可能叫不同名字：鑫旺的 /api/pricing 叫
+  // 「Deepseek《常规全天峰谷价》实际倍率0.1左右」，模型广场叫「Deepseek《常规》」。
+  // Key 上记的是前者、价目表按后者索引，精确匹配永远 miss，价格就退回全站价（0.055 = 1×0.055）。
+  // 这里按「倍率相同」或「名字前缀包含」把别名登记进去，让两套名字指向同一条价。
+  const plazaGroups = new Map()
+  for (const model of pricing.byGroup || []) {
+    if (!model.group) continue
+    if (!plazaGroups.has(model.group)) plazaGroups.set(model.group, model.rate ?? null)
+  }
+  const siteGroupList = (provider.siteGroups || []).map((g) => ({
+    name: inv.normalizeGroup(g.name || ''),
+    rate: Number.isFinite(g.rate) ? g.rate : null,
+  })).filter((g) => g.name)
+  for (const [plazaName, plazaRate] of plazaGroups) {
+    const pKey = inv.normalizeGroup(plazaName)
+    if (!pKey) continue
+    const alias = siteGroupList.find((g) => {
+      if (g.name === pKey) return false
+      if (Number.isFinite(g.rate) && Number.isFinite(plazaRate) && Math.abs(g.rate - plazaRate) < 1e-9) return true
+      return g.name.startsWith(pKey) || pKey.startsWith(g.name)
+    })
+    if (!alias) continue
+    for (const model of pricing.byGroup || []) {
+      if (inv.normalizeGroup(model.group || '') !== pKey) continue
+      const key = `${alias.name}::${inv.normalizeModelKey(model.name)}`
+      if (!byGroupModel.has(key)) byGroupModel.set(key, model)
+    }
   }
 
   const offers = db.offers.filter((o) => o.providerId === provider.id)
-  const match = (offer, group) =>
-    (group && byGroupModel.get(`${group}::${offer.modelKey}`)) ||
-    byModel.get(offer.modelKey) ||
-    byModel.get(inv.normalizeModelKey(offer.upstreamName)) ||
-    null
+  // 分组已知、站点也确实公布了分组时，绝不退到「全站同名模型」：那是别的分组的原价，
+  // 乘上本 Key 的倍率会得到一个谁都没报过的数（鑫旺 0.055 就是这么来的）。
+  const groupNames = new Set(
+    [...(pricing.byGroup || [])].map((m) => inv.normalizeGroup(m.group || '')).filter(Boolean),
+  )
+  const publishesGroups = groupNames.size > 0
+  const match = (offer, group) => {
+    const want = group ? inv.normalizeGroup(group) : ''
+    if (want) {
+      const hit = byGroupModel.get(`${want}::${offer.modelKey}`)
+      if (hit) return hit
+      const byName = byGroupModel.get(`${want}::${inv.normalizeModelKey(offer.upstreamName)}`)
+      if (byName) return byName
+      if (publishesGroups) {
+        const elsewhere = [...byGroupModel.keys()].some((k) => k.endsWith(`::${offer.modelKey}`))
+        if (elsewhere) return null
+      }
+    }
+    return (
+      byModel.get(offer.modelKey) ||
+      byModel.get(inv.normalizeModelKey(offer.upstreamName)) ||
+      null
+    )
+  }
 
   const credentials = db.credentials.filter((c) => c.providerId === provider.id)
   // 「当前分组」取第一把 Key 的分组：分组是 Key 的属性（不同 Key 可能买的是不同套餐），
@@ -2274,7 +3126,7 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
 route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
   const credentialId = ctx.query?.get('credentialId') || ''
   const fresh = ctx.query?.get('fresh') === '1'
-  const { credential, credentials, pricing, offers, match, byGroupModel } = await loadProviderPricing(
+  const { db, provider, credential, credentials, pricing, offers, match, byGroupModel } = await loadProviderPricing(
     ctx.params[0],
     { fresh },
   )
@@ -2284,21 +3136,126 @@ route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
 
   // 广场能给出「哪个分组有哪些模型」，就按分组严格数；只有渠道数据时只能全站数，
   // 每个分组都会显示成同一个数——那就没意义了，所以优先用严格口径。
-  const strict = byGroupModel.size > 0
+  // 例外：channels 的 byGroup 是「平台目录 × 分组」的笛卡尔积，按它数会把整个平台的
+  // 模型都算成这一档的（秋 API 实际 2 个模型被数成 46 个），所以直接数自己的供给。
+  const catalogOnly = pricing?.catalog === true
+  const strict = byGroupModel.size > 0 && !catalogOnly
   const coveredIn = (groupName) =>
-    strict
-      ? offers.filter((offer) => byGroupModel.has(`${groupName}::${offer.modelKey}`)).length
-      : offers.filter((offer) => match(offer, groupName)).length
+    catalogOnly
+      ? offers.filter(
+          (offer) => !offer.delistedAt && inv.normalizeGroup(offer.group || '') === inv.normalizeGroup(groupName),
+        ).length
+      : strict
+        ? offers.filter((offer) => byGroupModel.has(`${groupName}::${offer.modelKey}`)).length
+        : offers.filter((offer) => match(offer, groupName)).length
 
-  const groups = pricing.groups
-    .map((g) => ({
-      name: g.name,
-      rate: g.rate,
-      modelCount: coveredIn(g.name),
-      isCurrent: g.name === current,
-    }))
-    // 能覆盖模型的排前面，其次是倍率低的
+  // 每个分组的「算出倍率」：单价 ÷ 基准价。列表里直接给出来，
+  // 否则用户得先预览一遍那一档才知道它到底是不是真的 ×0.06。
+  const benchmarksForGroups = await bench.readBenchmarks().catch(() => ({}))
+  const groupCurrency = declaredPriceCurrency(db.providers.find((p) => p.id === ctx.params[0]))
+  const groupFx = fxLib.ensureFx(db.settings || {}).rates.CNY
+  // 每个分组的「算出倍率」：单价 ÷ 基准价。另外算一个「站点自洽度」：
+  // 站点给的成交单价 vs 它自己那条 base × 它自己写的倍率。
+  // 这两个数分母不同（站点 base 常常不等于基准价），把它们互相比只会制造假警报：
+  // 凌风 base 0.3、基准价 2，站点写 ×0.05，算出必然是 ×0.0075——差的正是 0.3÷2，
+  // 那不是我们算错，是站点把 base 定得比基准价低 6.7 倍。
+  const derivedOf = (groupName, groupRate = null) => {
+    const ratios = []
+    const drifts = []
+    for (const m of pricing.byGroup || []) {
+      if (inv.normalizeGroup(m.group) !== inv.normalizeGroup(groupName)) continue
+      const base = Number.isFinite(m.absoluteIn) ? m.absoluteIn : Number.isFinite(m.inPrice) ? m.inPrice : null
+      if (!Number.isFinite(base) || base <= 0) continue
+      // 没公布分组倍率的站（channels 站常常 rate=null）：inPrice 就是成交单价，别再乘一遍。
+      // 渠道价目表的条目有时连 rate 都不带，那就用分组公布的那一档，最后才当 ×1。
+      const mult = Number.isFinite(m.absoluteIn)
+        ? 1
+        : Number.isFinite(m.rate)
+          ? m.rate
+          : Number.isFinite(groupRate)
+            ? groupRate
+            : 1
+      const unit = Math.round(base * mult * 10000) / 10000
+      // 站点自己那套账：base × 倍率 ≈ 它给的成交价。不等就是站点没按自己公布的倍率给价。
+      // 只在该条目自己带倍率时核对（广场条目常常只给成交价，inPrice 已是折后价，
+      // 再乘一遍必然对不上）；并且容忍四舍五入：绝对差 ≤0.0015 或相对差 ≤15% 都算一致。
+      const stationBase = Number(m.inPrice)
+      const stationRate = Number.isFinite(m.rate) ? m.rate : null
+      if (Number.isFinite(stationBase) && stationBase > 0 && stationRate !== null && stationRate > 0) {
+        const expected = stationBase * stationRate
+        const tolerance = Math.max(0.0015, expected * 0.15)
+        if (expected > 0 && Math.abs(unit - expected) > tolerance) drifts.push(Math.abs(unit - expected) / expected)
+      }
+      const quote = deriveQuote({
+        siteIn: unit,
+        siteOut: Number.isFinite(m.absoluteOut) ? m.absoluteOut : Number.isFinite(m.outPrice) ? m.outPrice : null,
+        siteCurrency: groupCurrency,
+        bench: benchmarksForGroups[inv.normalizeModelKey(m.name)] || null,
+        peakMultiplier: Number(m.peakWindows?.maxMultiplier) > 1 ? Number(m.peakWindows.maxMultiplier) : null,
+        fx: groupFx,
+      })
+      if (Number.isFinite(quote?.ratioIn) && quote.ratioIn > 0) ratios.push(quote.ratioIn)
+    }
+    return {
+      derivedRate: ratios.length ? median(ratios) : null,
+      // 最大偏差，用「有没有哪一条没按倍率给价」当判据
+      stationDrift: drifts.length ? Math.max(...drifts) : null,
+    }
+  }
+
+  // 只列「已经接进来的 Key 所在的分组」。站点动辄二三十档，其余那些跟这个站的
+  // 账单没有关系，读出来只会让面板变成一张看不懂的价目墙。
+  const ownGroups = []
+  for (const c of credentials) {
+    const name = String(c.group || '').trim()
+    if (!name) continue
+    if (ownGroups.some((g) => inv.normalizeGroup(g) === inv.normalizeGroup(name))) continue
+    ownGroups.push(name)
+  }
+  const interested = ownGroups.length
+    ? (pricing.groups || []).filter((g) =>
+        ownGroups.some((name) => inv.normalizeGroup(name) === inv.normalizeGroup(g.name)),
+      )
+    : // 一个分组都还没落到 Key 上（刚建站、刚登录完）：这时把站点公布的分组全列出来，
+      // 否则面板空着，用户连「该选哪一档」都看不到，也就永远走不到下一步。
+      (pricing.groups || [])
+  // Key 上挂的分组名站点已经没有了（改名/下线）：也要列出来，否则面板什么都不显示，
+  // 用户根本不知道「我挂的这一档在站点上已经不存在」。倍率能从上一次同步存下的
+  // siteGroups 里认出来就带上，别显示成「—」让人以为没算。
+  const staleRateOf = (name) =>
+    (provider?.siteGroups || []).find((g) => inv.normalizeGroup(g.name) === inv.normalizeGroup(name))?.rate ?? null
+  const stale = ownGroups
+    .filter((name) => !interested.some((g) => inv.normalizeGroup(g.name) === inv.normalizeGroup(name)))
+    .map((name) => ({ name, rate: staleRateOf(name), stale: true }))
+
+  const groups = [...interested, ...stale]
+    .map((g) => {
+      const { derivedRate, stationDrift } = derivedOf(g.name, g.rate)
+      return {
+        name: g.name,
+        rate: g.rate,
+        // 站点上已经没有这一档了（改名或下线），前端要显式提醒
+        stale: Boolean(g.stale),
+        derivedRate,
+        // 「一致」只看站点自己那套账：它写的倍率 × 它的 base 是否等于它给的价。
+        // 和 derivedRate 差多少，是「站点 base 与基准价差几倍」，那是站点的定价策略，
+        // 不是算错——所以不拿这两个数互相比。
+        rateMatches: Number.isFinite(stationDrift) ? stationDrift < 0.05 : null,
+        // 站点自己账上的最大偏差（null = 没法核对，比如广场只给成交价不给倍率）
+        stationDrift: Number.isFinite(stationDrift) ? stationDrift : null,
+        // 站点倍率 × 基准差 = 算出倍率；把这个倍数给前端，让用户一眼看出两个数为什么不一样
+        benchGap:
+          Number.isFinite(derivedRate) && Number.isFinite(g.rate) && g.rate > 0 && derivedRate > 0
+            ? Math.round((derivedRate / g.rate) * 1000) / 1000
+            : null,
+        modelCount: coveredIn(g.name),
+        // 名字按归一后的口径比：站点写成「GLM 」和「glm」是同一档
+        isCurrent: Boolean(current) && inv.normalizeGroup(g.name) === inv.normalizeGroup(current),
+      }
+    })
+    // 当前档永远排最前，其余按能覆盖的模型数、倍率
     .sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1
       if (b.modelCount !== a.modelCount) return b.modelCount - a.modelCount
       return (a.rate ?? 99) - (b.rate ?? 99)
     })
@@ -2330,15 +3287,61 @@ route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
  * requireHit=true 时匹配不到返回 { unmatched }（apply-group 的语义）；
  * detect-groups 用 false——它没匹配到也要先把分组记下来。
  */
-function applyPricingRow(offer, { match, group, rate, byGroupModel, benchTable, currency, requireHit = true, groups = [] }) {
+/**
+ * 落价用的汇率：站点自己能定，定不了才用市场汇率。
+ *
+ * 为什么要有这一层：`provider.billingUnitCny` 回答的是「站点价目表上 1 个单位
+ * 数字，实际花我多少人民币」——这是**购汇成本**，不是币种。
+ *   · 秋：数字是人民币、符号印成 `$`          → 1（声明币种错了，见 currency-suspect）
+ *   · 凌风：数字是美元、1 美元额度花 ¥7.2      → 7.2（与市场汇率一致，看不出差别）
+ *   · 某站「充 100 得 100 美元额度」           → 1（这时它比市场便宜 7 倍，是真便宜）
+ * 也就是说：币种决定「×不×汇率」，这个数决定「×多少」。默认 null = 用市场汇率，
+ * 行为与改动前完全一致。
+ */
+function siteUnitOf(provider) {
+  const own = Number(provider?.billingUnitCny)
+  return Number.isFinite(own) && own > 0 ? own : null
+}
+
+function applyPricingRow(offer, { match, group, rate, byGroupModel, benchTable, currency, requireHit = true, groups = [], fx = null, billingUnitCny = null }) {
   const key = offer.benchmarkKey || offer.modelKey || offer.upstreamName
+  // 手填价优先：同步不能覆盖用户明确填过的价。
+  // 以前同步照写站点价、只把手填值留在 settings 里，结果价目表显示 0.1（手填优先）、
+  // 站点卡胶囊显示 ×0.004（按被覆盖后的 0.008 算）——同一行两个数，
+  // 用户看到的就是「我没改价，倍率自己变了」。
+  // 例外：显式换分组（group 与行上不同）时按新档重算，那是用户点「用这一档」的动作。
+  const switchingGroup = Boolean(group) && inv.normalizeGroup(group) !== inv.normalizeGroup(offer.group || '')
   const hit = match(offer, group)
+  if (offer.priceSource === 'manual-list' && !switchingGroup) {
+    const benchRow = benchTable[key] || null
+    // 站点原价照样刷新：手填的是「你愿意付的价」，但报告里要说的「站点现在多少钱」
+    // 必须是最新的，否则 manualStale 会拿半年前的 siteBase 去比，永远报「不符」。
+    const freshBaseIn = Number.isFinite(Number(hit?.inPrice)) ? Number(hit.inPrice) : Number(hit?.absoluteIn)
+    const freshBaseOut = Number.isFinite(Number(hit?.outPrice)) ? Number(hit.outPrice) : Number(hit?.absoluteOut)
+    if (Number.isFinite(freshBaseIn) && freshBaseIn > 0) offer.siteBaseIn = freshBaseIn
+    if (Number.isFinite(freshBaseOut) && freshBaseOut > 0) offer.siteBaseOut = freshBaseOut
+    const quote = benchRow ? ratioFromOffer(offer, benchRow, fx) : null
+    if (quote) {
+      offer.ratioIn = quote.ratioIn
+      offer.ratioOut = quote.ratioOut
+      offer.ratio = quote.ratioIn
+      offer.ratioSource = 'manual'
+      offer.benchIn = benchRow.in
+      offer.benchOut = benchRow.out
+      offer.benchCurrency = benchRow.currency || 'CNY'
+      offer.quoteAt = new Date().toISOString()
+    }
+    if (billingUnitCny === null) delete offer.billingUnitCny
+    else offer.billingUnitCny = billingUnitCny
+    offer.updatedAt = new Date().toISOString()
+    return { via: 'manual-kept', key }
+  }
   if (!hit && requireHit) return { unmatched: true }
   // 分组自带的峰谷声明：站点要是明确说了「这个分组不按峰谷计费」，
   // 就不该再拿基准价的谷价去猜（Fox 这类站就是这样被算高一倍的）
   const groupMeta = (groups || []).find((g) => inv.normalizeGroup(g.name) === inv.normalizeGroup(group)) || null
   const via = inv.applySitePricing(offer, {
-    exact: byGroupModel.get(`${group}::${offer.modelKey}`) || null,
+    exact: byGroupModel.get(`${inv.normalizeGroup(group)}::${offer.modelKey}`) || null,
     rate,
     sitePrice: hit,
     hasBench: Boolean(benchTable[key]),
@@ -2351,12 +3354,348 @@ function applyPricingRow(offer, { match, group, rate, byGroupModel, benchTable, 
     bench: benchTable[key] || null,
     // null = 站点没声明（按原价推断）；false = 站点说了不分峰谷；true = 明确分峰谷
     groupPeakEnabled: groupMeta && groupMeta.peakEnabled !== undefined ? Boolean(groupMeta.peakEnabled) : null,
+    // 汇率：倍率 = 单价 ÷ 基准价，两边币种可能不同，必须先折到同一币种（core/quote.js）
+    fx,
+    // 站点是否公布了分组：公布却没对上名字时要 skip（别拿原价冒充成交价），
+    // 压根不公布分组的站 ×1 就是真实价
+    sitePublishesGroups: (groups || []).length > 0,
   })
   // 必须归一化：站点令牌列表里的分组名常带尾随空格，直接写进去会和
   // syncOffers 里归一化过的去重键永远对不上，每同步一轮多插一整套行
   if (group) offer.group = inv.normalizeGroup(group)
+  // 站点记账额度的换算系数（充 ¥__ 得 1 额度）：落给 offer 自己，比价时才算得进去
+  // （core/pricing.js 的 offerCost）。站点没填就清掉，免得改了单位之后还留着旧值。
+  if (billingUnitCny === null) delete offer.billingUnitCny
+  else offer.billingUnitCny = billingUnitCny
   offer.updatedAt = new Date().toISOString()
   return { via, key }
+}
+
+/**
+ * 把「库里存的 Key 分组名」重新对回站点现在的名字。
+ *
+ * 为什么需要：分组名是站点侧随时会改的展示文案（INAI 把「DS 0.09x 特惠」改成
+ * 「DS 0.06x 特惠」、凌风从 0.03 改到 0.05），也不是每类站点都提供「这把 Key 属于哪个组」
+ * 的接口（sub2api 的广场站根本没有令牌列表）。名字一旦对不上价格表，落价就只能退回
+ * 全站价，价目表也会显示成「倍率未知」。
+ *
+ * 做法：名字在站点分组表里查不到时，用**倍率**认领——Key 自己的 tokenRate、或它名下
+ * 各行记住的 siteRatio/ratio，与站点某分组的 rate_multiplier 完全相等；若倍率撞车，
+ * 再用「站点那个分组确实挂过这把 Key 现有的模型」来定唯一。
+ *
+ * 手选的（groupSource='manual'）不动：那是用户买的档位，只记一条 unresolved 让界面提示。
+ */
+async function reconcileCredentialGroups(providerId, { pricing, ratioTable }) {
+  const empty = { renamed: [], unresolved: [] }
+  const db = await store.readDb()
+  const provider = db.providers.find((p) => p.id === providerId)
+  if (!provider) return empty
+
+  const site = new Map()
+  const add = (name, rate, id = null) => {
+    const key = inv.normalizeGroup(name || '')
+    if (!key) return
+    const prev = site.get(key)
+    if (!prev) {
+      site.set(key, { name: key, rate: Number.isFinite(rate) ? rate : null, id: id || null })
+      return
+    }
+    if (!Number.isFinite(prev.rate) && Number.isFinite(rate)) prev.rate = rate
+    if (!prev.id && id) prev.id = id
+  }
+  for (const g of pricing?.groups || []) add(g.name, g.rate, g.id ?? null)
+  for (const g of ratioTable?.groups || []) add(g.name, g.rate)
+  // 同步存档的分组表是最后一道：广场只列「有模型的分组」，别的分组（Grok/Codex/Nvidia）
+  // 只在 /api/pricing 里出现过，改名判断不能因此把它们当成「站点没有」。
+  for (const g of provider.siteGroups || []) add(g.name, g.rate)
+  if (!site.size) return empty
+
+  // 站点每个分组挂了哪些模型：倍率撞车时用来挑对的那一个
+  const modelsOfGroup = new Map()
+  for (const m of pricing?.byGroup || []) {
+    if (!m?.group || !m?.name) continue
+    const key = inv.normalizeGroup(m.group)
+    if (!modelsOfGroup.has(key)) modelsOfGroup.set(key, new Set())
+    modelsOfGroup.get(key).add(inv.normalizeModelKey(m.name))
+  }
+
+  const offers = db.offers.filter((o) => o.providerId === providerId && !o.delistedAt)
+  // 每个分组每条模型的「成交单价」——用来在分组名改过、站点又不给倍率时认领分组。
+  // 为什么需要它：鑫旺这类广场的 rate_multiplier 全是空的，只有成交价，
+  // 名字对不上就只能靠「你 Key 上现有的价 = 这个分组的价」来认。
+  const absOfGroupModel = new Map()
+  for (const m of pricing?.byGroup || []) {
+    if (!m?.group || !m?.name) continue
+    const unit = Number.isFinite(m.absoluteIn) ? Number(m.absoluteIn) : Number(m.inPrice)
+    if (!Number.isFinite(unit) || unit <= 0) continue
+    absOfGroupModel.set(`${inv.normalizeGroup(m.group)}::${inv.normalizeModelKey(m.name)}`, unit)
+  }
+  // 分组级「折算倍率」= 该组模型的成交价 ÷ 基准价。站点不给 rate_multiplier 时，
+  // 这是唯一能跟 Key 上记的倍率对上的东西（鑫旺《常规》：0.11 ÷ 2 = 0.055 = 该 Key 的倍率）。
+  const benchForClaim = await bench.readBenchmarks().catch(() => ({}))
+  const groupRatioOf = (groupName) => {
+    const want = inv.normalizeGroup(groupName)
+    const vals = []
+    for (const m of pricing?.byGroup || []) {
+      if (inv.normalizeGroup(m.group || '') !== want) continue
+      const unit = Number.isFinite(m.absoluteIn) ? Number(m.absoluteIn) : Number(m.inPrice)
+      const benchIn = Number(benchForClaim[inv.normalizeModelKey(m.name)]?.in)
+      if (Number.isFinite(unit) && unit > 0 && Number.isFinite(benchIn) && benchIn > 0) vals.push(unit / benchIn)
+    }
+    if (!vals.length) return null
+    vals.sort((a, b) => a - b)
+    return vals[Math.floor(vals.length / 2)]
+  }
+  /** 按「分组折算倍率 ≈ Key 倍率」认领，返回 {group, ratio, hits} 或 null */
+  const rateFitClaim = (targetRate) => {
+    if (!Number.isFinite(targetRate) || targetRate <= 0) return null
+    const hits = []
+    for (const g of site.values()) {
+      const ratio = groupRatioOf(g.name)
+      if (!Number.isFinite(ratio) || ratio <= 0) continue
+      if (Math.abs(ratio - targetRate) / targetRate <= 0.1) hits.push({ g, ratio })
+    }
+    if (hits.length !== 1) return null
+    return { group: hits[0].g, ratio: hits[0].ratio }
+  }
+  /** 用「现有成交价」给这把 Key 找分组，返回 {group, hits, total} 或 null */  const priceFit = (own) => {
+    if (!absOfGroupModel.size) return null
+    const priced = own
+      .map((o) => ({
+        key: inv.normalizeModelKey(o.modelKey || o.upstreamName || ''),
+        price: Number(o.inPrice),
+      }))
+      .filter((x) => x.key && Number.isFinite(x.price) && x.price > 0)
+    if (!priced.length) return null
+    const scored = []
+    for (const g of site.values()) {
+      let hits = 0
+      for (const row of priced) {
+        const unit = absOfGroupModel.get(`${inv.normalizeGroup(g.name)}::${row.key}`)
+        if (!Number.isFinite(unit) || unit <= 0) continue
+        if (Math.abs(row.price - unit) / unit <= 0.02) hits += 1
+      }
+      scored.push({ g, hits })
+    }
+    scored.sort((a, b) => b.hits - a.hits)
+    const top = scored[0]
+    const second = scored[1]
+    const need = Math.min(2, priced.length)
+    if (!top || top.hits < need) return null
+    if (second && second.hits >= top.hits) return null
+    return { group: top.g, hits: top.hits, total: priced.length }
+  }
+  const renamed = []
+  const unresolved = []
+  for (const credential of db.credentials.filter((c) => c.providerId === providerId)) {
+    const current = inv.normalizeGroup(credential.group || '')
+    if (credential.groupSource === 'manual') {
+      if (current && !site.has(current)) {
+        unresolved.push({
+          credentialId: credential.id,
+          label: credential.label,
+          group: credential.group || '',
+          reason: 'pinned-stale',
+        })
+      }
+      continue
+    }
+    if (current && site.has(current)) continue
+
+    const own = offers.filter((o) => o.credentialId === credential.id)
+    const ownModels = new Set(
+      own.map((o) => inv.normalizeModelKey(o.modelKey || o.upstreamName || '')).filter(Boolean),
+    )
+    const rates = new Set()
+    if (Number.isFinite(credential.tokenRate) && credential.tokenRate > 0) rates.add(credential.tokenRate)
+    for (const o of own) {
+      const r = Number(o.siteRatio ?? o.ratio)
+      if (Number.isFinite(r) && r > 0) rates.add(r)
+    }
+    const base = { credentialId: credential.id, label: credential.label, group: credential.group || '' }
+    // 先试「按成交价认领」：站点改了分组名、又不公布倍率时，这是唯一还能用的凭据
+    const byPrice = priceFit(own)
+    const byRatioFit = rates.size ? null : rateFitClaim(Number(credential.tokenRate))
+    if (!rates.size) {
+      const fit = byRatioFit || (byPrice ? { group: byPrice.group, ratio: byPrice.group.rate ?? null, hits: byPrice.hits } : null)
+      if (fit) {
+        const next = fit.group
+        await inv.updateCredential(credential.id, {
+          group: next.name,
+          groupSource: 'auto',
+          previousGroup: credential.group || null,
+          groupRenamedAt: new Date().toISOString(),
+        })
+        renamed.push({
+          credentialId: credential.id,
+          label: credential.label,
+          from: credential.group || '',
+          to: next.name,
+          rate: next.rate ?? null,
+          source: byRatioFit ? 'ratio-fit' : 'price-fit',
+          hits: byPrice?.hits ?? null,
+          total: byPrice?.total ?? null,
+        })
+        continue
+      }
+      unresolved.push({ ...base, reason: 'no-rate' })
+      continue
+    }
+
+    let candidates = [...site.values()].filter(
+      (g) =>
+        Number.isFinite(g.rate) && [...rates].some((r) => Math.abs(g.rate - r) < 1e-9),
+    )
+    if (candidates.length > 1) {
+      const scored = candidates.map((g) => {
+        const models = modelsOfGroup.get(inv.normalizeGroup(g.name))
+        const hits = models ? [...models].filter((m) => ownModels.has(m)).length : 0
+        return { g, hits }
+      })
+      scored.sort((a, b) => b.hits - a.hits)
+      if (scored[0].hits > 0 && (scored[1]?.hits ?? 0) < scored[0].hits) candidates = [scored[0].g]
+    }
+    if (candidates.length !== 1) {
+      // 倍率认不出来，退一步：先按「分组折算倍率 = Key 倍率」，再按「成交价吻合」。
+      // 这一条能救回「rate 全空」的站（鑫旺）和「倍率撞车」的站。
+      const fit = rateFitClaim(Number(credential.tokenRate)) || (byPrice ? { group: byPrice.group, ratio: null, hits: byPrice.hits } : null)
+      if (fit) {
+        const next = fit.group
+        await inv.updateCredential(credential.id, {
+          group: next.name,
+          groupSource: 'auto',
+          previousGroup: credential.group || null,
+          groupRenamedAt: new Date().toISOString(),
+        })
+        renamed.push({
+          credentialId: credential.id,
+          label: credential.label,
+          from: credential.group || '',
+          to: next.name,
+          rate: next.rate ?? null,
+          source: fit.ratio ? 'ratio-fit' : 'price-fit',
+          hits: byPrice?.hits ?? null,
+          total: byPrice?.total ?? null,
+        })
+        continue
+      }
+      unresolved.push({
+        ...base,
+        reason: candidates.length ? 'ambiguous' : 'no-match',
+        candidates: candidates.map((g) => g.name),
+        rates: [...rates],
+      })
+      continue
+    }
+    const next = candidates[0]
+    await inv.updateCredential(credential.id, {
+      group: next.name,
+      groupSource: 'auto',
+      previousGroup: credential.group || null,
+      groupRenamedAt: new Date().toISOString(),
+    })
+    renamed.push({
+      credentialId: credential.id,
+      label: credential.label,
+      from: credential.group || '',
+      to: next.name,
+      rate: next.rate,
+      source: 'rate',
+    })
+  }
+  return { renamed, unresolved }
+}
+
+/**
+ * 行上自己记着的倍率。
+ *
+ * 站点给的分组名会被改（INAI「DS 0.09x 特惠」→「DS 0.06x 特惠」、凌风 0.03→0.05），
+ * 这时按名字查倍率必然查空；但这一行当初就是按某个倍率落过价的，
+ * `siteRatio`/`ratio` 就是那个值的凭据——用它比「算不出来就保留旧价」正确得多。
+ */
+function ownRateOf(offer) {
+  const v = Number(offer?.siteRatio ?? offer?.ratio)
+  return Number.isFinite(v) && v > 0 ? v : null
+}
+
+/**
+ * 按站点价把「某个分组下的某个模型」的行重落一次。
+ *
+ * 用途：清除手填价这类「用户刚把手拿开」的时刻，必须立刻回到站点口径，
+ * 否则要等到下一次同步才正确，中间显示的仍是半旧数字。
+ * 走的是 applyPricingRow，与 full-sync / apply-group 完全同一条路径——
+ * 以前每加一个入口就复制一份算价逻辑，口径已经漂移过好几回。
+ *
+ * @returns {Promise<number>} 实际重落的行数（0 = 价目表读不到、也没有可用的倍率）
+ */
+async function repriceOfferFromSite(providerId, { group, modelKey }) {
+  // 站点读不到时用行上存着的「站点原价 + 当初的倍率」本地还原，不必等下一次同步
+  const restoreFromStored = async (rate = null) => {
+    let n = 0
+    await store.mutate((d) => {
+      for (const offer of d.offers) {
+        if (offer.providerId !== providerId) continue
+        if (inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '') !== modelKey) continue
+        const useRate = Number(rate) > 0 ? Number(rate) : ownRateOf(offer)
+        const baseIn = Number(offer.siteBaseIn)
+        const baseOut = Number(offer.siteBaseOut)
+        if (!(useRate > 0) || !(baseIn > 0)) continue
+        const peak = Number(offer.peakFactor) > 1 ? Number(offer.peakFactor) : 1
+        const round = (v) => Math.round(v * 1000) / 1000
+        offer.offPeakIn = round(baseIn * useRate)
+        offer.offPeakOut = baseOut > 0 ? round(baseOut * useRate) : offer.offPeakOut
+        offer.inPrice = round(baseIn * useRate * peak)
+        offer.outPrice = baseOut > 0 ? round(baseOut * useRate * peak) : offer.outPrice
+        offer.pricingMode = 'manual'
+        n += 1
+      }
+    })
+    return n
+  }
+  let loaded
+  try {
+    loaded = await loadProviderPricing(providerId, { fresh: true })
+  } catch (error) {
+    console.error('[price-list] 重落价读不到价目表：', error?.message || error)
+    // 价格表读不到（站点抖动/5 分钟失败缓存）：按行上存的站点原价还原，
+    // 别让「清除手填」看起来没生效
+    return restoreFromStored(null)
+  }
+  const { provider, pricing, match, byGroupModel, benchTable } = loaded
+  const key = inv.normalizeGroup(group)
+  // 分组倍率有两个出处：实时价目表、同步存档的 siteGroups；都对不上就看行自己的
+  const groupRate =
+    pricing?.groups?.find((g) => inv.normalizeGroup(g.name) === key)?.rate ??
+    (provider.siteGroups || []).find((g) => inv.normalizeGroup(g.name) === key)?.rate ??
+    null
+  let touched = 0
+  await store.mutate((d) => {
+    for (const offer of d.offers) {
+      if (offer.providerId !== providerId) continue
+      if (inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '') !== modelKey) continue
+      const rate = Number(groupRate) > 0 ? groupRate : ownRateOf(offer)
+      if (!(Number(rate) > 0)) continue
+      applyPricingRow(offer, {
+        match,
+        group,
+        rate,
+        byGroupModel,
+        benchTable,
+        currency: declaredPriceCurrency(provider),
+        requireHit: false,
+        groups: pricing.groups || [],
+        fx: fxLib.ensureFx(d.settings || {}).rates.CNY,
+        billingUnitCny: siteUnitOf(provider),
+      })
+      touched += 1
+    }
+  })
+  if (touched === 0) {
+    // 价目表读到了但这条模型不在里面（站点只给分组不给模型）：
+    // 同样按行上存的站点原价还原，避免停在一个手填的旧数字上。
+    touched = await restoreFromStored(groupRate)
+  }
+  return touched
 }
 
 route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
@@ -2421,6 +3760,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
         benchTable,
         currency: declaredPriceCurrency(provider),
         groups: pricing.groups || [],
+        fx: fxLib.ensureFx(d.settings || {}).rates.CNY,
+        billingUnitCny: siteUnitOf(provider),
       })
       if (applied.unmatched) {
         unmatched.push(offer.upstreamName)
@@ -2549,16 +3890,23 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-groups$/, async (ctx) => {
     const manualPinned = credential.groupSource === 'manual'
     if (!manualPinned) await inv.updateCredential(credential.id, { group, groupSource: 'auto' })
     // 令牌里直接带了倍率就用它（Sub2API），否则查价格表
-    const rate = typeof hit.rate === 'number' ? hit.rate : (rateOfGroup.get(inv.normalizeGroup(group)) ?? null)
+    // 钉住的 Key：价格要按「用户买的那一档」算，不能按后台识别出来的分组算，
+    // 否则识别到新分组就等于偷偷改了商务价格
+    const priceGroup = manualPinned ? (credential.group || group) : group
+    const rate = priceGroup === group && typeof hit.rate === 'number'
+      ? hit.rate
+      : (rateOfGroup.get(inv.normalizeGroup(priceGroup))
+        ?? (typeof credential.tokenRate === 'number' ? credential.tokenRate : null))
     results.push({
       credentialId: credential.id,
       label: credential.label,
       matched: true,
       priceable: true,
-      group,
+      group: priceGroup,
+      detectedGroup: group,
       tokenName: hit.name || '',
       rate,
-      // 手选过的 Key 后台识别不覆盖，但倍率仍按后台分组落价（分组归属不动）
+      // 手选过的 Key 后台识别不覆盖分组，但价格仍要跟着站点走
       pinned: manualPinned,
       updated: 0,
     })
@@ -2566,6 +3914,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-groups$/, async (ctx) => {
 
   let dedupe = { merged: [], droppedCount: 0 }
   let detectMigrated = 0
+  // 钉住分组的 Key 数量：这些 Key 的分组不动，但价照样重落（见循环内注释）
+  let detPinned = 0
   // 按每把 Key 自己的分组落倍率。只动属于该 Key 的行，互不干扰。
   // 落价三分支（免费优先 / 倍率模式 / 广场价×倍率）与 apply-group 共用
   // inv.applySitePricing——两处此前各写一遍，细节已经漂移过一次
@@ -2573,9 +3923,12 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-groups$/, async (ctx) => {
     const migrate = { moved: 0 }
     for (const row of results) {
       if (!row.priceable) continue
-      // 手选过分组的 Key：分组归属与倍率都不动（用户买的那一档是商务事实），
-      // 只在结果里报告后台识别到的分组供参考
-      if (row.pinned) continue
+      // 手选过分组的 Key：分组归属取用户那一档，但价格继续跟站点走。
+      // 以前这里直接 continue，导致「点一次应用分组」= 这个 Key 再也不落价。
+      if (row.pinned) {
+        detPinned += 1
+        // 倍率不明也可以继续：广场给的是「该分组的成交价」，不依赖倍率
+      }
       // 分组只认 Key：先把这把 Key 的行迁到它当前的分组，再落价
       migrate.moved += inv.rekeyCredentialOffers(d, row.credentialId, row.group).moved
       for (const offer of d.offers) {
@@ -2593,6 +3946,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-groups$/, async (ctx) => {
           currency: declaredPriceCurrency(provider),
           requireHit: false,
           groups: pricing.groups || [],
+          fx: fxLib.ensureFx(d.settings || {}).rates.CNY,
+          billingUnitCny: siteUnitOf(provider),
         })
         if (applied.via === 'skip') {
           // 既没有基准价、也没有广场价：只记分组，价格留给用户自己填
@@ -2618,6 +3973,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-groups$/, async (ctx) => {
       pricingError,
       results,
       migrated: detectMigrated,
+      pinned: detPinned,
       merged: dedupe.droppedCount || 0,
     },
   }
@@ -4067,13 +5423,26 @@ function blockedModelHint(model, report) {
   }`
 }
 
-function authorizeGateway(req, db) {
+function authorizeGateway(req, db, url = null) {
   const gateway = db.settings.gateway
   if (!Array.isArray(gateway?.keys)) return { ok: false, status: 503, message: '网关尚未初始化' }
   if (!gateway.enabled) return { ok: false, status: 503, message: '网关已在设置中关闭' }
+  // 三种方言各自的鉴权位置：
+  //   OpenAI   Authorization: Bearer <key>
+  //   Anthropic x-api-key: <key>
+  //   Gemini    x-goog-api-key: <key> 或 ?key=<key>
   const header = String(req.headers.authorization || '')
-  const token = header.replace(/^Bearer\s+/i, '').trim()
-  if (!token) return { ok: false, status: 401, message: '缺少 API Key，请在 Authorization 头里带上 Bearer <网关 Key>' }
+  let token = header.replace(/^Bearer\s+/i, '').trim()
+  if (!token) token = String(req.headers['x-api-key'] || '').trim()
+  if (!token) token = String(req.headers['x-goog-api-key'] || '').trim()
+  if (!token && url) token = String(url.searchParams.get('key') || '').trim()
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      message: '缺少 API Key：OpenAI 用 Authorization: Bearer，Anthropic 用 x-api-key，Gemini 用 x-goog-api-key 或 ?key=',
+    }
+  }
   const keyRecord = gateway.keys.find((k) => k.key === token)
   if (!keyRecord) return { ok: false, status: 401, message: 'API Key 无效' }
   if (!keyRecord.enabled) return { ok: false, status: 403, message: `Key「${keyRecord.name}」已被禁用` }
@@ -4094,6 +5463,7 @@ async function forwardToUpstream({
   pool = 'paid',
   clientSignal = null,
   requestTokens = 0,
+  writer = null,
 }) {
   const apiKey = await inv.revealSecret(candidate.credential.id)
   if (!apiKey) return { committed: false, error: 'Key 解密失败' }
@@ -4229,8 +5599,11 @@ async function forwardToUpstream({
         finishReason: payload?.choices?.[0]?.finish_reason ?? null,
       }
     }
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...headers })
-    res.end(JSON.stringify(payload))
+    res.writeHead(200, {
+      'Content-Type': writer?.jsonType || 'application/json; charset=utf-8',
+      ...headers,
+    })
+    res.end(writer ? writer.renderJson(payload) : JSON.stringify(payload))
     // 真实响应的质量信号（空回答 / 计费虚报），只记录不在这里判定
     const choice = payload?.choices?.[0]
     const message = choice?.message || {}
@@ -4263,7 +5636,7 @@ async function forwardToUpstream({
   const commit = () => {
     if (committed) return
     res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Content-Type': writer?.streamType || 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
       ...headers,
@@ -4300,10 +5673,31 @@ async function forwardToUpstream({
   const HELD_LIMIT = 64 * 1024
   const held = []
   let heldBytes = 0
+  // 协议写出器只初始化一次：Anthropic 要先发 message_start，Gemini 数组流要先发 `[`
+  let writerStarted = false
+
+  const startWriter = async () => {
+    if (!writer || writerStarted) return
+    writerStarted = true
+    for (const frame of writer.begin()) await push(frame)
+  }
+
+  /** 把一帧上游 OpenAI 数据交给协议写出器；OpenAI 客户端直接原样转发。 */
+  const emitFrame = async (parsed, raw) => {
+    if (!writer) {
+      await push(raw)
+      return
+    }
+    for (const frame of writer.frame(parsed, raw)) await push(frame)
+  }
 
   const flushHeld = async () => {
     commit()
-    while (held.length) await push(held.shift())
+    await startWriter()
+    while (held.length) {
+      const item = held.shift()
+      await emitFrame(item.parsed, item.raw)
+    }
     heldBytes = 0
   }
 
@@ -4349,37 +5743,45 @@ async function forwardToUpstream({
           return { committed: false, error: parsed.error.message || '上游返回 error' }
         }
 
-        // 只带 usage 的收尾 chunk，客户端没要求就别塞给它
+        // 只带 usage 的收尾 chunk，客户端没要求就别塞给它。
+        // 协议写出器（Anthropic/Gemini）的 usage 已经在上面记进 usage 变量，
+        // 会在 message_delta / usageMetadata 里补出来，这里一律不再单独成帧。
         const usageOnly =
           parsed && Array.isArray(parsed.choices) && parsed.choices.length === 0 && parsed.usage
-        if (usageOnly && !clientWantsUsage) continue
+        if (usageOnly && (!clientWantsUsage || writer)) continue
 
         if (!chunkIsContent(parsed, payloadText)) {
-          held.push(raw)
+          held.push({ parsed, raw })
           heldBytes += raw.length
           if (heldBytes > HELD_LIMIT) await flushHeld()
           continue
         }
         await flushHeld()
-        await push(raw)
+        await emitFrame(parsed, raw)
       }
 
       // 非标准上游可能不用 \n\n 分隔，攒太多就整块放行
       if (buffer.length > 8192) {
         await flushHeld()
-        await push(buffer)
+        await emitFrame(null, buffer)
         buffer = ''
       }
     }
 
     if (buffer) {
       await flushHeld()
-      await push(buffer)
+      await emitFrame(null, buffer)
     }
 
     if (!committed) {
       cleanup()
       return { committed: false, error: '上游没有返回任何内容', upstreamStatus }
+    }
+
+    // 协议收尾：Anthropic 的 message_delta/message_stop、Gemini 的 finishReason/`]`
+    if (writer) {
+      await startWriter()
+      for (const frame of writer.finish()) await push(frame)
     }
 
     res.end()
@@ -4412,16 +5814,33 @@ async function forwardToUpstream({
   }
 }
 
-async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = false) {
-  const body = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFreeEntry = false) {
+  const protocol = options?.protocol || null
+  const route = options?.route || {}
+  const rawBody = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+  // 入站方言 → OpenAI 请求。协议层只做纯翻译，鉴权/选站/记账都还在网关里。
+  let request
+  try {
+    request = protocol
+      ? protocol.parseRequest(rawBody, route)
+      : { body: rawBody, model: rawBody?.model, stream: rawBody?.stream === true }
+  } catch (error) {
+    if (error instanceof ProtocolError) {
+      return sendProtocolError(res, protocol, error.status, error.message, error.type, error.details)
+    }
+    throw error
+  }
+  const body = request.body
+  const fail = (status, message, type, details) =>
+    sendProtocolError(res, protocol, status, message, type, details)
   // 客户端关闭连接时立刻取消上游请求：否则上游会继续生成，白烧额度还占着连接。
   // res 随请求销毁，监听器跟着回收，不需要手动摘。
   const clientAbort = new AbortController()
   res.on('close', () => {
     if (!res.writableFinished) clientAbort.abort()
   })
-  const rawModel = body?.model
-  if (!rawModel) return openaiError(res, 400, '请求体缺少 model 字段')
+  const rawModel = request.model ?? body?.model
+  if (!rawModel) return fail(400, '请求体缺少 model 字段')
   // 两条路都能进免费池：入口路径（/free/v1）或模型名带 free/ 前缀。
   // 前缀必须在这里判——body 是在这个函数里才读出来的，调用方看不到 model。
   const parsed = resolvePool({ pathname: '', model: rawModel })
@@ -4434,8 +5853,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     const monthStart = localMonthStart()
     const used = await tokensUsedByKey(keyRecord.id, monthStart)
     if (used >= keyRecord.monthlyTokenLimit) {
-      return openaiError(
-        res,
+      return fail(
         429,
         `Key「${keyRecord.name}」本月已用 ${used.toLocaleString()} token，达到上限 ${keyRecord.monthlyTokenLimit.toLocaleString()}`,
         'insufficient_quota',
@@ -4509,8 +5927,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           })
           .join('、')
         const tail = db.settings.allowPaidFallback ? '；付费池里也没有可用的同款模型' : ''
-        return openaiError(
-          res,
+        return fail(
           402,
           `免费池里的 ${model} 现在都用不了：${reasons}${tail}。可去「免费」页补额度或换模型`,
           'free_pool_exhausted',
@@ -4519,8 +5936,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       const available = listPublicModels({ offers: split.free, scores }).map((m) => m.id)
       const report = blockedModelReport(db, model)
       const hint = blockedModelHint(model, report)
-      return openaiError(
-        res,
+      return fail(
         404,
         hint
           ? `${hint}（免费池现在可用：${available.slice(0, 20).join(', ') || '无'}）`
@@ -4536,8 +5952,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     // 先分清「库里没有」和「有但被挡住」——这两件事的处理办法完全不同
     const report = blockedModelReport(db, model)
     const hint = blockedModelHint(model, report)
-    return openaiError(
-      res,
+    return fail(
       404,
       hint
         ? `${hint}已同步的模型：${available.slice(0, 20).join(', ') || '（无）'}`
@@ -4561,6 +5976,15 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     if (clientAbort.signal.aborted) return
     const attemptStarted = Date.now()
     try {
+      // 每个候选都新建写出器：上一家可能还没提交就失败，流状态不能带过来
+      const writer = protocol
+        ? protocol.createWriter({
+            model,
+            stream: body.stream === true,
+            inputTokensHint: requestTokens,
+            mode: route.mode,
+          })
+        : null
       const result = await forwardToUpstream({
         candidate,
         body,
@@ -4569,6 +5993,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         pool,
         clientSignal: clientAbort.signal,
         requestTokens,
+        writer,
       })
       if (result.committed) {
         const latencyMs = Date.now() - started
@@ -4785,7 +6210,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       failures,
       note: requestScopedError,
     })
-    return openaiError(res, 400, `请求本身不成立：${requestScopedError}`, 'invalid_request_error')
+    return fail(400, `请求本身不成立：${requestScopedError}`, 'invalid_request_error')
   }
 
   queueRouting({
@@ -4808,12 +6233,73 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     latencyMs: Date.now() - started,
     ok: false,
   })
-  return openaiError(
-    res,
+  return fail(
     502,
     `所有候选站都失败了：${failures.map((f) => `${f.providerName}: ${f.error}`).join(' | ')}`,
     'upstream_error',
   )
+}
+
+/** 按路径/请求头判断客户端说的是哪种方言；OpenAI 路径返回 null。 */
+function protocolForPath(pathname, req) {
+  if (pathname === '/v1beta' || pathname.startsWith('/v1beta/')) return gemini
+  if (pathname === '/v1/messages' || pathname.startsWith('/v1/messages/')) return anthropic
+  if (pathname === '/v1/models') {
+    // Anthropic SDK 查模型列表走 /v1/models 但带 anthropic-version / x-api-key
+    return req.headers['anthropic-version'] || req.headers['x-api-key'] ? anthropic : null
+  }
+  return null
+}
+
+/** 错误也要说客户端的方言：OpenAI 一种、Anthropic 一种、Gemini 一种。 */
+function sendProtocolError(res, protocol, status, message, type, details) {
+  if (res.writableEnded) return
+  if (!protocol) return openaiError(res, status, message, type, details)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(protocol.renderError(status, message, type, details))
+}
+
+/** count_tokens 没有上游接口，用网关自己的估算（和选站用的同一套口径）。 */
+async function handleCountTokens(req, res, protocol, route = {}) {
+  const rawBody = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+  let request
+  try {
+    request = protocol.countTokensRequest(rawBody, route)
+  } catch (error) {
+    if (error instanceof ProtocolError) {
+      return sendProtocolError(res, protocol, error.status, error.message, error.type, error.details)
+    }
+    throw error
+  }
+  const tokens = estimateRequestTokens(request.body)
+  if (protocol === gemini) return json(res, 200, { totalTokens: tokens })
+  return json(res, 200, { input_tokens: tokens })
+}
+
+/** /v1/models 与 /v1beta/models 共用的模型清单（含免费池口径）。 */
+async function gatewayModelRows(db, isFreeEntry) {
+  const scores = scoresFor(db)
+  const benchmarks = await bench.readBenchmarks()
+  const split = splitOffers(inv.routeableOffers(db), benchmarks)
+  const shape = (m, ownedBy, prefix = '') => ({
+    id: `${prefix}${m.id}`,
+    object: 'model',
+    created: Math.floor(Date.now() / 1000),
+    owned_by: ownedBy,
+    providers: m.providers,
+    healthy: m.healthy,
+  })
+  if (isFreeEntry) {
+    return listPublicModels({ offers: split.free, scores }).map((m) => shape(m, 'manage-api-free'))
+  }
+  // 付费入口：付费模型 + 带 free/ 前缀的免费模型。
+  // 带前缀是有意的——用户在下拉里能看见、能选，且一眼知道走的是免费池。
+  const paidModels = listPublicModels({ offers: split.paid, scores })
+  const freeModels = listPublicModels({ offers: split.free, scores })
+  return [
+    ...paidModels.map((m) => shape(m, 'manage-api')),
+    ...freeModels.map((m) => shape(m, 'manage-api-free', FREE_PREFIX)),
+  ]
 }
 
 async function handleProxy(req, res, url) {
@@ -4826,48 +6312,104 @@ async function handleProxy(req, res, url) {
   // 注意：这里返回的对象是共享的，下游只读不改（写操作一律走 mutate）。
   const db = await store.readDbCached()
 
-  const auth = authorizeGateway(req, db)
-  if (!auth.ok) return openaiError(res, auth.status, auth.message, 'authentication_error')
+  const auth = authorizeGateway(req, db, url)
+  if (!auth.ok) {
+    return sendProtocolError(
+      res,
+      protocolForPath(pathname, req),
+      auth.status,
+      auth.message,
+      'authentication_error',
+    )
+  }
 
   if (pathname === '/v1/models') {
-    const scores = scoresFor(db)
-    const benchmarks = await bench.readBenchmarks()
-    const split = splitOffers(inv.routeableOffers(db), benchmarks)
-    const shape = (m, ownedBy, prefix = '') => ({
-      id: `${prefix}${m.id}`,
-      object: 'model',
-      created: Math.floor(Date.now() / 1000),
-      owned_by: ownedBy,
-      providers: m.providers,
-      healthy: m.healthy,
-    })
-
-    if (isFreeEntry) {
-      const models = listPublicModels({ offers: split.free, scores })
-      return json(res, 200, {
-        object: 'list',
-        data: models.map((m) => shape(m, 'manage-api-free')),
-      })
+    const rows = await gatewayModelRows(db, isFreeEntry)
+    if (protocolForPath(pathname, req) === anthropic) {
+      return json(res, 200, anthropic.modelsResponse(rows))
     }
+    return json(res, 200, { object: 'list', data: rows })
+  }
 
-    // 付费入口：付费模型 + 带 free/ 前缀的免费模型。
-    // 带前缀是有意的——用户在下拉里能看见、能选，且一眼知道走的是免费池。
-    const paidModels = listPublicModels({ offers: split.paid, scores })
-    const freeModels = listPublicModels({ offers: split.free, scores })
-    return json(res, 200, {
-      object: 'list',
-      data: [
-        ...paidModels.map((m) => shape(m, 'manage-api')),
-        ...freeModels.map((m) => shape(m, 'manage-api-free', FREE_PREFIX)),
-      ],
-    })
+  // Gemini 的模型列表：Google SDK 初始化时会先 GET 这个
+  if (pathname === '/v1beta/models') {
+    const rows = await gatewayModelRows(db, isFreeEntry)
+    return json(res, 200, gemini.modelsResponse(rows))
   }
 
   if (pathname === '/v1/chat/completions') {
-    return handleChatCompletions(req, res, db, auth.keyRecord, isFreeEntry)
+    return handleChatCompletions(req, res, db, auth.keyRecord, {}, isFreeEntry)
   }
 
-  return openaiError(res, 404, `暂不支持 ${pathname}，目前只代理 /v1/chat/completions 与 /v1/models`)
+  // ---------------------------------------------------------------- Anthropic
+  if (pathname === '/v1/messages') {
+    if (req.method !== 'POST') {
+      return sendProtocolError(res, anthropic, 405, '/v1/messages 只支持 POST', 'invalid_request_error')
+    }
+    return handleChatCompletions(
+      req,
+      res,
+      db,
+      auth.keyRecord,
+      { protocol: anthropic, route: {} },
+      isFreeEntry,
+    )
+  }
+  if (pathname === '/v1/messages/count_tokens') {
+    if (req.method !== 'POST') {
+      return sendProtocolError(
+        res,
+        anthropic,
+        405,
+        '/v1/messages/count_tokens 只支持 POST',
+        'invalid_request_error',
+      )
+    }
+    return handleCountTokens(req, res, anthropic)
+  }
+
+  // ------------------------------------------------------------------- Gemini
+  // 形态：/v1beta/models/{model}:generateContent | :streamGenerateContent | :countTokens
+  const geminiRoute = /^\/v1beta\/models\/(.+):(generateContent|streamGenerateContent|countTokens)$/.exec(
+    pathname,
+  )
+  if (geminiRoute) {
+    if (req.method !== 'POST') {
+      return sendProtocolError(res, gemini, 405, `${pathname} 只支持 POST`, 'invalid_request_error')
+    }
+    let model
+    try {
+      model = decodeURIComponent(geminiRoute[1]).replace(/^models\//, '')
+    } catch {
+      return sendProtocolError(res, gemini, 400, '模型名不是合法的 URL 编码', 'invalid_request_error')
+    }
+    const action = geminiRoute[2]
+    if (action === 'countTokens') return handleCountTokens(req, res, gemini, { model })
+    return handleChatCompletions(
+      req,
+      res,
+      db,
+      auth.keyRecord,
+      {
+        protocol: gemini,
+        route: {
+          model,
+          stream: action === 'streamGenerateContent',
+          // streamGenerateContent 默认是 JSON 数组，只有 ?alt=sse 才是 SSE
+          mode: url.searchParams.get('alt') === 'sse' ? 'sse' : 'array',
+        },
+      },
+      isFreeEntry,
+    )
+  }
+
+  return sendProtocolError(
+    res,
+    protocolForPath(pathname, req),
+    404,
+    `暂不支持 ${pathname}。可用：/v1/chat/completions、/v1/messages、/v1beta/models/{model}:generateContent、/v1/models`,
+    'invalid_request_error',
+  )
 }
 
 // ------------------------------------------------------------------ 静态
@@ -4924,13 +6466,25 @@ export function createAppServer() {
     if (
       pathname === '/v1' ||
       pathname.startsWith('/v1/') ||
+      pathname === '/v1beta' ||
+      pathname.startsWith('/v1beta/') ||
       pathname === FREE_BASE_PATH ||
       pathname.startsWith(`${FREE_BASE_PATH}/`)
     ) {
       try {
         await handleProxy(req, res, url)
       } catch (error) {
-        if (!res.writableEnded) openaiError(res, 500, error.message || String(error), 'server_error')
+        if (!res.writableEnded) {
+          // 协议路径的 500 也要按方言渲染，否则 Anthropic 客户端只会看到一句
+          //「unexpected token」而不是真正的错误文本
+          sendProtocolError(
+            res,
+            protocolForPath(pathname, req),
+            500,
+            error.message || String(error),
+            'server_error',
+          )
+        }
       }
       return
     }

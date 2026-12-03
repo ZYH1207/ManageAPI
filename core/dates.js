@@ -28,3 +28,16 @@ export function localWeekStart(date = new Date()) {
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7))
   return localDayKey(d)
 }
+
+/**
+ * 往前数 days 天的日期键（本地时区）——「近 7 天」这类滚动窗口用。
+ * 注意语义差别：今天是 3 号时，本周 = 1 号起（周一算），近 7 天 = 上月 28 号起。
+ */
+export function localDaysBack(date = new Date(), days = 0) {
+  const d = new Date(date)
+  const n = Number(days)
+  if (!Number.isFinite(n)) return localDayKey(d)
+  d.setDate(d.getDate() - Math.trunc(n))
+  return localDayKey(d)
+}
+

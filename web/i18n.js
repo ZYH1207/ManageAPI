@@ -67,7 +67,9 @@ export function t(text, vars) {
   const raw = String(text)
   if (current === 'zh') return vars ? fill(raw, vars) : raw
   const key = normalize(raw)
-  const hit = EN[key]
+  // 精确词典优先，没收录再试带变量的正则表——拼出来的动态串（「4 个站点…45 次探测」）
+  // 只能靠正则翻，而 t() 以前只查词典，于是这类串在英文界面里始终是中文。
+  const hit = EN[key] ?? hitPattern(key)
   const out = hit === undefined ? raw : hit
   return vars ? fill(out, vars) : out
 }
@@ -185,6 +187,9 @@ const PATTERNS = [
   [/^(\d[\d,]*) 条供给$/, '$1 supplies'],
   [/^(\d[\d,]*) 次探测$/, '$1 probes'],
   [/^(\d[\d,]*) 次请求$/, '$1 requests'],
+  // 概览「今日 Token / 平均响应」两张卡的动态行
+  [/^输入 (.+) \/ 输出 (.+) \/ 缓存 (.+)$/, 'in $1 / out $2 / cache $3'],
+  [/^今天 (\d[\d,]*) 次请求的均值$/, 'mean of $1 requests today'],
   [/^(\d[\d,]*) 次$/, '$1 runs'],
   [/^(\d[\d,]*) 条$/, '$1'],
   [/^(\d[\d,]*) 个$/, '$1'],
@@ -535,6 +540,15 @@ const EN = {
   '未分组': 'No group',
   '导入登录响应': 'Import login response',
   '登录响应（JSON，或直接贴 access token）': 'Login response (JSON, or paste the access token)',
+  '站点开了人机验证？手动导入登录响应': 'Site uses a captcha? Import the login response manually',
+  '账号密码登录被站点的人机验证拦住了，改走这条：':
+    'Password sign-in was blocked by the site’s captcha — use this instead:',
+  '这个站的刷新令牌已被站方拒绝，自动续期已暂停，需要重新导入登录响应：':
+    'This site rejected the refresh token, so auto-renew is paused — import the login response again:',
+  '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能一直自动续期）：':
+    'Paste the login response you captured in the browser here (a refresh_token keeps it renewing by itself):',
+  '怎么拿：正常登录站点后台 → 打开开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。 本工具不做验证码绕过。':
+    'How to get it: sign in to the site normally → open DevTools → Network → find the login request → paste the whole response JSON. This tool does not bypass captchas.',
   '立即续期': 'Renew now',
   '立刻续期一次': 'Renew once now',
   '自动续期': 'Auto-renew',
@@ -557,6 +571,14 @@ const EN = {
   '登录态有效：过期会自动续期': 'Session valid: renews itself before expiry',
   '登录态已失效：余额、公告、分组识别暂时不可用，请重新账号登录':
     'Session expired: balance, announcements and group detection are down — sign in again',
+  '登录态已失效：站点拒绝了刷新令牌，自动续期已暂停，请重新登录并导入登录响应':
+    'Session dead: the site rejected the refresh token, so auto-renew is paused — sign in again and paste the login response',
+  '需重新导入': 'Needs re-import',
+  '重新导入': 'Re-import',
+  '站点已拒绝刷新令牌，自动续期已暂停：重新登录一次并把登录响应导入即可恢复':
+    'The site rejected the refresh token, so auto-renew is paused: sign in once and import the login response to recover',
+  '重新登录一次：把浏览器里的登录响应导入后，自动续期恢复':
+    'Sign in again: after importing the browser login response, auto-renew resumes',
   '登录态可用，但不会自动续期': 'Session works but does not renew itself',
   '全部续期': 'Renew all',
   '已续期 {n} 个站点': 'Renewed {n} site(s)',
@@ -936,6 +958,8 @@ const EN = {
   '失败': 'failed',
   '客户端填这个地址和任意一把 Key，就能访问全部站点':
     'Point any client at this URL with any gateway key to reach every site',
+  'Anthropic 客户端会自动拼 /v1/messages，Gemini 客户端会自动拼 /v1beta；三种方言共用同一把 Key':
+    'Anthropic clients append /v1/messages and Gemini clients append /v1beta automatically; all three dialects share one key',
   '网关 Key': 'Gateway key',
 
   // ---- 用量
@@ -996,11 +1020,38 @@ Object.assign(EN, {
   '30 天 token': '30-day tokens',
   '默认 Key': 'Default key',
   '运行中': 'running',
+  '网关运行中': 'Gateway on',
   '网关已关闭': 'Gateway off',
+  '不可信': 'untrusted',
+  '账号登录': 'Account login',
+  '分组与价格': 'Groups & prices',
+  '命中率': 'hit rate',
+  '排序规则与口径说明': 'How the order is decided',
+  '内置平台': 'Built-in platforms',
+  '最近 10 次': 'Last 10',
+  '证据': 'Evidence',
+  // 量词：卡片上的「Key 3 把」在英文里只留数字（上面的标签已经说明是 Key）
+  '把': '',
+  '（小字为显示名 / 来源）': '(small text: display name / source)',
+  '只读站点公开 / 后台数据，不打真实对话请求':
+    'Reads public / dashboard data only, never sends real chat requests',
+  '余额要走站点后台接口，得先在站点卡上填「令牌」；令牌过期时这里会整排失败。':
+    'Balances come from the site dashboard API, so set a token on the site card first; once the token expires this whole chart fails.',
+  '探测全部（最多 20 个）': 'Probe all (up to 20)',
+  '每个模型发 3~5 个请求：指纹 + 计费、截断，必要时再问身份自述、连发两次缓存。结果进入评分，路由据此排除可疑的站。':
+    'Each model gets 3–5 requests: fingerprint + billing, truncation, plus a self-identification question and a double cache probe when needed. Results feed the score, and routing uses it to drop suspicious sites.',
+  '首字快慢不设上限，统一由「质量」里的快慢按同类站一般值折算':
+    'Latency has no hard cap — it folds into quality as a relative score against comparable sites',
+  '有效期决定「允许错过几轮探测」：最近一次有效证据（探针或真实调用）超过它就判过期。 探测间隔不能超过有效期的一半，否则供给会在两轮探测之间整段过期。':
+    'The TTL decides how many probe rounds you may miss: if the latest valid evidence (probe or real call) is older than the TTL, the score counts as expired. The probe interval must stay under half the TTL, or supplies expire between two rounds.',
 
   // 概览 / 决策 / 探针的状态说明
   '默认按「有效成本 = 价格 ÷ 质量」排序，用 ↑↓ 手动调整「可用」那几条的先后——不可信的站不会因为你拖它而排到前面。':
     'Sorted by effective cost (price ÷ quality). Use ↑↓ to reorder the available ones — an untrusted site will not move up just because you drag it.',
+
+  // 比价
+  '已定价的供给是只读的：输入/输出价 = 站点广场单价（手填价的行显示手填值），倍率是「单价 ÷ 基准价」算出来的、不在这里改，币种跟随右上角开关。要改价或换分组去「站点」页的「分组与价格」，还没定价的在下面的表格里填。':
+    'Priced supplies are read-only here: input/output price comes from the site price list (rows you typed show your own value), the ratio is computed as price ÷ benchmark and is not edited here, and the currency follows the switch at the top right. To change a price or group, go to the “Groups & prices” panel on the Sites page; unpriced supplies are filled in the table below.',
 
   // 比价
   '价格直接改，失焦即保存。「{sym}/百万 token」是综合成本：输入按 25%、输出按 75% 加权。人民币标价的站按「基准价」页里的汇率折算成美元比较。':
@@ -1084,6 +1135,8 @@ Object.assign(EN, {
   '汇率已更新': 'FX rate updated',
   '站点已添加': 'Site added',
   '网关地址已复制': 'Gateway URL copied',
+  'Anthropic 地址已复制': 'Anthropic URL copied',
+  'Gemini 地址已复制': 'Gemini URL copied',
   '配置已复制到剪贴板': 'Config copied to clipboard',
   '已保存': 'Saved',
 })
@@ -1098,6 +1151,14 @@ const PATTERNS_MORE = [
   [/^探测失败：(.+)$/, 'Probe failed: $1'],
   [/^评分有效期改为 (\d+) 小时$/, 'Score TTL set to $1 hours'],
   [/^复制失败，手动复制：(.+)$/, 'Copy failed — copy manually: $1'],
+  // 概览页头与卡片的动态串（带「在售 / 站 / 首字」这几个界面独有的写法）
+  [/^(\d[\d,]*) 个站点（在售 (\d[\d,]*)）\s*·\s*(\d[\d,]*) 条模型供给\s*·\s*(\d[\d,]*) 次探测$/, '$1 sites ($2 on sale) · $3 supplies · $4 probes'],
+  [/^(\d+)\/(\d+) 站 · 快照 (.+) · ≈ (¥[\d.,]+)$/, '$1/$2 sites · snapshot $3 · ≈ $4'],
+  [/^(\d[\d,]*) 站 · (\d[\d,]*) 次请求$/, '$1 sites · $2 requests'],
+  [/^首字 (\d+)ms$/, 'TTFT $1ms'],
+  [/^(.*) · 首字 (\d+)ms$/, '$1 · TTFT $2ms'],
+  [/^全部站点 →$/, 'All sites →'],
+  [/^(\d+) 条与本地供给相关 · 共 (\d+) 条$/, '$1 related to local supplies · $2 total'],
 ]
 for (const row of PATTERNS_MORE) PATTERNS.push(row)
 
@@ -1180,6 +1241,11 @@ Object.assign(EN, {
   '证据不足': 'Not enough evidence',
   '花费': 'Spend',
   '真实花费': 'Actual spend',
+  // 概览后两张卡（今日用量 / 平均响应）：数字来自本地记的 usage.json，
+  // 含网关流量与插件推来的直连用量，口径说明写在卡底那行小字里
+  '今日 Token': 'Tokens today',
+  '平均响应': 'Avg response',
+  '今天还没有请求': 'No requests today',
   '数字直接来自站点自己的账单接口，按天汇总，不是本地估算。':
     'The number comes straight from the site\u2019s own billing API, summed per day. It is not a local estimate.',
   '只有当站点开放用量接口、且填了有效令牌时才有数；读不到显示「读不到账单」，不会拿估算顶替。':
@@ -1221,6 +1287,8 @@ Object.assign(EN, {
   '未填站点令牌': 'No site token',
   '站点充值汇率：充 1 元到账多少站点额度。1:1 充值的站填 1；充 ¥100 到账 $120 填 0.83。留空 = 按市场汇率折算。「实际消费」用它把站点账单换算成人民币。': 'Top-up rate: how much site credit ¥1 buys. 1:1 sites enter 1; ¥100 for $120 → 0.83. Empty = market rate. Actual spend converts the site bill with it.',
   '今天': 'Today',
+  '近7天': 'Last 7 days',
+  '近30天': 'Last 30 days',
   '本周': 'This week',
   '本月': 'This month',
   '模型消费 / 实际消费': 'Model spend / actual spend',

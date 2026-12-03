@@ -13,6 +13,11 @@ import { declaredPriceCurrency, normalizeCurrency } from './currency.js'
 // 速度样本的保留条数与分档口径集中在 speed-profile.js，避免两处各写一个常数
 import { SPEED_SAMPLE_KEEP } from './speed-profile.js'
 import { peakBasisOf, peakFactorOf } from './peak.js'
+// 单价 → 倍率的推导只有 quote.js 一处（倍率 = 单价 ÷ 基准价同档价，同币种）
+import { deriveQuote } from './quote.js'
+// 落价之后的只读体检（R1–R12 归一规则，见 docs/price-normalization-spec.md）。
+// 整个模块零依赖、纯函数，不会成环；它只读不写，改了它不会改任何价格
+import { auditOfferPricing } from './price-normalize.js'
 
 // 站点价目表的币种：落价时由调用方透传，读的时候也从这里取，写读同一个函数
 export { declaredPriceCurrency, currencyOf, inferSiteCurrency } from './currency.js'
@@ -212,7 +217,47 @@ export async function updateProvider(id, patch) {
       const empty = patch.priceCurrency === null || patch.priceCurrency === ''
       provider.priceCurrency = empty ? null : normalizeCurrency(patch.priceCurrency)
       // 用户显式设过 = 他比数据更清楚，自动推断不再覆盖（见 core/currency-reconcile.js）
-      provider.priceCurrencySource = empty ? null : 'custom'
+      // 页面读到的（'page'）也算显式：那是站点自己印在价目表上的符号，比任何推断都硬。
+      const explicit = String(patch.priceCurrencySource || '').trim()
+      provider.priceCurrencySource = empty ? null : explicit || 'custom'
+      if (!empty && explicit === 'page') {
+        provider.priceCurrencyEvidence = patch.priceCurrencyEvidence || null
+      }
+    }
+    // 站点价目表上印的货币符号（页面读到的）。**只用于显示**：站点写 $ 但充值
+    // 是「1 元 = 1 美元额度」时，价格数字就是人民币，所以 priceCurrency 记 CNY，
+    // 这里单独记标签，界面才能照站点原样显示 $ / ¥。
+    if (patch.siteLabelCurrency !== undefined) {
+      const empty = patch.siteLabelCurrency === null || patch.siteLabelCurrency === ''
+      provider.siteLabelCurrency = empty ? null : normalizeCurrency(patch.siteLabelCurrency)
+      if (patch.siteLabelEvidence !== undefined) {
+        provider.siteLabelEvidence = empty ? null : patch.siteLabelEvidence || null
+      }
+    }
+    // 判出来的标价币种（core/currency.js detectPriceCurrency 的结果 + 证据）。
+    // 这是**候选值**，不是生效值：priceCurrency 仍由用户或既有数据决定，
+    // 免得一次推断失手就把整站价格按错币种重算。用户确认后可照抄到 priceCurrency。
+    if (patch.priceCurrencyVerdict !== undefined) {
+      provider.priceCurrencyVerdict = patch.priceCurrencyVerdict || null
+    }
+    // 购汇成本（R2 的 billingUnitCny）：「站点价目表上 1 个单位数字，实际花我多少元」。
+    // 空 = 用市场汇率（默认，行为不变）；填 1 = 「充 100 得 100 美元额度」那种站；
+    // 填 7.2 = 1 美元额度花 ¥7.2。它只决定「数字 → 人民币」的折算比例，
+    // 不改币种判定，也不动已有报价（下一轮同步才生效，见 daemon/server.js siteFxOf）
+    if (patch.billingUnitCny !== undefined) {
+      const value = Number(patch.billingUnitCny)
+      const empty = patch.billingUnitCny === null || patch.billingUnitCny === ''
+      provider.billingUnitCny = empty || !Number.isFinite(value) || value <= 0 ? null : value
+    }
+    // 这个倍数是「实测」还是「用户手填」——实测值可以在下次实测时被刷新，
+    // 手填值（manual）永远不覆盖，语义同 peakBasisSource。
+    if (patch.billingUnitSource !== undefined) {
+      const src = String(patch.billingUnitSource || '').trim()
+      provider.billingUnitSource = src || null
+    }
+    // 实测证据（模型、用量、余额差、推算成本），用来在界面上解释「凭什么说它是 1」
+    if (patch.billingUnitEvidence !== undefined) {
+      provider.billingUnitEvidence = patch.billingUnitEvidence || null
     }
     // 站点自述信息（/api/status、Sub2API 公共设置）：只做展示与参考，不参与计价。
     // 「完整同步」顺手抄下来，省得用户再手填站名、版本、客服链接
@@ -230,6 +275,10 @@ export async function updateProvider(id, patch) {
     // 站点自己公布的价目表来源（channels / plaza / pricing）与最近一次全量同步时间
     if (patch.priceSource !== undefined) provider.priceSource = patch.priceSource || null
     if (patch.lastFullSyncAt !== undefined) provider.lastFullSyncAt = patch.lastFullSyncAt || null
+    // 上一次同步都干成了什么（分组改名 / 手填价不符 / 合并重复行）。
+    // 报告原本只活在前端内存里，刷新一次就没了；存一份摘要，用户回头看还能知道
+    // 「刚才那次同步到底改了啥」，不用再跑一遍。
+    if (patch.lastSyncSummary !== undefined) provider.lastSyncSummary = patch.lastSyncSummary || null
     // 分组价目表：站点公布的全部分组与倍率（不只是我们买的那几个）。
     // 只存档，是「识别分组」与「补齐缺失倍率」的来源，不改任何已有价格口径
     if (patch.siteGroups !== undefined) {
@@ -372,6 +421,12 @@ export async function updateCredential(id, patch) {
       }
     }
     if (patch.expiresAt !== undefined) credential.expiresAt = patch.expiresAt
+    // 站点侧的分组名会改（套餐改名），改名那一刻要留痕：旧名 + 时间，
+    // 否则用户下次看到分组变了无从判断是站点改的还是自己点错了。
+    if (patch.previousGroup !== undefined) credential.previousGroup = patch.previousGroup || null
+    if (patch.groupRenamedAt !== undefined) credential.groupRenamedAt = patch.groupRenamedAt || null
+    // 站点覆盖率：令牌列表说这把 Key 现在挂在哪个分组（与 group 不同时就是「站点已改名」）
+    if (patch.siteGroup !== undefined) credential.siteGroup = patch.siteGroup || null
     // 后台令牌列表里这把 Key 的名字与它自带的分组倍率（Sub2API 的 rate_multiplier）。
     // 令牌名常是「我的套餐」这类人话，比我们自己起的 label 更适合当显示名；
     // 倍率只作参考——真落价时仍以价格表/分组倍率为准
@@ -959,7 +1014,7 @@ export async function recordProbe(record) {
  * 把币种写对——广场/channels 不带币种字段，以前这里猜 'CNY'，美元标价站的价
  * 会被当成人民币，`offerCost` 再除一次汇率，比价直接便宜 6.68 倍。
  */
-export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, currency, benchCurrency, bench = null, groupPeakEnabled = null }) {
+export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, currency, benchCurrency, bench = null, groupPeakEnabled = null, fx = null, sitePublishesGroups = false }) {
   const siteRatio = typeof rate === 'number' ? rate : null
   // 调用方没给（站点还没声明也没推断出来）就沿用这条供给自己的币种：
   // 存量数据里币种本来就是对的，不能被一个默认值静默翻转
@@ -1020,45 +1075,107 @@ export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, curr
     return 'free'
   }
 
+  // 站点直接给了「这个分组的成交价」（广场的 absoluteIn/absoluteOut，已含倍率）时，
+  // 倍率就是 1：价格已经是折后价。以前两条路混用同一个字段，同一模型被乘两次，
+  // INAI 的 0.06 被算成 0.0036（或反过来漏乘，显示 0.06 却按 0.12 记账）
+  // 只认「该分组那一行」的成交价：match() 在分组名对不上时会退回全站价，
+  // 那条记录的 absolute 属于别的分组，拿它落价等于替用户买了另一档。
+  const absIn = Number(exact?.absoluteIn)
+  const absOut = Number(exact?.absoluteOut)
+  const hasAbsolute = Number.isFinite(absIn) && absIn >= 0 && Number.isFinite(absOut) && absOut >= 0
+
   // 站点确实有分组价，但调用方没解析出倍率（分组名对不上、或站点没公布倍率）：
   // 这时不能把「未乘倍率」的原价当成手填价写下去——那会把价格放大约 10 倍。
-  // 返回 skip，让调用方保留原值和分组名，等下次分组识别成功再落价
-  if (sitePrice && siteRatio === null && exact !== null) {
+  // 返回 skip，让调用方保留原值和分组名，等下次分组识别成功再落价。
+  // 例外：站点压根不公布分组（sitePublishesGroups=false）时，×1 就是真实价
+  if (sitePrice && siteRatio === null && !hasAbsolute && (exact !== null || sitePublishesGroups)) {
     return 'skip'
   }
 
-  // 有基准价 + 站点倍率：默认走倍率模式（改倍率能一键重算全组）。
-  // **但站点给了自己的原价时，必须用它而不是我们的基准价**——两者常常不等
+  // 有基准价 + 站点单价：落成绝对价，倍率只当「派生显示」。
+  // **站点给了自己的价时必须用它而不是我们的基准价**——两者常常不等
   // （实测 codexpert 站点原价 3.00/M，我们基准价 2/M），用基准价 × 倍率
-  // 会少算 33%，而站点实际是按自己的原价扣的。
-  // 所以这里把站点原价落成绝对价，同时保留倍率（改倍率时按原价重算：
-  // siteBase 记下原价，倍率模式仍是权威开关）。
-  if (siteRatio !== null && hasBench) {
+  // 会少算 33%，而站点实际是按自己的价扣的。
+  if ((siteRatio !== null || hasAbsolute) && hasBench) {
     const hasSiteBase =
-      sitePrice &&
-      sitePrice.inPrice !== null && sitePrice.inPrice !== undefined &&
-      sitePrice.outPrice !== null && sitePrice.outPrice !== undefined
+      (sitePrice &&
+        sitePrice.inPrice !== null && sitePrice.inPrice !== undefined &&
+        sitePrice.outPrice !== null && sitePrice.outPrice !== undefined) ||
+      hasAbsolute
     if (hasSiteBase) {
-      const mult = siteRatio
+      const mult = hasAbsolute ? 1 : siteRatio
+      // 站点账面倍率：没有就记 null（不拿 1 冒充「不打折」）
       offer.ratio = siteRatio
       offer.siteRatio = siteRatio
-      offer.ratioSource = 'site'
+      offer.ratioSource = siteRatio === null ? 'derived' : 'site'
       offer.pricingMode = 'manual'
-      offer.inPrice = Math.round(Number(sitePrice.inPrice) * mult * 1000) / 1000
-      offer.outPrice = Math.round(Number(sitePrice.outPrice) * mult * 1000) / 1000
+      // 单价 = 站点该分组该模型的**实际成交价**（元/Mtok）。唯一事实，
+      // 峰价、倍率都从它推出来（见 core/quote.js）
+      const unitIn = Math.round((hasAbsolute ? absIn : Number(sitePrice.inPrice)) * mult * 1000) / 1000
+      const unitOut = Math.round((hasAbsolute ? absOut : Number(sitePrice.outPrice)) * mult * 1000) / 1000
       // 记下站点原价，供倍率变化时重算（见 setGroupRatio）
-      offer.siteBaseIn = Number(sitePrice.inPrice)
-      offer.siteBaseOut = Number(sitePrice.outPrice)
-      // 站点标价到底是峰价还是谷价：拿站点原价对基准价的两档价比一遍。
-      // 挂谷价的站（INAI 1/4）等效倍率 = 0.09 × 2；只记派生系数，绝不动 siteRatio
-      // （那是站点账面值，改了和站点后台对不上，且基价一变就要重算）。
-      // 注意：站点的 peak_rate_enabled 声明不可信（Fox 全 false 但价格页写 ×2），
-      // 这里只按原价与官方两档价比对，见 peak.js。
-      const peakInfo = peakBasisOf(offer, bench)
-      offer.peakBasis = peakInfo.basis
-      offer.peakBasisEvidence = peakInfo.evidence
-      offer.peakFactor = peakFactorOf(offer, bench, peakInfo)
-      offer.peakBasisAt = new Date().toISOString()
+      offer.siteBaseIn = Number(sitePrice?.inPrice ?? (hasAbsolute ? absIn : NaN))
+      offer.siteBaseOut = Number(sitePrice?.outPrice ?? (hasAbsolute ? absOut : NaN))
+
+      // 站点用 time_pricing 声明「工作日 09-12、14-18 ×N」时，标价就是谷价。
+      // 这是第一手证据，优先于「拿原价和基准价两档比对」的推断——后者在 INAI
+      // 上判反过（把谷价记成峰价），并且一旦写进 peakBasis 就再没人重算
+      const peakMult = Number(sitePrice.peakWindows?.maxMultiplier)
+      const declaredPeak = Number.isFinite(peakMult) && peakMult > 1
+      // 倍率不再读站点：单价 ÷ 基准价页的同档价（同币种、同峰谷档）
+      const quote = deriveQuote({
+        siteIn: unitIn,
+        siteOut: unitOut,
+        siteCurrency,
+        bench,
+        peakMultiplier: declaredPeak ? peakMult : null,
+        fx,
+      })
+      offer.ratioIn = quote.ratioIn
+      offer.ratioOut = quote.ratioOut
+      offer.benchIn = quote.benchIn
+      offer.benchOut = quote.benchOut
+      offer.benchCurrency = quote.benchCurrency
+      offer.quoteAt = new Date().toISOString()
+
+      if (declaredPeak) {
+        offer.inPrice = quote.inPrice
+        offer.outPrice = quote.outPrice
+        offer.offPeakIn = quote.offPeakIn
+        offer.offPeakOut = quote.offPeakOut
+        offer.peakBasis = 'offpeak'
+        offer.peakBasisSource = 'site-time'
+        offer.peakBasisEvidence = `site-time:${peakMult}x`
+        offer.peakFactor = quote.peakFactor
+        offer.peakBasisAt = new Date().toISOString()
+      } else {
+        offer.inPrice = unitIn
+        offer.outPrice = unitOut
+        // 站点没说峰谷时，退回「原价 vs 基准价两档」的推断（见 core/peak.js）。
+        // 只记派生系数，绝不动 siteRatio
+        const peakInfo = peakBasisOf(offer, bench)
+        offer.peakBasis = peakInfo.basis
+        // 必须把来源一起写：只写结论不写来源，下一轮就分不清「用户按的」还是
+        // 「上一轮自己算的」，同步一次就永久锁死（peak.js 现在只认 source='manual'）
+        offer.peakBasisSource = peakInfo.source
+        offer.peakBasisEvidence = peakInfo.evidence
+        offer.peakFactor = peakFactorOf(offer, bench, peakInfo)
+        offer.peakBasisAt = new Date().toISOString()
+        if (offer.peakBasis === 'offpeak' && offer.offPeakIn == null) {
+          // 推断出「标价是谷价」但没有站点声明的倍率：用基准价的两档比值当峰倍率
+          const benchOff = Number(bench?.offPeakIn)
+          const benchIn = Number(bench?.in)
+          if (Number.isFinite(benchOff) && Number.isFinite(benchIn) && benchIn > 0 && benchOff > 0) {
+            const implied = Math.round((benchIn / benchOff) * 1000) / 1000
+            offer.offPeakIn = unitIn
+            offer.offPeakOut = unitOut
+            offer.inPrice = Math.round(unitIn * implied * 1000) / 1000
+            offer.outPrice = Math.round(unitOut * implied * 1000) / 1000
+            offer.peakFactor = implied
+            offer.peakBasisEvidence = `${offer.peakBasisEvidence}+bench-split:${implied}x`
+          }
+        }
+      }
       offer.currency = siteCurrency
       offer.currencySource = 'site'
       if (sitePrice.cacheReadPrice != null) {
@@ -1067,11 +1184,57 @@ export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, curr
       if (sitePrice.cacheWritePrice != null) {
         offer.cacheWritePrice = Math.round(Number(sitePrice.cacheWritePrice) * mult * 1000) / 1000
       }
+      // 只读体检（R1–R12）：页面数字 × 自述倍率 × 基准价 × 声明币种 四者能不能
+      // 同时成立。结论挂 offer.priceAudit，界面和同步报告直接读；**绝不改价**，
+      // 出错也只返回 null（体检失败不能拖累落价）
+      try {
+        offer.priceAudit = auditOfferPricing({
+          modelKey: offer.modelKey || offer.benchmarkKey || offer.upstreamName || null,
+          // 体检要的是「页面上那个数」= 原价 × 分组倍率（就是用户看见的成交价），
+          // 不是站点原价：R4 的等式两边都得是同一档的成交价
+          pageIn: unitIn,
+          pageOut: unitOut,
+          officialIn: sitePrice.officialIn,
+          officialOut: sitePrice.officialOut,
+          siteRate: siteRatio,
+          bench,
+          // 站点声明的时段倍率就是第一手证据（R3/R9），换算用它的，不借基准价
+          timePricing: Array.isArray(sitePrice.peakWindows?.periods)
+            ? {
+                periods: sitePrice.peakWindows.periods.map((p) => ({
+                  basis: 'peak',
+                  multiplier: p.multiplier,
+                  window: `${p.start}-${p.end}`,
+                })),
+              }
+            : null,
+          declaredCurrency: currency ?? null,
+          fx: fx ?? undefined,
+        })
+      } catch {
+        offer.priceAudit = null
+      }
       return 'site-base'
     }
     offer.ratio = siteRatio
     offer.siteRatio = siteRatio
     offer.ratioSource = 'site'
+    // 这次价目表里没有这个模型的条目（广场超时、站点临时报错）时，别把上次的
+    // 成交价抹成 null：凌风实测一次同步 5 个错误，9 行价格全变空，用户看到
+    // 的是「同步一次掉一批价」。有站点原价 + 倍率就按原口径重算，价格不漂移。
+    const baseIn = Number(offer.siteBaseIn)
+    const baseOut = Number(offer.siteBaseOut)
+    if (!sitePrice && Number.isFinite(baseIn) && baseIn > 0 && Number.isFinite(baseOut) && siteRatio > 0) {
+      const pf = Number(offer.peakFactor) > 1 ? Number(offer.peakFactor) : 1
+      const offIn = Math.round(baseIn * siteRatio * 1000) / 1000
+      const offOut = Math.round(baseOut * siteRatio * 1000) / 1000
+      offer.pricingMode = 'manual'
+      offer.offPeakIn = pf > 1 ? offIn : null
+      offer.offPeakOut = pf > 1 ? offOut : null
+      offer.inPrice = Math.round(offIn * pf * 1000) / 1000
+      offer.outPrice = Math.round(offOut * pf * 1000) / 1000
+      return 'ratio'
+    }
     offer.pricingMode = 'ratio'
     offer.inPrice = null
     offer.outPrice = null
@@ -1503,6 +1666,9 @@ export async function loginWithCredentials(providerId, { user, password, confirm
     p.tokenRenewedAt = nowIso()
     p.tokenRenewMethod = 'login'
     p.tokenRenewError = null
+    p.tokenRenewAttemptAt = nowIso()
+    // 用户重新登录过了，之前的「会话已死」结论作废
+    p.sessionDead = false
     // 双端点试探的结果就是系别证据（unknown 站也能借此归位）
     if (result.kind) {
       p.kind = result.kind
@@ -1515,6 +1681,53 @@ export async function loginWithCredentials(providerId, { user, password, confirm
   })
   clearReloginCooldown(providerId)
   return { kind: result.kind, via: result.refreshToken ? 'sub2api' : 'one-api' }
+}
+
+/**
+ * 这个站的令牌能不能自动续、靠什么续。
+ *
+ * 界面徽章、手动续期、到期前主动续期共用这一个口径。以前 server.js 里另有一份
+ * 「sub2api 且存了刷新令牌才算 refresh」，导入接口又按 refreshEnc 判一次，
+ * 三处会漂移：非 sub2api 站导入带 refresh_token 时，toast 说「以后靠刷新续期」、
+ * 卡片却写「不续期」，而续期代码也确实不会用它。现在有刷新令牌就按 refresh 走。
+ */
+export function renewModeOf(p) {
+  if (!p) return null
+  if (!['login', 'session'].includes(p.adminTokenSource)) return null
+  if (p.refreshTokenEnc) return 'refresh'
+  if (p.adminTokenSource === 'login' && p.loginCred) return 'login'
+  return null
+}
+
+/**
+ * 续期失败也要留痕：卡片上要能看出「站点抽风」还是「这枚会话已经死了」。
+ *
+ * 以前只有匹配 authProblem 正则的失败才写 tokenRenewError，于是「站点的刷新会话
+ * 已失效」这类提示永远落不到库里，卡片只剩一个「已过期」，用户不知道该重新导入。
+ */
+async function recordRenewFailure(providerId, message, { dead = false } = {}) {
+  // 只有「凭据/鉴权本身有问题」才把令牌标成失效；网络超时、响应解析失败都不算
+  // 令牌的错——与 setTokenStatus 的口径一致（null 表示没结论）。
+  const authProblem = /HTTP (401|403)|登录被拒绝|密码|账号|人机验证|验证码|2fa|totp/i.test(message)
+  await mutate((db) => {
+    const p = db.providers.find((x) => x.id === providerId)
+    if (!p) return
+    p.tokenRenewError = message
+    p.tokenRenewAttemptAt = nowIso()
+    if (dead) {
+      // 刷新令牌被站方明确拒绝（4xx）：再试一万次也不会好，等用户重新导入。
+      // 标记后定时采集与到期前续期都不再打这个站，避免每天几十次撞风控。
+      p.sessionDead = true
+      p.tokenStatus = 'invalid'
+      p.tokenStatusAt = nowIso()
+      p.tokenStatusMessage = message
+    } else if (authProblem) {
+      p.tokenStatus = 'invalid'
+      p.tokenStatusAt = nowIso()
+      p.tokenStatusMessage = message
+    }
+    p.updatedAt = nowIso()
+  })
 }
 
 /**
@@ -1531,32 +1744,46 @@ const renewals = new Map()
  * 手动令牌（adminTokenSource='manual'）不自动覆盖——用户手动填的
  * 说明他知道自己有什么，自动换掉反而丢信息。
  *
+ * force 用于用户主动点「立即续期」：会话已被判定死亡时允许再试一次；
+ * ignoreCooldown 让手动点不被 10 分钟冷却拦住（自动续期仍走冷却，免得撞风控）。
+ *
  * @returns {Promise<{ok:boolean, token?:string, method?:string, reason?:string}>}
  */
-export function autoRelogin(providerId) {
+export function autoRelogin(providerId, { force = false, ignoreCooldown = false } = {}) {
   if (renewals.has(providerId)) return renewals.get(providerId)
-  const pending = renewProviderSession(providerId).finally(() => renewals.delete(providerId))
+  const pending = renewProviderSession(providerId, { force, ignoreCooldown }).finally(() =>
+    renewals.delete(providerId),
+  )
   renewals.set(providerId, pending)
   return pending
 }
 
-async function renewProviderSession(providerId) {
+async function renewProviderSession(providerId, { force = false, ignoreCooldown = false } = {}) {
   const db = await readDb()
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) return { ok: false, reason: '站点不存在' }
   if (provider.adminTokenSource === 'manual') {
     return { ok: false, reason: '手动令牌不做自动覆盖' }
   }
+  // 站方已经明确拒绝过刷新令牌：定时采集与到期前续期不再空打这个站（每天几十次会撞风控），
+  // 等用户重新导入登录响应；手动点「立即续期」用 force 放行一次。
+  if (provider.sessionDead && !force) {
+    return { ok: false, reason: provider.tokenRenewError || '站点的刷新会话已失效，请重新登录后导入登录响应' }
+  }
   // 导入型会话只有 refresh_token，没有密码；刷新不成就只能请用户重新导入
   const imported = provider.adminTokenSource === 'session'
-  const canRefresh = provider.kind === 'sub2api' && Boolean(provider.refreshTokenEnc)
+  // 有刷新令牌就试刷新，不再要求 kind==='sub2api'：导入接口的 renewable 就是这么判的，
+  // 以前卡片/续期两处口径不一致，非 sub2api 站导入了带 refresh_token 的会话等于白导
+  const canRefresh = Boolean(provider.refreshTokenEnc)
   if (!provider.loginCred && !canRefresh) {
     return { ok: false, reason: imported ? '这个站的会话没有刷新令牌，请重新登录并导入登录响应' : '没有登录凭据' }
   }
-  if (!reloginAllowed(providerId)) {
-    return { ok: false, reason: '自动重登冷却中（10 分钟内已尝试过）' }
+  if (!ignoreCooldown && !reloginAllowed(providerId)) {
+    return { ok: false, reason: '自动重登冷却中（10 分钟内已尝试过），稍后自动重试' }
   }
   markRelogin(providerId)
+  // 刷新被站方 4xx 拒绝 → 这枚会话彻底作废，记进库并熔断
+  let deadSession = false
   try {
     let result = null
     let method = 'login'
@@ -1571,6 +1798,7 @@ async function renewProviderSession(providerId) {
         // 只有站方明确拒绝（4xx）才判定刷新凭据失效；超时/5xx 是站点抽风，不逼迫用户重登
         const denied = [400, 401, 403, 404, 405].includes(error.status)
         if (imported) {
+          deadSession = denied
           throw new Error(
             denied
               ? '站点的刷新会话已失效，请在浏览器重新登录后导入新的登录响应'
@@ -1610,6 +1838,9 @@ async function renewProviderSession(providerId) {
       p.tokenRenewedAt = nowIso()
       p.tokenRenewMethod = method
       p.tokenRenewError = null
+      p.tokenRenewAttemptAt = nowIso()
+      // 续上了就解熔断：下次它再被拒才会重新标记
+      p.sessionDead = false
       p.tokenStatus = 'ok'
       p.tokenStatusAt = nowIso()
       p.tokenStatusMessage = null
@@ -1626,24 +1857,59 @@ async function renewProviderSession(providerId) {
     return { ok: true, token: result.token, method }
   } catch (error) {
     const message = error.message || String(error)
-    // 只有「凭据/鉴权本身有问题」才把令牌标成失效；网络超时、loginCred 解密失败、
-    // 响应解析失败都不算令牌的错——与 setTokenStatus 的口径一致（null 表示没结论），
-    // 否则一次网络抖动就会把站点卡标红，误导用户去重新登录。
-    const authProblem = /HTTP (401|403)|登录被拒绝|密码|账号|人机验证|验证码|2fa|totp/i.test(message)
-    if (authProblem) {
-      await mutate((db) => {
-        const p = db.providers.find((x) => x.id === providerId)
-        if (p) {
-          p.tokenStatus = 'invalid'
-          p.tokenStatusAt = nowIso()
-          p.tokenStatusMessage = message
-          p.tokenRenewError = message
-          p.updatedAt = nowIso()
-        }
-      })
-    }
+    // 失败原因一律落库（卡片要能看出为什么没续上），但是否标红仍只看「凭据/鉴权」
+    // 本身有没有问题；网络超时、loginCred 解密失败、响应解析失败都不算令牌的错。
+    await recordRenewFailure(providerId, message, { dead: deadSession })
     return { ok: false, reason: message }
   }
+}
+
+/** 到期前主动续期的提前量：令牌寿命的 20%，夹在 10 分钟 ~ 2 小时之间（24h 令牌=提前 2h） */
+const RENEW_LEAD_MIN_MS = 10 * 60 * 1000
+const RENEW_LEAD_MAX_MS = 2 * 60 * 60 * 1000
+
+/**
+ * 到期前主动续期。
+ *
+ * 以前只有「采集时撞 401」才续：站点令牌 24 小时一换，一天里总有一段窗口是
+ * 已经过期、还没被采集碰到的——那段时间网关调它必然失败。现在按 expiresAt
+ * 提前续，失败也不改令牌状态（自动续期本身有冷却，失败原因落在 tokenRenewError）。
+ *
+ * 已判定失效（sessionDead / tokenStatus='invalid'）的站直接跳过：那种站再打一万次
+ * 也不会好，只会撞风控，等用户重新导入后 sessionDead 会被清掉。
+ *
+ * @returns {Promise<Array<{providerId:string, name:string, ok:boolean, method?:string, reason?:string}>>}
+ */
+export async function renewExpiringSessions({ db: knownDb = null, logger = console, now = Date.now() } = {}) {
+  // 允许传入已读的 db：调度器每分钟已经读过一次，29MB 的 db.json 不必再解析一遍
+  const db = knownDb || (await readDb())
+  const due = []
+  for (const p of db.providers) {
+    if (p.paused || !p.adminToken) continue
+    if (!renewModeOf(p)) continue
+    if (p.sessionDead || p.tokenStatus === 'invalid') continue
+    const expiresAt = Date.parse(p.adminTokenExpiresAt || '')
+    if (!Number.isFinite(expiresAt)) continue
+    const issuedAt = Date.parse(p.tokenRenewedAt || '')
+    const lifetime = Number.isFinite(issuedAt) && expiresAt > issuedAt ? expiresAt - issuedAt : 0
+    // 提前量按寿命算，但不许超过寿命的一半：短寿令牌（测试站 60 秒）若按 10 分钟
+    // 下限提前，就会「刚续完立刻又到期」，每分钟续一次把旋转令牌耗光、还撞风控
+    const base = Math.min(RENEW_LEAD_MAX_MS, Math.max(RENEW_LEAD_MIN_MS, lifetime * 0.2))
+    const lead = lifetime > 0 ? Math.min(base, lifetime / 2) : base
+    if (expiresAt - now > lead) continue
+    due.push(p)
+  }
+  const results = []
+  for (const p of due) {
+    const result = await autoRelogin(p.id).catch((error) => ({ ok: false, reason: error.message }))
+    results.push({ providerId: p.id, name: p.name, ...result })
+    if (result.ok) {
+      logger.info?.(`[续期] ${p.name}：到期前主动续期成功（${result.method === 'refresh' ? '刷新令牌' : '账号密码'}）`)
+    } else {
+      logger.warn?.(`[续期] ${p.name}：到期前续期失败——${result.reason}`)
+    }
+  }
+  return results
 }
 
 /**
@@ -1756,6 +2022,9 @@ async function importAndSaveSession(providerId, input) {
     p.tokenRenewedAt = nowIso()
     p.tokenRenewMethod = 'session-import'
     p.tokenRenewError = null
+    p.tokenRenewAttemptAt = nowIso()
+    // 导入新会话就是「重新登录」的等价动作：解掉上一枚令牌留下的熔断
+    p.sessionDead = false
     p.tokenStatus = 'ok'
     p.tokenStatusAt = nowIso()
     p.tokenStatusMessage = null

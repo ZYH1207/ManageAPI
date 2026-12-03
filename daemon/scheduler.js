@@ -25,6 +25,7 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, logger =
   let running = false
   let collecting = false
   let refreshingFx = false
+  let renewing = false
 
   async function tick() {
     if (running) return
@@ -51,6 +52,24 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, logger =
         } finally {
           refreshingFx = false
         }
+      }
+    }
+
+    // ---------------------------------------------------------- 到期前主动续期
+    // 每分钟看一眼有没有快过期的令牌（24h 令牌提前 2h 续上）。没有这一步的话，
+    // 「令牌已过期但采集还没撞到 401」那段空窗里，网关调这个站必然失败：
+    // 以前只有采集遇 401 或用户点按钮才续，空窗能长达半小时。
+    // 放在采集之前：采标本轮就能用上新令牌，不必先撞一次 401。
+    if (!renewing) {
+      renewing = true
+      try {
+        const renewed = await inv.renewExpiringSessions({ db, logger })
+        const okCount = renewed.filter((row) => row.ok).length
+        if (renewed.length > 0) logger.info?.(`[续期] 到期前续期 ${okCount}/${renewed.length} 个站点`)
+      } catch (error) {
+        logger.warn?.(`[续期] 到期前续期失败：${error.message}`)
+      } finally {
+        renewing = false
       }
     }
 

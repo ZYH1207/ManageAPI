@@ -673,11 +673,24 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
   margin-top: 7px;
 }
 .stat .seg.seg-tiny button {
-  padding: 2px 8px;
+  padding: 2px 7px;
   font-size: 11px;
   min-width: 0;
+  /* 卡片里只有 ~166px 宽：默认 flex 会让按钮缩到比文字还窄，
+     「近7天」就被折成「近7 / 天」两行——这里禁止收缩、禁止折行，
+     靠 7px 内边距把三个档位塞进一行 */
+  flex: none;
+  white-space: nowrap;
 }
-.stat .sub { font-size: 11px; color: var(--faint); margin-top: 4px; line-height: 1.3; }
+/* 底部小字允许换行（最多两行）：口径说明常常比卡片宽，全局 .sub 的 nowrap
+   会让它整行溢出到相邻卡片上（「今日 Token」的「输入 / 输出 / 缓存」就是），
+   宁可折成两行也不能糊到隔壁去 */
+.stat .sub {
+  font-size: 11px; color: var(--faint); margin-top: 4px; line-height: 1.3;
+  white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 /* -------------------------------------------------------------- overview */
 .page-title { font-size: 15px; font-weight: 500; }
@@ -1276,6 +1289,14 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 .badge.prov-free svg { width: 11px; height: 11px; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.danger { background: var(--danger-soft); color: var(--danger); }
+/* 徽标做成按钮（如价目表里的「可疑」，点一下进编辑态）：去掉浏览器默认按钮外观 */
+button.badge { border: 0; font: inherit; font-size: 11px; line-height: inherit; cursor: pointer; }
+button.badge:hover { filter: brightness(0.96); }
+/* 模型名 + 徽标不许折行（折了会把行高撑成两倍，表看起来像错位）；
+   名字太长就省略号，别把整张表撑出横向滚动条 */
+.pl-model { max-width: 300px; }
+.pl-model .pl-name { display: inline-block; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.pl-model .badge { margin-left: 5px; vertical-align: 1px; }
 
 /* -------------------------------------------------------------- key list */
 .keylist { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
@@ -1377,6 +1398,18 @@ body.decision-dragging .dec-row { cursor: grabbing; }
 .toast.error { background: var(--danger); }
 
 .hint { color: var(--faint); font-size: 12px; margin: 8px 0 0; }
+/* 文字按钮：弹窗里「还有别的办法」这类次要出口。做成纯文字，才不会跟主按钮抢注意力 */
+.linkbtn {
+  display: block; width: 100%; background: none; border: 0; padding: 0; margin: 10px 0 0;
+  color: var(--accent); font-size: 12px; text-align: center;
+}
+.linkbtn:hover { background: none; text-decoration: underline; }
+/* 展开后的那一段：和上面的账号密码之间用虚线隔开，说明白了为什么会有这一步 */
+#session-import-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+#session-import-block .import-lead { margin: 0 0 8px; color: var(--text); font-size: 13px; }
+#session-import-block .import-lead.captcha { color: var(--warn); }
+/* 这两个元素靠 hidden 切换，显式写死 display:none——别让别处的 display 规则把它顶掉 */
+#session-import-block[hidden], #show-session-import[hidden] { display: none; }
 /* 图标块：借 upstream-ops 的做法——左侧数字、右侧一颗浅色底的图标，
    颜色只用「意义色」（绿=正常、黄=要注意），不做彩虹 */
 .stat { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -1646,21 +1679,44 @@ html[data-lang='en'] .doc[data-lang-block='en'] { display: block; }
 .switch-text b { font-size: 13px; font-weight: 500; color: var(--text); }
 .switch-text span { font-size: 12px; color: var(--muted); }
 /* 决策页顶栏：「决策侧重」在左、搜索在右。
-   三档是离散枚举（价格 / 性价比 / 质量），用站点页已有样式的分段控件表达，
-   不引入滑块（会暗示连续值）、也不做浮层（会盖住下面的说明和表格）。
-   说明文字放在控件正上方，跟按钮左对齐；窄屏时整组自然换行。 */
-.mode-inline { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; white-space: nowrap; }
-.mode-inline-label { font-size: 13px; font-weight: 500; color: var(--muted); }
+   三档是离散枚举（价格 / 性价比 / 质量），用分段控件表达，不引入滑块（会暗示连续值）。
+   两个控件是并列的两件事（排序口径 / 看哪种长度的速度），所以各自带标签、中间一条
+   竖向分隔线，读起来是「两组开关」而不是「六个按钮」。
+   选中档位不用绿色实底：那套语义色在这里会跟下面的状态列抢注意力，改成
+   浅色底 + 主题色文字 + 1px 内描边——看得出选中，又不会整条糊成一块绿。 */
+.dec-controls { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mode-inline { display: inline-flex; align-items: center; gap: 9px; white-space: nowrap; }
+.mode-inline-label { font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: 0.01em; }
+.mode-sep { width: 1px; height: 18px; flex: none; background: var(--border); }
 .toolbar-right { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; }
-/* 决策侧重：三档按钮比站点页的分段控件更宽一点，便于点中；
-   选中档位用绿色实底（跟「健康 / 通过」同一套语义色），未选中保持中性灰。 */
-.mode-inline .seg button { min-width: 76px; padding: 6px 18px; font-size: 13px; }
-.mode-inline .seg button.active {
-  background: var(--success); color: #fff; font-weight: 500;
-  box-shadow: 0 1px 2px rgba(15, 157, 107, 0.30);
+/* 轨道：比卡片底色深一档 + 极淡内阴影，边界靠 1px 描边而不是靠颜色落差。
+   用 inline-grid + 1fr 把同组按钮拉成等宽（「价格 / 性价比 / 质量」字数不一样，
+   min-width 只能兜底、兜不齐），圆角比轨道小 3px 才显得贴合。 */
+.mode-inline .seg {
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  padding: 3px; gap: 2px; border-radius: 10px;
+  background: var(--hover);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  box-shadow: inset 0 1px 1.5px rgba(16, 24, 40, 0.035);
 }
-.mode-inline .seg button.active:hover { background: var(--success); color: #fff; }
-[data-theme='dark'] .mode-inline .seg button.active { color: #06231b; }
+.mode-inline .seg button {
+  width: 100%;
+  padding: 5px 10px; border-radius: 7px; font-size: 12.5px;
+  color: var(--muted); background: none;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.mode-inline .seg button:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.mode-inline .seg button.active,
+.mode-inline .seg button.active:hover {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.mode-inline[data-group='mode'] .seg button { min-width: 58px; }
+.mode-inline[data-group='speed'] .seg button { min-width: 64px; }
+.mode-inline .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ------------------------------------------------- 免费页：分段控件里的计数 */
 .seg-count {
@@ -2332,7 +2388,8 @@ body.prov-dragging .drop-zone { display: flex; }
 }
 @media (max-width: 760px) {
   .toolbar-sep { display: none; }
-  .toolbar--decision .mode-inline { flex: 1 1 100%; }
+  .dec-controls { gap: 10px; }
+  .mode-sep { display: none; }
 }
 
 /* -------------------------------------------------------- 决策页：顶部控制区 */
@@ -2348,18 +2405,13 @@ body.prov-dragging .drop-zone { display: flex; }
 }
 .dec-head-main {
   display: flex; flex-wrap: wrap; align-items: center;
-  gap: 18px 22px;
+  justify-content: space-between;
+  gap: 10px 16px;
   padding: 12px 14px;
 }
-.dec-head-main .mode-inline {
-  flex-direction: row; align-items: center; gap: 10px;
-}
-.dec-head-main .mode-inline-label {
-  font-size: 12.5px; font-weight: 500; color: var(--faint); white-space: nowrap;
-}
-.dec-head-main .mode-inline .seg button { min-width: 0; padding: 5px 14px; font-size: 13px; }
+.dec-head-main .dec-controls { min-width: 0; }
+/* 窄屏换行时右簇改为与左簇左对齐（space-between 单行时自动靠右），避免悬在右侧留大空白 */
 .dec-head-right {
-  margin-left: auto;
   display: inline-flex; align-items: center; gap: 10px;
 }
 .dec-head-right .search {
@@ -2491,3 +2543,34 @@ body.prov-dragging .drop-zone { display: flex; }
 .prov-detail table .num-input { width: 76px; padding: 3px 6px; font-size: 12px; text-align: right; }
 .prov-detail table .num-input + .num-input { margin-left: 4px; }
 .prov-detail table td .badge { margin-left: 6px; }
+
+/* 「分组与价格」面板：一档一行，点开才铺这一档的表格。
+   以前每档都独立铺一张表，两档就是几百行，页面又长又看不出重点。 */
+.gp-list { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 10px; }
+.gp-head { display: flex; align-items: center; gap: 8px; padding: 2px 0 6px; }
+.gp-title { font-size: 12px; color: var(--muted); }
+.gp-row {
+  display: flex; align-items: center; gap: 9px;
+  width: 100%; padding: 7px 10px; cursor: pointer; text-align: left;
+  font: inherit; color: inherit;
+  border: 1px solid transparent; border-radius: 8px;
+  background: var(--surface-2, #f7f7f8);
+}
+.gp-row:hover { border-color: var(--border, #e5e7eb); }
+.gp-row.is-open { border-color: var(--accent, #2563eb); background: var(--surface, #fff); }
+.gp-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--faint, #c3c8d0); }
+.gp-row.is-open .gp-dot { background: var(--accent, #2563eb); }
+.gp-name {
+  min-width: 0; flex: 1 1 auto; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font-size: 13px;
+}
+.gp-kv { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gp-kv em { font-style: normal; color: var(--faint, #9aa1ad); margin-right: 4px; }
+.gp-preview { display: flex; align-items: center; gap: 8px; padding: 4px 0 8px; font-size: 12px; }
+.gp-prices { margin-top: 2px; }
+.gp-block-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  margin-top: 10px; padding: 8px 0 6px;
+  border-top: 1px dashed var(--border, #e5e7eb);
+}
+.gp-block-name { font-size: 13px; font-weight: 600; }

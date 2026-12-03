@@ -192,23 +192,23 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
 
   const resolved = resolveOfferPrice(offer, benchmarks)
 
+  // 「1 个标价单位 = 多少人民币」（站点详情页填的「充 ¥__ 得 __ 额度」）。
+  // 它不折进汇率里：站点写 $ 时数字是**额度**而不是美元，「充 100 得 100 额度」的站
+  // 1 额度就是 1 元，和「美元 × 汇率」是两回事。缺省值按标价币种还原成旧口径
+  // （人民币标价 ×1、美元标价 ×fx），所以没填这个字段的站结果一字不变。
+  const siteUnit = Number(offer.billingUnitCny)
+  const unit = Number.isFinite(siteUnit) && siteUnit > 0 ? siteUnit : resolved.currency === 'CNY' ? 1 : fx
+
   // ---- 按次计费：inPrice 即「每次请求的价格」，outPrice 不适用。
   // 与按 token 的供给量纲不同，token 口径字段全空——比价排序自然落到组尾，
   // 前端按「/次」显示；免费判定走 free.js 的 per_call 分支。
   if (offer.priceUnit === 'per_call') {
-    const raw = resolved.inPrice
-    const callUsd =
-      raw === null || !Number.isFinite(Number(raw))
-        ? null
-        : resolved.currency === 'CNY'
-          ? Number(raw) / fx
-          : Number(raw)
-    const callCny =
-      raw === null || !Number.isFinite(Number(raw))
-        ? null
-        : resolved.currency === 'CNY'
-          ? Number(raw)
-          : Number(raw) * fx
+    const raw = Number(resolved.inPrice)
+    const hasCall = resolved.inPrice !== null && Number.isFinite(raw)
+    // 按次的单价同样是「标价单位」，要走同一个 unit 换算，否则同一站
+    // token 行按 1 元/额度算、按次行却按 7.2 元/额度算，两栏对不上
+    const callCny = hasCall ? raw * unit : null
+    const callUsd = hasCall ? (raw * unit) / fx : null
     return {
       perCall: true,
       // 这一行实际按哪个币种算的钱（ratio 行是基准价的币种，手填行是站点价目表币种）
@@ -237,11 +237,12 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
     }
   }
 
-  // 人民币标价的供给按汇率折成美元，参与比较的一律是美元
+  // 人民币标价的供给按汇率折成美元，参与比较的一律是美元。
+  // `unit` 已在上面对齐到「1 个标价单位 = 多少人民币」，这里只做单位换算。
   const toUsd = (price) => {
     if (price === null || !Number.isFinite(price)) return null
     const perMtok = price * mult
-    return resolved.currency === 'CNY' ? perMtok / fx : perMtok
+    return (perMtok * unit) / fx
   }
 
   const inUsdPerMtok = toUsd(resolved.inPrice)
@@ -320,7 +321,7 @@ export function offerCost(offer, settings = {}, benchmarks = {}, profile = {}) {
   const toCnyPrice = (raw) => {
     if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) return null
     const perM = Number(raw) * mult
-    return resolved.currency === 'CNY' ? perM : perM * fx
+    return perM * unit
   }
   const cacheReadCny = toCnyPrice(offer.cacheReadPrice)
   const cacheWriteCny = toCnyPrice(offer.cacheWritePrice)
@@ -435,6 +436,10 @@ export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = 
         pricingMode: r.offer.pricingMode || 'manual',
         ratio: r.offer.ratio ?? null,
         siteRatio: r.offer.siteRatio ?? null,
+        // 「单价 ÷ 基准价」算出来的倍率（core/quote.js）：这是全站唯一的折扣口径，
+        // 站点自己填的 siteRatio 只当参考。面板、决策页都读这两个。
+        ratioIn: Number.isFinite(r.offer.ratioIn) ? r.offer.ratioIn : null,
+        ratioOut: Number.isFinite(r.offer.ratioOut) ? r.offer.ratioOut : null,
         ratioSource: r.offer.ratioSource ?? null,
         benchmarkKey: r.offer.benchmarkKey ?? null,
         // 显示币种必须跟着「算钱用的币种」走：ratio 行的价格是基准价乘出来的，

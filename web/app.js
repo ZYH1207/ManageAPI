@@ -50,10 +50,22 @@ function rateCny() {
   const legacy = Number(state?.settings?.fxUsdCny)
   return Number.isFinite(legacy) && legacy > 0 ? legacy : 7.2
 }
+/**
+ * 额度汇率：1 美元额度 = ? 元。中转站几乎都是「充值 1 元 = 1 美元余额」，
+ * 所以默认 1：站点价目表上印的 $0.06，就是你付的 ¥0.06，换成美元显示也还是 $0.06。
+ * 市场汇率（rateCny）只用于折算真实成本/余额，不能拿来换价格——拿它换会把 $0.06 显示成 $0.0084。
+ */
+function quotaRate() {
+  const v = Number(state?.settings?.quotaRate)
+  return Number.isFinite(v) && v > 0 ? v : 1
+}
 function dispPrice(cny) {
   if (cny === null || cny === undefined || !Number.isFinite(cny)) return null
   if (!showUsd()) return cny
-  return cny / rateCny()
+  // 站点的标价单位由各站自己的价格页决定（$ 或 ¥），这里只做「显示币种」的换算，
+  // 用市场汇率。真正花了多少钱另算（充值比例，见站点卡的成本口径）。
+  const fx = rateCny()
+  return fx > 0 ? cny / fx : cny
 }
 /** 价格文本，例：¥0.29 或 $0.041 */
 function priceText(cny) {
@@ -149,6 +161,12 @@ function loginLightDot(p) {
   const dot = (cls, title) => `<span class="dot login-dot ${cls}" title="${esc(title)}"></span>`
   if (!p.hasAdminToken) return dot('red', t('未登录：余额、公告、分组识别、用量核对都不可用'))
   if (p.tokenStatus === 'invalid') {
+    if (p.sessionDead) {
+      return dot(
+        'red',
+        t('登录态已失效：站点拒绝了刷新令牌，自动续期已暂停，请重新登录并导入登录响应'),
+      )
+    }
     return dot('red', t('登录态已失效：余额、公告、分组识别暂时不可用，请重新账号登录'))
   }
   if (p.renewable === 'refresh' || p.renewable === 'login') {
@@ -160,6 +178,8 @@ function loginLightDot(p) {
 /** 「自动续期」格的状态徽章：一眼看清能不能自己续上，解释全放 title */
 function renewBadge(p) {
   if (!p.hasAdminToken) return `<span class="badge">${t('未登录')}</span>`
+  // 会话被站方判死：徽章直接说要用户做什么，比只说「已过期」有用
+  if (p.tokenStatus === 'invalid' && p.sessionDead) return `<span class="badge danger">${t('需重新导入')}</span>`
   if (p.tokenStatus === 'invalid') return `<span class="badge danger">${t('已过期')}</span>`
   if (p.renewable === 'refresh' || p.renewable === 'login') return `<span class="badge ok">${t('自动')}</span>`
   return `<span class="badge">${t('不续期')}</span>`
@@ -177,20 +197,27 @@ function renewExpiryText(p) {
 
 /** 卡片上的「自动续期」格：和旁边几格同样的形状（小标题 + 值 + 一个按钮），字数越少越好 */
 function renewalTile(p) {
-  const hint =
-    p.renewable === 'refresh'
+  // 会话被站方判死（刷新令牌 4xx）：自动续期已熔断，唯一出路是重新导入登录响应。
+  // 这时「立即续期」按钮按下去必然失败（除非站点恢复），换成直接引导重新导入。
+  const dead = Boolean(p.sessionDead)
+  const hint = dead
+    ? t('站点已拒绝刷新令牌，自动续期已暂停：重新登录一次并把登录响应导入即可恢复')
+    : p.renewable === 'refresh'
       ? t('会自动续期：快到期时用刷新令牌换新的，不用你管')
       : p.renewable === 'login'
         ? t('会自动续期：过期时用账号密码重新登录')
         : p.hasAdminToken
           ? t('这个站没法自动续期，过期后重新账号登录一次')
           : t('用站点后台账号登录一次，之后自动续期')
-  const action = p.hasAdminToken
-    ? `<button class="ghost tiny" data-act="renew-token" data-provider="${esc(p.id)}" title="${t('立刻续期一次')}">${t('立即续期')}</button>`
-    : `<button class="ghost tiny" data-act="open-login" data-provider="${esc(p.id)}" title="${t('用站点后台账号登录，自动获取并续期令牌')}">${t('账号登录')}</button>`
+  const action =
+    p.hasAdminToken && !dead
+      ? `<button class="ghost tiny" data-act="renew-token" data-provider="${esc(p.id)}" title="${t('立刻续期一次')}">${t('立即续期')}</button>`
+      : `<button class="ghost tiny" data-act="open-login" data-provider="${esc(p.id)}" title="${esc(
+          dead ? t('重新登录一次：把浏览器里的登录响应导入后，自动续期恢复') : t('用站点后台账号登录，自动获取并续期令牌'),
+        )}">${dead ? t('重新导入') : t('账号登录')}</button>`
   const expiry = renewExpiryText(p)
   const err = p.tokenRenewError
-    ? `<span class="tail" style="color:var(--warn)" title="${esc(String(p.tokenRenewError))}">${esc(String(p.tokenRenewError).slice(0, 16))}</span>`
+    ? `<span class="tail" style="color:var(--warn)" title="${esc(String(p.tokenRenewError))}">${esc(String(p.tokenRenewError).slice(0, 20))}</span>`
     : ''
   return `<span class="k" title="${esc(hint)}">${t('自动续期')}</span>
             <b>${renewBadge(p)}${expiry ? ` <span class="of">${esc(expiry)}</span>` : ''}</b>
@@ -522,6 +549,9 @@ const ICONS = {
   servers: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5 9-5Z"/><path d="M3 13l9 5 9-5"/>',
   columns: '<rect x="3" y="5" width="5.5" height="14" rx="1.5"/><rect x="10" y="5" width="4" height="14" rx="1.5"/><rect x="16.5" y="5" width="4.5" height="14" rx="1.5"/>',
+  // 概览卡「今日 Token」：立方体 = 用量体积；「平均响应」：表盘 = 耗时
+  box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M4 7.5l8 4.5 8-4.5"/><path d="M12 12v9"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   trend: '<path d="M4 16l5-5 3 3 6-7"/><path d="M18 7h3v3"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
   alert: '<path d="M12 4l9 16H3L12 4Z"/><path d="M12 10v4M12 17h.01"/>',
@@ -646,16 +676,34 @@ function latestBalancePoint(series) {
 }
 
 /** 站点账单口径的花费：今天必须有采集时间戳才算「有数」，
- *  本周/本月只要该站有任意一天账单就算；否则「没采集」和「真的花了 0」看起来一样 */
+ *  近 7 / 近 30 天只要该站有任意一天账单就算；否则「没采集」和「真的花了 0」看起来一样 */
 function siteSpendOf(range = overviewSpendRange) {
   const spend = overviewMonitor?.siteSpend
   const rows = Object.values(spend?.byProvider || {})
-  const key = ['today', 'week', 'month'].includes(range) ? range : 'today'
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  // 老版本 daemon 只给 week/month（自然周/月），升级前端但没重启后台时按它兜底，
+  // 免得三档里有两档直接空掉。
+  const legacyKey = { d7: 'week', d30: 'month' }[key]
   const fetched =
     key === 'today'
       ? rows.some((row) => row && row.todayFetchedAt)
       : rows.some((row) => row && Number(row.days) > 0)
-  return { spend, fetched, key, row: spend?.[key] || { actual: 0, requests: 0, providers: 0 } }
+  const row = spend?.[key] || (legacyKey ? spend?.[legacyKey] : null) || { actual: 0, requests: 0, providers: 0 }
+  return { spend, fetched, key, row }
+}
+
+/**
+ * 站点账单三档的标签。
+ * 新 daemon 直接给 d7 / d30（滚动窗口），标签就是「近7天 / 近30天」；
+ * 老 daemon 只有 week / month（自然周 / 自然月），这时标签必须跟着改回「本周 / 本月」——
+ * 否则会看到「近7天 14.14 / 近30天 11.74」这种看似 bug 的组合：本周从周一算，
+ * 而月窗口月初只剩几天，7 天比 30 天还多是正常的。
+ */
+function spendRangeLabels(spend) {
+  const rolling = Boolean(spend && (spend.d7 || spend.d30))
+  return rolling
+    ? { today: '今天', d7: '近7天', d30: '近30天' }
+    : { today: '今天', d7: '本周', d30: '本月' }
 }
 
 /** 金额要带两位小数：money() 对 >=100 的数会取整，余额上千就看不见零头 */
@@ -665,7 +713,21 @@ function money2(value) {
   return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-/** 概览 5 张卡：站点 → 总金额 → 真实花费 → 模型供给 → 可横向比较（顺序是定死的） */
+/**
+ * 今天这一行用量。
+ * 正常走 /api/state 的 usageToday；老版本 daemon 只给 usage.byDay（30 天），
+ * 这时按本地日期从 byDay 里取当天那行兜底，免得升级前端后这两张卡空着。
+ */
+function todayUsage() {
+  if (state.usageToday) return state.usageToday
+  const byDay = state.usage?.byDay
+  if (!byDay) return null
+  const d = new Date()
+  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return byDay[key] || null
+}
+
+/** 概览 5 张卡：站点 → 总金额 → 真实花费 → 今日 Token → 平均响应（顺序是定死的） */
 function overviewCardItems() {
   const s = state.summary
   const point = latestBalancePoint(overviewMonitor?.balanceSeries)
@@ -702,39 +764,38 @@ function overviewCardItems() {
       ? `<div class="seg seg-tiny"><button data-act="renew-all-tokens" title="${esc(t('把登录态失效的站点依次续期一次（刷新令牌优先），再重新采集账单'))}">${t('全部续期')}</button></div>`
       : ''
   // 区间切换放在卡片里：三个区间后端已经算好，点一下只重画概览
-  const spendSeg = `<div class="seg seg-tiny">${[
-    ['today', '今天'],
-    ['week', '本周'],
-    ['month', '本月'],
-  ]
+  const spendLabels = spendRangeLabels(overviewMonitor?.siteSpend)
+  const spendSeg = `<div class="seg seg-tiny">${['today', 'd7', 'd30']
     .map(
-      ([value, label]) =>
-        `<button data-overview-spend="${value}" class="${spendKey === value ? 'active' : ''}">${t(label)}</button>`,
+      (value) =>
+        `<button data-overview-spend="${value}" class="${spendKey === value ? 'active' : ''}">${t(spendLabels[value])}</button>`,
     )
     .join('')}</div>`
+
+  // 今日 Token / 平均响应：来自今天这一行用量（含插件推来的直连用量）。
+  // input / output / cached 都是净值，三者相加才是「今天一共过了多少 token」；
+  // 缓存写入（cacheCreation）单独计费，也算进「缓存」那一项，否则这个数会比账单小。
+  const today = todayUsage()
+  const todayTokens = today ? (today.input || 0) + (today.output || 0) + (today.cached || 0) : 0
+  const tokenValue = today && today.requests ? formatTokens(todayTokens) : '—'
+  const tokenSub = today && today.requests
+    ? t('输入 {a} / 输出 {b} / 缓存 {c}', {
+        a: formatTokens(today.input || 0),
+        b: formatTokens(today.output || 0),
+        c: formatTokens((today.cached || 0) + (today.cacheCreation || 0)),
+      })
+    : t('今天还没有请求')
+  const latencyValue = today ? latencyText(today.avgLatencyMs) : '—'
+  const latencySub = today && today.requests
+    ? t('今天 {n} 次请求的均值', { n: today.requests })
+    : t('今天还没有请求')
 
   return [
     [t('站点'), providerTotal, t('个'), 'servers', 'tint-muted', t('在售 {n}', { n: s.providerCount })],
     [t('总金额'), balanceValue, '', 'wallet', 'tint-accent', balanceSub],
     [t('真实花费'), spendValue, '', 'receipt', 'tint-warn', spendSub, spendSeg + renewAllBtn],
-    [
-      t('模型供给'),
-      s.offerCount,
-      t('条'),
-      'layers',
-      'tint-accent',
-      s.offerCount > s.pricedCount
-        ? t('已定价 {n} · 待定价 {m}', { n: s.pricedCount, m: s.offerCount - s.pricedCount })
-        : t('全部已定价'),
-    ],
-    [
-      t('可横向比较'),
-      s.comparableCount,
-      t('个模型'),
-      'columns',
-      'tint-muted',
-      t('共 {n} 个模型', { n: s.modelCount }),
-    ],
+    [t('今日 Token'), tokenValue, '', 'box', 'tint-accent', tokenSub],
+    [t('平均响应'), latencyValue, '', 'clock', 'tint-muted', latencySub],
   ]
 }
 
@@ -749,7 +810,7 @@ function statsHtml() {
       <div class="stat-main">
         <div class="k">${k}</div>
         <div class="v">${esc(v)}${unit ? `<small>${unit}</small>` : ''}</div>
-        ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+        ${sub ? `<div class="sub">${esc(t(sub))}</div>` : ''}
         ${extra || ''}
       </div>
       <div class="stat-icon ${tint}">${icon(ic)}</div>
@@ -1443,6 +1504,10 @@ async function runFullSync(providerId, { btn = null, open = false } = {}) {
   const run = async () => {
     const result = await api('POST', `/api/providers/${providerId}/full-sync`, {})
     syncReports.set(providerId, result.fullSync)
+    // 同步会改单价和分组：这两份缓存要是留着，面板上还是同步前的价
+    priceListGroups.delete(providerId)
+    siteGroupList.delete(providerId)
+    siteGroupOpen.delete(providerId)
     state = result
     render()
     if (open) {
@@ -1509,13 +1574,126 @@ if (typeof window !== 'undefined') {
   window.__renderPriceList = (p) => renderPriceList(p)
 }
 
+// 「分组与价格」面板上半部分的站点分组清单：按站点 id 缓存，点「读取分组」才去拉
+const siteGroupList = new Map()
+// 面板里展开的是哪一档（providerId → 分组名）。默认展开 Key 当前那一档，
+// 点别的档就切过去——不再把所有档的表格一次全铺出来，页面又长又乱。
+const siteGroupOpen = new Map()
+
+/**
+ * 面板上半：站点公布的分组 + 每档的倍率。
+ *
+ * 倍率有两个来源：站点声称的（rate），和我们从「单价 ÷ 基准价」算出来的（derivedRate）。
+ * 两个并排放并标是否一致——站点把原价定歪时（鑫旺那种 base 0.15 × 0.055 = 0.008），
+ * 只有并排才看得出是谁的问题，否则用户会以为是我们算错。
+ */
+function renderSiteGroupList(p) {
+  const cached = siteGroupList.get(p.id)
+  if (!cached) {
+    return `<div class="gp-head"><span class="hint">${t('正在读取分组…')}</span></div>`
+  }
+  if (cached.error) {
+    return `<div class="gp-head">
+      <span class="hint" style="color:var(--warn)">${t('读不到分组：{err}', { err: cached.error })}</span>
+      <span class="grow"></span>
+      <button class="ghost tiny" data-act="load-groups" data-provider="${esc(p.id)}">${t('重试')}</button>
+    </div>`
+  }
+  // 算出倍率：后端按「单价 ÷ 基准价」给每一档都算过了（不必先预览那一档）；
+  // 价目表里如果已经有同一档的数，优先用它，避免两处口径打架
+  const derived = new Map()
+  for (const g of priceListGroups.get(p.id)?.groups || []) {
+    if (Number.isFinite(g.derivedRate)) derived.set(g.group, g.derivedRate)
+  }
+  const open = siteGroupOpen.get(p.id) || cached.current || ''
+  const ratioText = (v) => (Number.isFinite(v) ? `×${Math.round(v * 1e4) / 1e4}` : '—')
+  const rows = (cached.groups || [])
+    .map((g) => {
+      const on = g.name === cached.current
+      const isOpen = g.name === open
+      const fromList = Number.isFinite(g.derivedRate) ? g.derivedRate : null
+      const mine = Number.isFinite(derived.get(g.name)) ? derived.get(g.name) : fromList
+      // 算不出来就留白（—），别用 0 或 1 冒充一个说不清的倍率
+      const agree =
+        typeof g.rateMatches === 'boolean'
+          ? g.rateMatches
+          : Number.isFinite(mine) && Number.isFinite(g.rate) && g.rate > 0
+            ? Math.abs(mine - g.rate) / g.rate < 0.05
+            : null
+      return `<button class="gp-row${isOpen ? ' is-open' : ''}" data-act="preview-group" data-provider="${esc(p.id)}" data-group="${esc(g.name)}" title="${t('点开看这一档有哪些模型、什么价')}">
+        <span class="gp-dot"></span>
+        <span class="gp-name">${esc(g.name)}</span>
+        ${on ? `<span class="badge">${t('当前')}</span>` : ''}
+        ${g.stale ? `<span class="badge warn" title="${t('你 Key 上记的这个分组名，站点上已经没有了')}">${t('站点已无此档')}</span>` : ''}
+        <span class="grow"></span>
+        <span class="gp-kv" title="${t('站点公布的分组倍率（相对它自己的基价）')}"><em>${t('站点')}</em>${ratioText(g.rate)}</span>
+        <span class="gp-kv" title="${t('单价 ÷ 基准价算出来的倍率')}"><em>${t('算出')}</em>${ratioText(mine)}</span>
+        ${
+          Number.isFinite(g.benchGap) && Math.abs(g.benchGap - 1) > 0.05
+            ? `<span class="gp-kv" title="${t(
+                '站点这一档的基价只有基准价的 {gap} 倍，所以它写的「站点 ×{rate}」和按基准价算的「算出 ×{derived}」不是同一把尺子：×{rate} × {gap} = ×{derived}',
+                { gap: Math.round(g.benchGap * 1e4) / 1e4, rate: ratioText(g.rate), derived: ratioText(mine) },
+              )}"><em>${t('基准差')}</em>×${Math.round(g.benchGap * 1e4) / 1e4}</span>`
+            : ''
+        }
+        ${agree === false ? `<span class="badge warn" title="${t('站点公布的倍率 × 它自己的基价，与它给的成交价对不上：这一档里有个别模型没按倍率卖')}">${t('站点没按倍率给价')}</span>` : ''}
+        <span class="gp-kv"><em>${t('模型')}</em>${g.modelCount}</span>
+      </button>`
+    })
+    .join('')
+  const unit = Number.isFinite(p.billingUnitCny) && p.billingUnitCny > 0 ? p.billingUnitCny : null
+  const unitSrc = p.billingUnitSource || null
+  const unitChip = unit
+    ? `<span class="gp-kv" title="${esc(
+        unitSrc === 'probe'
+          ? t('实测：发一次最小请求，余额差 ÷ 页面数字 = {u}。{why}', { u: unit, why: p.billingUnitEvidence?.reason || '' })
+          : t('你手填的成本口径：页面数字 × {u} = 元', { u: unit }),
+      )}"><em>${t('成本口径')}</em>×${unit}${unitSrc === 'probe' ? t('（实测）') : unitSrc === 'manual' ? t('（手填）') : ''}</span>`
+    : `<span class="gp-kv" title="${esc(t('还没实测过：页面数字暂按 1:1 当人民币'))}"><em>${t('成本口径')}</em>${t('未实测')}</span>`
+  return `<div class="gp-list">
+    <div class="gp-head">
+      <span class="gp-title">${t('你的密钥所在分组')}${cached.groups?.length ? ` · ${cached.groups.length}` : ''}</span>
+      ${unitChip}
+      <span class="grow"></span>
+      <button class="ghost tiny" data-act="probe-unit" data-provider="${esc(p.id)}" title="${esc(
+        t('发一次最小请求（约 ¥0.00002），用余额差算出「页面数字 1 元还是 1 美元」。不看页面符号，站点自己印的 $/¥ 常常是假的。'),
+      )}">${t(unit ? '重测成本口径' : '实测成本口径')}</button>
+      <button class="ghost tiny" data-act="load-groups" data-provider="${esc(p.id)}">${t('重新读取')}</button>
+    </div>
+    ${rows || `<div class="hint">${t('这些密钥还没绑定分组：同步一次会自动从站点认领；认不到就去令牌页看看这把 Key 属于哪一档。')}</div>`}
+  </div>`
+}
+
+/** 拉一次站点分组清单并重画「分组与价格」面板的上半部分 */
+async function loadSiteGroupsInto(providerId, credentialId = null) {
+  try {
+    const params = new URLSearchParams()
+    if (credentialId) params.set('credentialId', credentialId)
+    const query = params.toString() ? `?${params.toString()}` : ''
+    const data = await api('GET', `/api/providers/${providerId}/groups${query}`)
+    siteGroupList.set(providerId, { ...data, credentialId })
+  } catch (error) {
+    siteGroupList.set(providerId, { error: error.message || String(error), groups: [] })
+  }
+  refreshGroupPanes(providerId)
+}
+
+/** 重画某站点「分组与价格」面板的上半部分（站点卡里那份 + 弹窗里克隆的那份） */
+function refreshGroupPanes(providerId) {
+  const p = state.providers.find((x) => x.id === providerId)
+  if (!p) return
+  for (const pane of document.querySelectorAll('[data-group-picker]')) {
+    const host = pane.closest('[data-provider]')
+    if (host && host.dataset.provider !== providerId) continue
+    pane.innerHTML = renderSiteGroupList(p)
+  }
+  translateDom(document.body)
+}
+
 function renderGroupModels(p) {
   const cached = priceListGroups.get(p.id)
   if (!cached) {
-    return `<div class="row-actions" style="margin-top:4px">
-      <button class="primary tiny" data-act="price-list-all" data-provider="${esc(p.id)}">${t('读取价目表')}</button>
-      <span class="hint">${t('按 Key 所在分组列出全部模型；站点没给价的可以逐个填。')}</span>
-    </div>`
+    return `<div class="hint" style="margin-top:8px">${t('正在读取价目表…')}</div>`
   }
   if (cached.error && !(Array.isArray(cached.groups) && cached.groups.some((g) => g.models?.length))) {
     return `<div class="hint" style="margin-top:10px">${t('读不到站点价目表：{err}。可以按下面的手动填价。', { err: cached.error })}</div>`
@@ -1526,6 +1704,7 @@ function renderGroupModels(p) {
     : ''
   // 站点没返回结构（老版本网关、代理兜底）时不能炸：当成「没有清单」处理
   const list = Array.isArray(cached.groups) ? cached.groups : []
+  const preview = cached.previewGroup || ''
   const costOf = new Map()
   for (const group of state.ranked || []) {
     for (const row of group.rows) {
@@ -1535,9 +1714,22 @@ function renderGroupModels(p) {
     }
   }
   const money = (v) => (Number.isFinite(v) ? priceText(v) : '—')
-  const blocks = list
+  // 一次只展开一档：默认是 Key 当前那一档，点上面哪一行就展开哪一档。
+  // 以前把所有档的表格一起铺开，两档就是三百多行，页面又长又不着边际。
+  const openName =
+    siteGroupOpen.get(p.id) || cached?.previewGroup || siteGroupList.get(p.id)?.current || list[0]?.group || ''
+  const opened = list.filter((g) => g.group === openName)
+  const blocks = (opened.length ? opened : list.slice(0, 1))
     .map((g) => {
       const rateText = g.rate === null ? t('倍率未知') : `×${g.rate}`
+      // 站点声称的倍率 vs 算出来的倍率：两个都摆出来，对不上直说
+      const derivedText = Number.isFinite(g.derivedRate) ? ` · ${t('算出')} ×${Math.round(g.derivedRate * 1e4) / 1e4}` : ''
+      // 「站点 ×0.05 / 算出 ×0.0075」并排摆出来，差在哪用「基准差」解释；
+      // 只有站点自己给的价与它自己写的倍率不符时才报警（口径见后端 stationDriftOf）
+      const mismatch =
+        g.rateMatches === false
+          ? ` <span class="badge warn" title="${t('站点公布的倍率 × 它自己的基价，与它给的成交价对不上：这一档里有个别模型没按倍率卖')}">${t('站点没按倍率给价')}</span>`
+          : ''
       if (!g.models.length) {
         return `<div class="group-title" style="margin-top:12px">${esc(g.group)} <span class="hint">${rateText} · ${t('站点没有返回这个分组的模型')}</span></div>`
       }
@@ -1546,11 +1738,17 @@ function renderGroupModels(p) {
           const key = `${p.id}|${g.group}|${m.modelKey}`
           const editing = priceListEditing.has(key)
           const attrs = `data-provider="${esc(p.id)}" data-group="${esc(g.group)}" data-model="${esc(m.model)}" data-key="${esc(m.modelKey)}"`
-          const badge = m.ignored
-            ? `<span class="badge">${t('已忽略')}</span>`
+          // 徽标只留一个：一格塞三个会折行，行高一变表格就像错位。
+          // 优先级：可疑（要你动手）> 手填 > 已忽略（行本身已经灰掉了，不必再写一遍）
+          const badge = m.suspect
+            ? ''
             : m.manual
               ? `<span class="badge">${t('手填')}</span>`
               : ''
+          // 读价可疑：一点就进编辑态，不用先读同步报告才知道该核对哪条
+          const suspectBadge = m.suspect
+            ? `<button class="badge warn" data-act="pl-edit" ${attrs} title="${esc(m.suspect)}">${t('可疑')}</button>`
+            : ''
           if (editing) {
             return `<tr class="is-editing">
               <td><span class="mono">${esc(m.model)}</span>${badge}</td>
@@ -1559,6 +1757,8 @@ function renderGroupModels(p) {
               <td class="num">${m.offPeak || priceListForceOff.has(key)
                 ? `<input class="num-input" data-pl="offIn" value="${m.offIn ?? ''}" placeholder="${t('自动')}" /><input class="num-input" data-pl="offOut" value="${m.offOut ?? ''}" placeholder="${t('自动')}" />`
                 : `<span class="hint" title="${t('这家站没标谷价，按单档价收；如果它其实分峰谷，点「设谷价」补上两档')}">${t('单档价')}</span> <button class="link-btn" data-act="pl-off-enable" ${attrs}>${t('设谷价')}</button>`}</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
               <td class="num">—</td>
               <td class="row-actions">
                 <button class="primary tiny" data-act="pl-save" ${attrs}>${t('保存')}</button>
@@ -1571,27 +1771,59 @@ function renderGroupModels(p) {
           const costText = cost
             ? `${money(cost.peak)}${m.offPeak && cost.off !== null ? ` · ${t('谷')} ${money(cost.off)}` : ''}`
             : '—'
+          // 倍率是算出来的，不是从站点抄的：单价 ÷ 基准价（同档、同币种）
+          const ratioText = Number.isFinite(m.ratioIn) ? `×${Math.round(m.ratioIn * 1e4) / 1e4}` : '—'
+          const benchText = Number.isFinite(m.benchIn)
+            ? `${money(m.benchIn).replace(/\.00$/, '')} / ${money(m.benchOut).replace(/\.00$/, '')}`
+            : '—'
+          const peakTag =
+            Number.isFinite(m.peakMultiplier) && m.peakMultiplier > 1
+              ? ` <span class="badge" title="${t('站点声明的峰时倍率')}">峰 ×${m.peakMultiplier}</span>`
+              : ''
           const offText = !m.offPeak
             ? `<span class="hint" title="${t('这个模型的基准价没有谷价档，按单档价收费')}">—</span>`
             : m.offIn === null && m.offOut === null
               ? `<span class="hint">${t('自动')}</span>`
               : `${money(m.offIn)} / ${money(m.offOut)}`
           return `<tr class="${m.ignored ? 'is-off' : ''}">
-            <td><span class="mono">${esc(m.model)}</span>${badge}</td>
+            <td class="pl-model"><span class="pl-name mono" title="${esc(m.model)}">${esc(m.model)}</span>${badge}${suspectBadge}</td>
             <td class="num">${money(m.inPrice)}</td>
             <td class="num">${money(m.outPrice)}</td>
             <td class="num">${offText}</td>
+            <td class="num">${benchText}</td>
+            <td class="num">${ratioText}${peakTag}</td>
             <td class="num">${costText}</td>
             <td class="row-actions">
               <button class="ghost tiny" data-act="pl-edit" ${attrs}>${t('修改')}</button>
+              ${m.manual ? `<button class="ghost tiny" data-act="pl-clear" ${attrs} title="${t('删掉手填价，回到「站点单价」')}">${t('清除手填')}</button>` : ''}
               ${m.ignored ? `<button class="ghost tiny" data-act="pl-unignore" ${attrs}>${t('取消忽略')}</button>` : ''}
             </td>
           </tr>`
         })
         .join('')
-      return `<div class="group-title" style="margin-top:12px">${esc(g.group)} <span class="hint">${rateText} · ${t('{n} 个模型', { n: g.models.length })}</span></div>
+      return `<div class="gp-block-head">
+          <span class="gp-block-name">${esc(g.group)}</span>
+          <span class="gp-kv"><em>${t('站点')}</em>${rateText}</span>
+          <span class="gp-kv"><em>${t('算出')}</em>${Number.isFinite(g.derivedRate) ? `×${Math.round(g.derivedRate * 1e4) / 1e4}` : '—'}</span>
+          <span class="gp-kv"><em>${t('模型')}</em>${g.models.length}</span>
+          ${
+            // 只在「页面印的符号」和「实际按什么币种算」不一样时才提醒——
+            // 一样的时候这个标签纯属噪音（比如页面 ¥、库里也按 ¥ 算）
+            p.siteLabelCurrency && p.siteLabelCurrency !== (p.priceCurrency || 'CNY')
+              ? `<span class="gp-kv" title="${t('站点价格页上按 {sym} 标价，但数字就是人民币金额（充值 1 元 = 1 美元额度），所以按 ¥ 记账；切显示币种时按市场汇率（1 USD = ¥{fx}）换算', {
+                  sym: p.siteLabelCurrency === 'USD' ? '$' : '¥',
+                  fx: money(rateCny()),
+                })}"><em>${t('标价')}</em>${p.siteLabelCurrency === 'USD' ? '$' : '¥'}</span>`
+              : ''
+          }
+          ${mismatch}
+          <span class="grow"></span>
+          ${preview
+            ? `<button class="ghost tiny" data-act="panel-apply-group" data-provider="${esc(p.id)}" data-group="${esc(g.group)}" data-credential="${esc(cached?.credentialId || '')}">${t('用这一档')}</button>`
+            : ''}
+        </div>
         <div class="table-wrap"><table>
-          <thead><tr><th>${t('模型')}</th><th class="num">${t('输入价')}</th><th class="num">${t('输出价')}</th><th class="num">${t('谷价')}</th><th class="num">${t('折算 /M')}</th><th></th></tr></thead>
+          <thead><tr><th>${t('模型')}</th><th class="num">${t('输入价')}</th><th class="num">${t('输出价')}</th><th class="num">${t('谷价')}</th><th class="num" title="${t('基准价页上这个模型的价（同币种）')}">${t('基准价')}</th><th class="num" title="${t('单价 ÷ 基准价，同档比较')}">${t('倍率')}</th><th class="num">${t('折算 /M')}</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>`
     })
@@ -1609,13 +1841,15 @@ async function loadPriceListInto(providerId) {
     priceListGroups.set(providerId, { error: error.message || String(error), groups: [] })
   }
   refreshPriceListPanes(providerId)
+  // 上半部分的分组清单要拿这里的派生倍率来对照，价目表晚到就得让它重画一次
+  refreshGroupPanes(providerId)
 }
 
 /** 重画某个站点的价目表（站点卡里那份 + 弹窗里克隆的那份）。 */
 function refreshPriceListPanes(providerId) {
   const p = state.providers.find((x) => x.id === providerId)
   if (!p) return
-  for (const pane of document.querySelectorAll('[data-pane="prices"]')) {
+  for (const pane of document.querySelectorAll('[data-group-prices]')) {
     const host = pane.closest('[data-provider]')
     if (host && host.dataset.provider !== providerId) continue
     pane.innerHTML = renderPriceList(p)
@@ -1624,10 +1858,31 @@ function refreshPriceListPanes(providerId) {
 }
 
 function renderPriceList(p) {
-  return `<div class="keylist" style="border-top:1px solid var(--border);padding-top:8px">
-    <div class="hint" style="margin:0 0 8px">${t('价格 = 站点原价 × 分组倍率；有峰谷的模型填峰价，谷价按官方比例自动算（多数站就是 ÷2）。折算按你的真实 token 结构加权，和比价页「标价折算」同一口径。')}</div>
+  const data = priceListGroups.get(p.id)
+  const preview = data?.previewGroup
+  const currentGroup = siteGroupList.get(p.id)?.current || ''
+  const banner = preview
+    ? `<div class="gp-preview">
+      <span class="badge">${t('预览')}</span>
+      <span>${esc(preview)}</span>
+      <span class="hint">${t('你现在的 Key 在「{cur}」', { cur: currentGroup || t('未认领') })}</span>
+    </div>`
+    : ''
+  return `<div class="gp-prices">
+    ${banner}
     ${renderGroupModels(p)}
   </div>`
+}
+
+/**
+ * 「手填价与站点价不符」那一条里，站点价的写法。
+ * 有峰谷的站要分开写：手填 0.12 可能正是峰价，拿它比谷价 0.06 会误报。
+ */
+function stalePriceText(x) {
+  const off = `¥${esc(x.siteIn)}/${esc(x.siteOut)}`
+  const peak = Number(x.peakIn)
+  if (!Number.isFinite(peak) || !(peak > 0) || peak === Number(x.siteIn)) return off
+  return `谷 ${off} · 峰 ¥${esc(x.peakIn)}/${esc(x.peakOut)}`
 }
 
 function renderSyncReport(p) {
@@ -1676,13 +1931,13 @@ function renderSyncReport(p) {
     rows.push(
       row(
         '价格',
-        `${report.changes.offersPriced} 条已按分组落价${report.changes.offersUnpriced ? ` · ${report.changes.offersUnpriced} 条缺基准价，需要手填` : ''} · 认出 ${report.changes.groups} 个分组`,
+        `${report.changes.offersPriced} 条已按分组落价${report.changes.offersUnpriced ? ` · ${report.changes.offersUnpriced} 条缺基准价，需要手填` : ''}${report.changes.offersKept ? ` · ${report.changes.offersKept} 条手填价按原样保留` : ''} · 认出 ${report.changes.groups} 个分组`,
       ),
     )
     if (report.peak && report.peak.checked) {
       const op = report.peak.offpeak || []
       const label = op.length
-        ? `${t('按谷价挂')} ${op.length} 条：${op
+        ? `${t('峰时加价')} ${op.length} 条：${op
             .slice(0, 3)
             .map((x) => `${esc(x.group || x.model)} ×${x.factor}`)
             .join('、')}${op.length > 3 ? ` 等 ${op.length} 条` : ''}`
@@ -1725,7 +1980,26 @@ function renderSyncReport(p) {
             .join('')}</ul>
           <div class="pending-actions">
             <button class="ghost tiny" data-act="pending-benchmark" data-model="${esc(und[0].model || '')}">${t('补基准价 / 谷价')}</button>
-            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开价目表')}</button>
+            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格')}</button>
+          </div>
+        </div>`)
+      }
+      // 读价可疑：这些不是「价格变了」，而是「这个数字可能不是站点真正扣的钱」。
+      // 单独一节，理由写清楚，给一个直达手填的入口——别让用户拿错价去比价。
+      const suspects = report.priceSuspect || []
+      if (suspects.length) {
+        rows.push(`<div class="pending-basis">
+          <div class="pending-head">${t('读价可疑')} ${suspects.length} 条 <span class="pending-sub">${t('这些数字可能不是站点真正扣的钱，核对后可在价目表里手填')}</span></div>
+          <ul class="pending-list">${suspects
+            .map(
+              (x) =>
+                `<li><b>${esc(x.model)}</b>${x.group ? ` · ${esc(x.group)}` : ''}${
+                  x.inPrice === null ? '' : ` · ${t('当前')} ¥${esc(x.inPrice)}`
+                }<span class="pending-need"${x.severity === 'bad' ? ' style="color:var(--danger,#e5484d)"' : ''}>${esc(x.reason)}</span></li>`,
+            )
+            .join('')}</ul>
+          <div class="pending-actions">
+            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格 · 手填')}</button>
           </div>
         </div>`)
       }
@@ -1744,7 +2018,7 @@ function renderSyncReport(p) {
             })
             .join('')}</ul>
           <div class="pending-actions">
-            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开价目表核对')}</button>
+            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格核对')}</button>
           </div>
         </div>`)
       }
@@ -1758,6 +2032,86 @@ function renderSyncReport(p) {
             : `<span style="color:var(--muted)">读不到：${esc(report.balance.reason || '')}</span>`,
         ),
       )
+    }
+    // 分组跟着站点改名一起更新：改成功和没认领都要说，否则「我买的是哪一档」永远是谜
+    const renamed = report.keys?.groupRenamed || []
+    const unresolved = report.keys?.groupUnresolved || []
+    if (renamed.length || unresolved.length) {
+      const parts = []
+      if (renamed.length) {
+        parts.push(
+          renamed
+            .map((x) => `${esc(x.label || x.credentialId || '')}：「${esc(x.from || '空')}」→「${esc(x.to)}」`)
+            .join('、'),
+        )
+      }
+      if (unresolved.length) {
+        parts.push(
+          `<span style="color:var(--warn)">没认领：${unresolved
+            .map((x) => esc(x.label || x.credentialId || ''))
+            .join('、')}（站点没给这把 Key 的分组，或倍率撞车）</span>`,
+        )
+      }
+      if (parts.length) rows.push(row('分组', parts.join('；')))
+    }
+    // 标价币种：广场只给数字、不给单位，这一行说明「这次是凭什么判的」。
+    // 判错不是小钱——同一条 ¥1 被当成 $1，整站就差 6.7 倍
+    if (report.currency) {
+      const cur = report.currency
+      const errs = [cur.medianError?.CNY, cur.medianError?.USD].filter((v) => Number.isFinite(v))
+      const bestErr = errs.length ? `${(Math.min(...errs) * 100).toFixed(1)}%` : '—'
+      const by = cur.decidedBy || cur.source || ''
+      // 用「生效值」而不是统计旁证倾向值：退化证据下两者会不一致（INAI 旁证判 USD、实际 CNY）
+      const eff = cur.effective || cur.applied || cur.currency
+      const BY_LABEL = {
+        quota: '按充值比例判的',
+        'rate-fit': '按「成交价 ÷ 基准价 = 站点倍率」反推的',
+        declared: '站点自己在设置里声明的',
+        page: '按价格页上的货币符号',
+        official: '按官方价比例（旁证）',
+        manual: '你手动设置的',
+        custom: '你手动设置的',
+        kept: '沿用原值',
+      }
+      let text
+      if (!eff) {
+        text = `<span style="color:var(--warn)">没判出来</span>${cur.decisionReason || cur.reason ? `（${esc(cur.decisionReason || cur.reason)}）` : ''}`
+      } else if (by === 'quota') {
+        // decisionReason 本身就以「充值比例 …」开头，别再拼一次
+        const reason = String(cur.decisionReason || '页面数字即人民币')
+        text = `<b>${esc(eff)}</b> <span class="pending-sub">${
+          reason.startsWith(t('充值比例')) ? esc(reason) : `${t('充值比例')} ${esc(cur.unitPrice ?? cur.quotaRate ?? '—')}：${esc(reason)}`
+        }</span>`
+      } else if (BY_LABEL[by]) {
+        text = `<b>${esc(eff)}</b> <span class="pending-sub">${t(BY_LABEL[by])}${
+          cur.samples ? ` · ${cur.samples} 个模型 · 中位误差 ${bestErr}` : ''
+        }</span>`
+      } else {
+        text = `<b>${esc(eff)}</b> <span class="pending-sub">${cur.votes?.CNY ?? 0} 票 ¥ / ${cur.votes?.USD ?? 0} 票 $ · 中位误差 ${bestErr}</span>`
+      }
+      if (cur.applied && cur.previous && cur.applied !== cur.previous) {
+        text += ` <span class="pending-sub">${t('本次由')} ${esc(cur.previous)} ${t('改为')} ${esc(cur.applied)}${t('，价格已按新币种重算')}</span>`
+      }
+      if (Number.isFinite(cur.drift) && cur.drift > 0.3) {
+        text += ` <span style="color:var(--warn)">复核偏差 ${(cur.drift * 100).toFixed(0)}%（站点可能改了标价方式）</span>`
+      }
+      rows.push(row('标价币种', text))
+    }
+    // 手填价压着站点价时同步是「改了但看不出」：显式列出来，并给一个直达按钮
+    const stale = report.changes?.manualStale || []
+    if (stale.length) {
+      rows.push(`<div class="pending-basis">
+        <div class="pending-head">${t('手填价与站点价不符')} ${stale.length} 条 <span class="pending-sub">${t('站点价已经落库，但界面显示的是你手填的那个数')}</span></div>
+        <ul class="pending-list">${stale
+          .map(
+            (x) =>
+              `<li><b>${esc(x.model)}</b> ${t('手填')} ¥${esc(x.manualIn)}/${esc(x.manualOut)} · ${t('站点')} ${stalePriceText(x)}</li>`,
+          )
+          .join('')}</ul>
+        <div class="pending-actions">
+          <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格，点「清除手填」')}</button>
+        </div>
+      </div>`)
     }
     if (report.notes.length) rows.push(row('提示', report.notes.map((n) => esc(n)).join('；')))
     if (report.errors.length) {
@@ -1779,6 +2133,75 @@ function renderSyncReport(p) {
         p.lastFullSyncAt ? esc(fmtDateTime(p.lastFullSyncAt)) : '<span style="color:var(--muted)">还没跑过完整同步</span>',
       ),
     )
+    // 上次同步留下的结论：刷新页面之后 report 没了，但「改了什么名、哪些手填价压着站点价」还得看得见
+    const last = p.lastSyncSummary
+    if (last) {
+      if (last.currency?.effective) {
+        const c = last.currency
+        const label =
+          c.decidedBy === 'quota'
+            ? String(c.decisionReason || '页面数字即人民币').startsWith(t('充值比例'))
+              ? esc(c.decisionReason)
+              : `${t('充值比例')} ${esc(c.unitPrice ?? '—')}：${esc(c.decisionReason || '页面数字即人民币')}`
+            : c.decidedBy === 'declared'
+              ? t('站点自己在设置里声明的')
+              : c.decidedBy === 'page'
+                ? t('按价格页上的货币符号')
+                : t('沿用原值')
+        rows.push(row('标价币种', `<b>${esc(c.effective)}</b> <span class="pending-sub">${label}</span>`))
+      }
+      if (last.groupRenamed?.length) {
+        rows.push(
+          row(
+            '改过的分组',
+            last.groupRenamed
+              .map((x) => `${esc(x.label || '')}：「${esc(x.from || '空')}」→「${esc(x.to)}」`)
+              .join('、'),
+          ),
+        )
+      }
+      if (last.groupUnresolved?.length) {
+        rows.push(
+          row(
+            '没认领的分组',
+            `<span style="color:var(--warn)">${last.groupUnresolved
+              .map((x) => esc(x.label || ''))
+              .join('、')}（站点没给这把 Key 的分组，或倍率撞车）</span>`,
+          ),
+        )
+      }
+      if (last.mergedDuplicates) {
+        rows.push(row('合并重复行', `${last.mergedDuplicates} 条（分组改名后旧行与新行撞键，保留有价的那条）`))
+      }
+      if (last.manualStale?.length) {
+        rows.push(`<div class="pending-basis">
+          <div class="pending-head">${t('手填价与站点价不符')} ${last.manualStale.length} 条 <span class="pending-sub">${t('站点价已经落库，但界面显示的是你手填的那个数')}</span></div>
+          <ul class="pending-list">${last.manualStale
+            .map(
+              (x) =>
+                `<li><b>${esc(x.model)}</b> ${t('手填')} ¥${esc(x.manualIn)}/${esc(x.manualOut)} · ${t('站点')} ${stalePriceText(x)}</li>`,
+            )
+            .join('')}</ul>
+          <div class="pending-actions">
+            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格，点「清除手填」')}</button>
+          </div>
+        </div>`)
+      }
+      if (last.priceSuspect?.length) {
+        rows.push(`<div class="pending-basis">
+          <div class="pending-head">${t('读价可疑')} ${last.priceSuspect.length} 条 <span class="pending-sub">${t('这些数字可能不是站点真正扣的钱，核对后可在价目表里手填')}</span></div>
+          <ul class="pending-list">${last.priceSuspect
+            .map(
+              (x) =>
+                `<li><b>${esc(x.model)}</b>${x.group ? ` · ${esc(x.group)}` : ''}<span class="pending-need">${esc(x.reason)}</span></li>`,
+            )
+            .join('')}</ul>
+          <div class="pending-actions">
+            <button class="ghost tiny" data-act="pending-offer" data-provider="${esc(p.id)}">${t('打开分组与价格 · 手填')}</button>
+          </div>
+        </div>`)
+      }
+    }
   }
 
   return `<div class="keylist" style="border-top:1px solid var(--border);padding-top:10px">
@@ -2027,7 +2450,10 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
     const groupChipTag = (groupName) => {
       const rows = offers.filter((o) => sameGroupName(o.group, groupName))
       if (rows.length) {
-        const ratios = new Set(rows.map((o) => (o.ratio === null || o.ratio === undefined ? '' : String(o.ratio))))
+        // 优先用「单价 ÷ 基准价」算出来的倍率：站点后台给 Key 配的那个数是另一回事
+        // （站点改价后它不会跟着变），两处不一致时以算出来的为准。
+        const effective = (o) => (Number.isFinite(o.ratioIn) && o.ratioIn > 0 ? o.ratioIn : o.ratio)
+        const ratios = new Set(rows.map((o) => (effective(o) === null || effective(o) === undefined ? '' : String(Math.round(effective(o) * 1e4) / 1e4))))
         if (ratios.size > 1) return `<span class="chip-note">${t('混合')}</span>`
         const only = [...ratios][0] ?? ''
         // 手填价没有倍率；整档都是 0 价就是免费池，标「免费」比空白有用
@@ -2040,7 +2466,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           }
           return `<span class="chip-note" title="${t('这个分组下的供给还没落价')}">${t('未落价')}</span>`
         }
-        return `<span class="ratio-tone ${ratioToneClass(only)}">×${esc(only)}</span>`
+        return `<span class="ratio-tone ${ratioToneClass(only)}" title="${t('单价 ÷ 基准价（这一档的实际折扣）')}">×${esc(only)}</span>`
       }
       const owner = keys.find((k) => sameGroupName(k.group, groupName) && typeof k.tokenRate === 'number')
       if (owner) {
@@ -2057,35 +2483,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       // 既没行、也没有站点给的倍率：说清楚「还没落价」，别留白让人以为漏了
       return `<span class="chip-note" title="${t('这个分组下的供给还没落价')}">${t('未落价')}</span>`
     }
-    const groupRows = [...groupStats.entries()].map(([groupName, st]) => {
-      const { uniform, mixed, siteRatio, custom } = st
-      return `
-        <div class="keyrow" data-group-ratio="${esc(groupName)}">
-          <span>${groupName ? `<span title="${esc(groupName)}">${esc(groupName)}</span>` : '<span style="color:var(--faint)">未分组</span>'}</span>
-          <span class="tail">${st.count} 个模型</span>
-          <span class="grow"></span>
-          ${mixed ? '<span style="color:var(--warn);font-size:11px">混合</span>' : ''}
-          ${
-            custom
-              ? '<span class="badge warn">自定义</span>'
-              : siteRatio !== ''
-                ? '<span class="badge">站点值</span>'
-                : ''
-          }
-          ${
-            siteRatio !== ''
-              ? `<span style="color:var(--faint);font-size:11px">站点 <span class="ratio-tone ${ratioToneClass(siteRatio)}">×${esc(siteRatio)}</span></span>`
-              : ''
-          }
-          <input type="number" step="0.01" min="0" placeholder="倍率" value="${uniform}" data-act="group-ratio" style="width:86px" title="改这里就是自定义倍率，不影响站点原始值" />
-          ${
-            custom
-              ? `<button class="ghost tiny" data-act="restore-ratio" data-group="${esc(groupName)}" title="恢复成站点公布的倍率">恢复</button>`
-              : ''
-          }
-        </div>`
-    }).join('')
-    const hasCustom = offers.some((o) => o.ratioSource === 'custom')
+    // 分组倍率不再单独列一块：站点分组和单价都收进「分组与价格」面板了，
+    // 那里按「站点倍率 vs 单价÷基准价」并排显示，比这里按落价快照分组更不容易认错档。
 
     const kindMeta = ID_PROVIDER_KIND[p.kind] || null
     const kindText = kindMeta?.label || ''
@@ -2139,7 +2538,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           </div>
           <div>
             <span class="k">Key</span>
-            <b>${keys.length} <span class="of">把</span></b>
+            <b>${keys.length} <span class="of">${t('把')}</span></b>
           </div>
         </div>
 
@@ -2174,8 +2573,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <button data-act="prov-sync-all" title="读取站点信息与价目表、补录后台还没导入的 Key、同步模型、按分组落价、读余额——一次跑完">${icon('refresh')}完整同步</button>
           <button data-act="prov-panel" data-panel="sync">${icon('layers')}同步详情</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
-          <button data-act="prov-panel" data-panel="rates">${icon('columns')}分组倍率</button>
-          <button data-act="prov-panel" data-panel="prices" title="这个站的价目表：每条供给的倍率、输入/输出价、折算后的峰谷价；判不了峰谷的会标「待补」">${icon('table')}价目表</button>
+          <button data-act="prov-panel" data-panel="groups" title="站点分组 + 每个模型的单价：点分组名就切过去，价格和倍率立刻重算；倍率是「单价 ÷ 基准价」算出来的，不读站点填的">${icon('columns')}分组与价格</button>
           <button data-act="usage-check" title="用管理令牌拉站方用量，和我们的估算对比">${icon('receipt')}用量核对</button>
           <button data-act="export">${icon('download')}导出配置</button>
         </div>
@@ -2198,7 +2596,15 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             <div class="keyrow" data-credential="${esc(k.id)}">
               <span>${esc(k.label)}${k.tokenName && k.tokenName !== k.label ? ` <span class="tail" title="${t('后台令牌列表里的名字')}">${esc(k.tokenName)}</span>` : ''}</span>
               <span class="tail">sk-••••${esc(k.tail || '????')}</span>
-              ${typeof k.tokenRate === 'number' ? `<span class="badge" title="${t('站点后台给这把 Key 配的倍率')}">×${k.tokenRate}</span>` : ''}
+              ${typeof k.derivedRate === 'number'
+          ? `<span class="badge" title="${t('单价 ÷ 基准价：这把 Key 名下供给的实际折扣')}">×${Math.round(k.derivedRate * 1e4) / 1e4}</span>${
+              typeof k.tokenRate === 'number' && Math.abs(k.tokenRate - k.derivedRate) / Math.max(k.derivedRate, 1e-9) > 0.05
+                ? `<span class="badge warn" title="${t('站点后台给这把 Key 配的是 ×{r}，与单价算出来的不一样（站点改过价或改过档）', { r: k.tokenRate })}">站点 ×${k.tokenRate}</span>`
+                : ''
+            }`
+          : typeof k.tokenRate === 'number'
+            ? `<span class="badge" title="${t('站点后台给这把 Key 配的倍率（这把 Key 还没有落价的供给，算不出实际折扣）')}">×${k.tokenRate}</span>`
+            : ''}
               <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? '这把 Key 属于这个分组，点这里换' : '还没选分组，点这里选（会顺便把倍率填好）'}">
                 ${k.group ? `分组 · ${groupNameHtml(k.group)}` : '选分组'}
               </button>
@@ -2222,21 +2628,10 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           }
         </div>
         </div>
-        ${groupRows ? `
-        <div data-pane="rates" class="keylist" style="border-top:1px solid var(--border);padding-top:10px">
-          <div class="keyrow" style="border:none;padding-bottom:2px">
-            <span style="color:var(--muted);font-size:12px" title="这里列的是「供给行落价时记下的分组」，不是 Key 上的分组">分组倍率（按落价分组）</span>
-            <span class="grow"></span>
-            <button class="ghost tiny" data-act="open-group-picker" title="${t('从站点读分组，选你买的那个，倍率自动填到下面所有模型')}">${t('重新读取')}</button>
-            ${
-              hasCustom
-                ? `<button class="ghost tiny" data-act="restore-ratio-all" title="把这个站所有自定义倍率改回站点公布的值">全部恢复为站点值</button>`
-                : '<span style="color:var(--faint);font-size:11px">改一次，该分组所有模型一起变</span>'
-            }
-          </div>
-          ${groupRows}
-        </div>` : ''}
-        <div data-pane="prices">${renderPriceList(p)}</div>
+        <div data-pane="groups" class="keylist" style="border-top:1px solid var(--border);padding-top:10px">
+          <div data-group-picker>${renderSiteGroupList(p)}</div>
+          <div data-group-prices>${renderPriceList(p)}</div>
+        </div>
         <div data-pane="usage">${renderUsageCheck(p.id)}</div>
         <div data-pane="sync">${renderSyncReport(p)}</div>
         <div data-pane="settings">
@@ -2417,6 +2812,34 @@ function bindAddProviderForm() {
   })
 }
 
+/**
+ * 登录弹窗里的「导入登录响应」只在需要时展开。
+ *
+ * 默认收起：绝大多数站的账号密码一次就能登录成功，一上来摆两条路只会让人犹豫。
+ * 三种情况展开——站方要人机验证（登录失败回来）、这站的刷新令牌已被站方拒绝
+ * （重新导入是唯一出路）、用户自己点下面的文字按钮。
+ */
+function setSessionImportVisible(visible, { reason = 'manual' } = {}) {
+  const block = document.getElementById('session-import-block')
+  const toggle = document.getElementById('show-session-import')
+  if (!block) return
+  block.hidden = !visible
+  if (toggle) toggle.hidden = visible
+  if (!visible) return
+  const lead = document.getElementById('session-import-lead')
+  if (lead) {
+    lead.textContent =
+      reason === 'captcha'
+        ? '账号密码登录被站点的人机验证拦住了，改走这条：'
+        : reason === 'dead'
+          ? '这个站的刷新令牌已被站方拒绝，自动续期已暂停，需要重新导入登录响应：'
+          : '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能一直自动续期）：'
+    // 验证码是被动失败后展开的，用警示色把原因说清楚；其余两种是用户主动选的路
+    lead.classList.toggle('captcha', reason === 'captcha')
+    translateDom(block)
+  }
+}
+
 /** 账号密码登录弹窗：登录产物写入 adminToken，现有读取逻辑全部复用 */
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
@@ -2433,9 +2856,13 @@ function openLoginModal(providerId) {
     importForm.dataset.provider = providerId
     importForm.elements.session.value = ''
   }
+  // 会话已被判死的站，账号密码这条路本来也走不通（站方逻辑已关掉密码登录）：
+  // 直接展开导入区，别让用户先说一遍密码再被拒一次
+  const dead = Boolean(provider?.sessionDead)
+  setSessionImportVisible(dead, { reason: 'dead' })
   modal.hidden = false
   translateDom(modal)
-  setTimeout(() => form.elements.user?.focus(), 60)
+  setTimeout(() => (dead ? importForm?.elements.session : form.elements.user)?.focus(), 60)
 }
 
 function closeLoginModal() {
@@ -2518,16 +2945,17 @@ function openProvPanel(button, pane) {
   for (const node of fragment.querySelectorAll('[data-pane]')) {
     if (node.dataset.pane !== pane) node.remove()
   }
-  // 分组倍率那一块只在读到倍率时才渲染；没有就明说怎么办，别给一个空弹窗
-  if (pane === 'rates' && !fragment.querySelector('[data-pane="rates"]')) {
-    fragment.innerHTML = `<div class="hint">${t('还没有读到分组倍率。点「重新读取」从站点读一次，或在下面手动填。')}</div>`
-  }
   body.innerHTML = ''
   body.appendChild(fragment)
-  const paneTitle = { keys: '密钥', rates: '分组倍率', prices: '价目表', usage: '用量核对', settings: '编辑', sync: '同步详情' }[pane] || '详情'
+  const paneTitle = { keys: '密钥', groups: '分组与价格', usage: '用量核对', settings: '编辑', sync: '同步详情' }[pane] || '详情'
   if (title) title.textContent = `${name} · ${paneTitle}`
   modal.hidden = false
   translateDom(modal)
+  // 「分组与价格」一打开就去读：站点分组（点「用这一档」要它）+ 价目表（要它的单价与倍率）
+  if (pane === 'groups') {
+    loadSiteGroupsInto(card.dataset.provider)
+    loadPriceListInto(card.dataset.provider)
+  }
 }
 
 function closeProvPanel() {
@@ -2846,6 +3274,7 @@ function renderPricing() {
     // 没挂谷价的站仍按峰价（它本来就没有折扣）。不给开关：拿峰价排在谷段推荐，
     // 等于把此刻多花的钱藏起来。
     const peakState = state.peak?.state || null
+    // 时段状态页头右上角已经显示（「当前 10:25 处于峰段」），表格里不再重复
     const slotAware = peakState === 'offpeak'
     // 综合成本一律用「期望口径」（按真实 token 结构折算，不是 25/75），
     // 否则同一行里入/出价与实际加权对不上，也和榜单/决策页的口径分家。
@@ -2892,19 +3321,22 @@ function renderPricing() {
       const outText = perCall
         ? '—'
         : priceText(useOffPeak && row.offPeakOutCnyPerMtok != null ? row.offPeakOutCnyPerMtok : row.outCnyPerMtok)
-      // 倍率是站点/分组配置下来的固定值，这里只展示不给改
-      const ratioText = row.ratio === null || row.ratio === undefined ? '—' : `${row.ratio}`
+      // 折扣倍率 = 单价 ÷ 基准价（后端算好的 ratioIn），站点自己填的倍率只当参考；
+      // 老数据没有 ratioIn 时退回站点账面值，别让这列变成一片「—」
+      const shownRatio = Number.isFinite(row.ratioIn) && row.ratioIn > 0 ? row.ratioIn : row.ratio
+      const ratioText =
+        shownRatio === null || shownRatio === undefined ? '—' : `${Math.round(Number(shownRatio) * 1e4) / 1e4}`
       // 综合成本列：/百万 token 口径（按次行暂时不参与比价，显示「—」）。
       // 峰谷：主数字 = 此刻真实单价。峰段显示峰价（谷价退到副行当参考）；
       // 谷段且这一行挂了谷价时，主数字换成谷价、峰价退副行——排序和数字永远同口径。
-      const slotTag = peakState === 'peak' ? t('现在峰段') : peakState === 'offpeak' ? t('现在谷段') : ''
+      // 「现在峰段/谷段」只在表头上写一次（原来每行都挂，纯噪音）。
       const mainPrice = useOffPeak ? offCostOf(row) : peakCostOf(row)
       const otherPrice = useOffPeak ? peakCostOf(row) : offCostOf(row)
       const costCell = perCall
         ? '—'
         : `${mainPrice === null ? '—' : priceText(mainPrice)}${
             showOff && otherPrice !== null
-              ? `<div class="sub">${useOffPeak ? t('峰') : t('谷')} ${priceText(otherPrice)}${!useOffPeak && slotTag ? ` · ${slotTag}` : ''}</div>`
+              ? `<div class="sub">${useOffPeak ? t('峰') : t('谷')} ${priceText(otherPrice)}</div>`
               : ''
           }`
       // 「最便宜 / 价差」永远按当前显示的这档价（期望口径 × 当前时段）重算，
@@ -2934,8 +3366,10 @@ function renderPricing() {
           }`
       const isCheapest =
         row.trusted !== false && basis !== null && minBasis !== null && Math.abs(basis - minBasis) < 1e-9
+      // 价差照常算：不可信的供给也要有数字，否则那行看起来像「没有价格」。
+      // 可信度是另一件事，用行尾的小字标出来，别拿空白代替数据。
       const deltaPct =
-        row.trusted === false || basis === null || minBasis === null || !(minBasis > 0)
+        basis === null || minBasis === null || !(minBasis > 0)
           ? null
           : Math.round((basis / minBasis - 1) * 100)
       return `
@@ -2946,9 +3380,9 @@ function renderPricing() {
         <td><span class="group-chip-cell">${row.group ? `<span class="badge ${groupChipOf(row.providerId, row.group)}" title="${esc(t('这个分组来自该行所属的 Key；同一个模型要挂到另一档套餐，就在站点页给那个分组加一把 Key'))}">${groupNameHtml(row.group)}</span>` : `<span style="color:var(--faint)" title="${t('该行的 Key 没有分组')}">${t('默认')}</span>`}</span></td>
         <td class="num">${inText}</td>
         <td class="num">${outText}</td>
-        <td class="num" title="倍率来自站点/分组配置，比价页只读；要改请到「站点」页">${ratioText}${
+        <td class="num" title="倍率 = 单价 ÷ 基准价，比价页只读；要改分组请到「分组与价格」">${ratioText}${
           (Number(row.peakFactor) || 1) > 1
-            ? `<div class="sub" title="${esc(t('站点把谷价当基准价挂出来，同步时按基准价的峰/谷折算：真实倍率 = {ratio} × {factor}', { ratio: ratioText, factor: Number(row.peakFactor) }))}">×${Number(row.peakFactor)} · ${t('按谷价挂')}</div>`
+            ? `<div class="sub" title="${esc(t('站点声明了这个模型有峰时段：峰时按 {factor} 倍计价，上格是谷时价', { factor: Number(row.peakFactor) }))}">${t('峰时 ×{f}', { f: Number(row.peakFactor) })}</div>`
             : ''
         }${
           // 口径判不了的只做标记，不再给行内按钮：修正入口统一在「同步后的待补价提示」里，
@@ -2960,7 +3394,11 @@ function renderPricing() {
         }</td>
         <td class="num">${costCell}</td>
         <td class="num">${measuredCell}</td>
-        <td class="num">${isCheapest ? '<span class="badge ok">最便宜</span>' : deltaPct === null ? '—' : `+${deltaPct}%`}</td>
+        <td class="num">${isCheapest ? '<span class="badge ok">最便宜</span>' : deltaPct === null ? '—' : `${deltaPct > 0 ? '+' : ''}${deltaPct}%`}${
+          row.trusted === false
+            ? `<div class="sub" title="${esc(t('这条供给被判为不可信（探针可用率不达标），价差仅供参考，不影响它自己的标价'))}">${t('不可信')}</div>`
+            : ''
+        }</td>
       </tr>`
     }).join('')
 
@@ -2997,7 +3435,7 @@ function renderPricing() {
         slot: state.peak.state === 'peak' ? t('峰段') : t('谷段'),
       })}</span>` : ''}
     </div>
-    <p class="hint">已定价的供给是只读的：输入/输出价 = 基准价 × 倍率（手填价的行显示站点申报的单价），倍率固定不可改，币种跟随右上角开关。要改价去「站点」页，还没定价的在下面的表格里填。</p>
+    <p class="hint">已定价的供给是只读的：输入/输出价 = 站点广场单价（手填价的行显示手填值），倍率是「单价 ÷ 基准价」算出来的、不在这里改，币种跟随右上角开关。要改价或换分组去「站点」页的「分组与价格」，还没定价的在下面的表格里填。</p>
     ${ignoredCount ? `<p class="hint">已忽略 ${ignoredCount} 个模型：它们不出现在比价、智能决策、探针和网关里。<button class="ghost tiny" data-act="ignored-models">管理</button></p>` : ''}
     ${groups}${unpricedBlock}`
 }
@@ -3875,7 +4313,7 @@ function renderDecision() {
   // 只改排序不改准入：能不能参选由下面的「放行可疑供给」独立控制。
   const modeControl = modes.length
     ? `
-      <div class="mode-inline" title="${esc(modeMeta.desc)}">
+      <div class="mode-inline" data-group="mode" title="${esc(modeMeta.desc)}">
         <span class="mode-inline-label">${t('决策侧重')}</span>
         <div class="seg">
           ${modes
@@ -3892,7 +4330,7 @@ function renderDecision() {
   // 首字随对话变长而变慢是常态（实测 50–120k 档 5.3s → 200k 以上 34.9s），不分档
   // 就得拿最短的请求和最长的一起比，谁快谁慢全凭运气。
   const bucketControl = `
-    <div class="mode-inline" title="${t('首字随对话变长而变慢：同一家站短对话 5 秒、长对话 9 秒很常见。选一个长度，首字和输出速度两列都只按这一档显示，横向才有可比性')}">
+    <div class="mode-inline" data-group="speed" title="${t('首字随对话变长而变慢：同一家站短对话 5 秒、长对话 9 秒很常见。选一个长度，首字和输出速度两列都只按这一档显示，横向才有可比性')}">
       <span class="mode-inline-label">${t('按对话长度看')}</span>
       <div class="seg">
         ${['short', 'mid', 'long']
@@ -3941,8 +4379,11 @@ function renderDecision() {
   view.innerHTML = `
     <div class="dec-head">
       <div class="dec-head-main">
-        ${modeControl}
-        ${bucketControl}
+        <div class="dec-controls">
+          ${modeControl}
+          ${modeControl ? '<span class="mode-sep" aria-hidden="true"></span>' : ''}
+          ${bucketControl}
+        </div>
         <div class="dec-head-right">
           ${basisSwitch}
           <span class="dec-search">
@@ -4192,6 +4633,13 @@ function formatTokens(value) {
   return String(n)
 }
 
+/** 毫秒 → 「10.17s」/「820ms」：长于 1 秒用秒，短于 1 秒还是毫秒更直观 */
+function latencyText(ms) {
+  const n = Number(ms)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  return n >= 1000 ? `${(n / 1000).toFixed(2)}s` : `${Math.round(n)}ms`
+}
+
 let lastCreatedGatewayKey = null
 
 function renderGateway() {
@@ -4203,6 +4651,7 @@ function renderGateway() {
   }
 
   const baseUrl = `${location.origin}/v1`
+  const rootUrl = location.origin
   const routing = state.routing || []
   // ok-cut = 上游交付完毕、客户端先关（DSH 拿到工具调用就断开），内容是完整的，算成功
   const okCount = routing.filter((r) => r.outcome === 'ok' || r.outcome === 'ok-cut').length
@@ -4233,10 +4682,21 @@ function renderGateway() {
         </div>
       </div>
       <div class="keyrow">
-        <span style="width:52px;color:var(--muted)">地址</span>
+        <span style="width:78px;color:var(--muted)">OpenAI</span>
         <span class="mono grow">${esc(baseUrl)}</span>
         <button class="ghost" data-act="copy-base">复制</button>
       </div>
+      <div class="keyrow">
+        <span style="width:78px;color:var(--muted)">Anthropic</span>
+        <span class="mono grow">${esc(rootUrl)}</span>
+        <button class="ghost" data-act="copy-base-anthropic">复制</button>
+      </div>
+      <div class="keyrow">
+        <span style="width:78px;color:var(--muted)">Gemini</span>
+        <span class="mono grow">${esc(rootUrl)}</span>
+        <button class="ghost" data-act="copy-base-gemini">复制</button>
+      </div>
+      <div class="hint">Anthropic 客户端会自动拼 /v1/messages，Gemini 客户端会自动拼 /v1beta；三种方言共用同一把 Key</div>
       <div class="badges">
         <span class="badge ${gateway.enabled ? 'ok' : 'warn'}">${gateway.enabled ? '运行中' : '已关闭'}</span>
         <span class="badge">${gateway.keys.length} 把 Key</span>
@@ -4959,8 +5419,8 @@ function feedAnnouncementRow(row) {
 
 const SPEND_RANGES = [
   { key: 'today', label: '今天' },
-  { key: 'week', label: '本周' },
-  { key: 'month', label: '本月' },
+  { key: 'd7', label: '近7天' },
+  { key: 'd30', label: '近30天' },
 ]
 
 /**
@@ -4972,10 +5432,13 @@ const SPEND_RANGES = [
  */
 function spendStat(range) {
   const estimate = monitorData?.spendSummary?.[range] || { estimated: 0, actual: 0 }
-  const site = monitorData?.siteSpend?.[range] || null
-  const label = SPEND_RANGES.find((r) => r.key === range)?.label || '今天'
+  // 老版本 daemon 只有 week/month 两档，给新档位兜底（同上），标签也跟着回退成「本周/本月」
+  const legacyRange = { d7: 'week', d30: 'month' }[range]
+  const site = monitorData?.siteSpend?.[range] || (legacyRange ? monitorData?.siteSpend?.[legacyRange] : null) || null
+  const labels = spendRangeLabels(monitorData?.siteSpend)
+  const label = labels[range] || '今天'
   const seg = `<span class="spend-range">${SPEND_RANGES.map(
-    (r) => `<button class="${r.key === range ? 'is-on' : ''}" data-spend-range="${r.key}">${t(r.label)}</button>`,
+    (r) => `<button class="${r.key === range ? 'is-on' : ''}" data-spend-range="${r.key}">${t(labels[r.key] || r.label)}</button>`,
   ).join('')}</span>`
 
   // 「实际消费」只有站点账单一个来源：站点自己按天算的账。
@@ -4989,7 +5452,7 @@ function spendStat(range) {
     ? `<b class="spend-actual">${priceSym()}${money(dispPrice(siteCny))}</b>`
     : `<b class="spend-actual spend-muted">${t('读不到账单')}</b>`
   // 截止时刻：今天的账单还在涨，采集每 30 分钟一轮，不标「截至」会被当成实时值。
-  // 只在「今天」这一档显示——本周/本月是历史区间，不存在滞后问题。
+  // 只在「今天」这一档显示——近 7 / 近 30 天是历史区间，不存在滞后问题。
   const fetchedAt = range === 'today' ? latestSiteFetchedAt() : null
   const asOf = fetchedAt ? t('截至 {time}', { time: fmtTimeOnly(fetchedAt) }) : ''
   const truncated = range === 'today' && site?.anyTruncated
@@ -5459,7 +5922,8 @@ const TAB_META = {
 
 function setPageSub(text) {
   const el = $('#page-sub')
-  if (el) el.textContent = text || ''
+  // 副标题是各页渲染时拼出来的动态串，得走一遍 t() 才会被词典/正则翻掉
+  if (el) el.textContent = text ? t(text) : ''
 }
 
 /**
@@ -6487,6 +6951,13 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  // 登录弹窗底部那行小字：用户自己知道这站有验证码，主动展开导入区
+  if (action === 'show-session-import') {
+    setSessionImportVisible(true, { reason: 'manual' })
+    document.getElementById('form-session-import')?.elements.session?.focus()
+    return
+  }
+
   // 手动触发一次续期：与 401 自动续期走同一条后端路径（刷新令牌优先，其次账号密码）
   if (action === 'renew-token') {
     const providerId = actionButton.closest('[data-provider]')?.dataset.provider
@@ -6560,6 +7031,82 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (action === 'load-groups') {
+    const providerId = actionButton.dataset.provider || actionButton.closest('[data-provider]')?.dataset.provider
+    if (!providerId) return
+    await withBusy(actionButton, () => loadSiteGroupsInto(providerId))
+    return
+  }
+
+  // 实测成本口径：发一次最小请求看余额差，算出「页面数字 1 元还是 1 美元」。
+  // 不看页面符号 —— 鑫旺页面写 $0.11，实测扣费就是 0.11（$1 = ¥1）。
+  if (action === 'probe-unit') {
+    const providerId = actionButton.dataset.provider || actionButton.closest('[data-provider]')?.dataset.provider
+    if (!providerId) return
+    actionButton.disabled = true
+    const label = actionButton.textContent
+    actionButton.textContent = t('实测中…')
+    try {
+      const result = await api('POST', `/api/providers/${providerId}/probe-unit`)
+      if (result?.ok) {
+        toast(t('成本口径 = ×{u}：{why}', { u: result.unit, why: result.reason || '' }))
+      } else {
+        toast(t('没测出来：{why}', { why: result?.reason || '未知原因' }), true)
+      }
+      state = await api('GET', '/api/state')
+      priceListGroups.delete(providerId)
+      render()
+      await loadSiteGroupsInto(providerId)
+      await loadPriceListInto(providerId)
+      if (actionButton.closest('#prov-modal-body')) reopenProvPanel(actionButton, 'groups')
+    } catch (error) {
+      toast(t('实测失败：{err}', { err: error?.message || String(error) }), true)
+    } finally {
+      actionButton.disabled = false
+      actionButton.textContent = label
+    }
+    return
+  }
+
+  // 「分组与价格」面板里点了某一档：把该 Key 的分组切过去，价格立刻按新分组的单价重落
+  if (action === 'panel-apply-group') {
+    const ds = actionButton.dataset
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', `/api/providers/${ds.provider}/apply-group`, {
+          group: ds.group,
+          credentialId: ds.credential || null,
+        })
+        state = await api('GET', '/api/state')
+        priceListGroups.delete(ds.provider)
+        siteGroupList.delete(ds.provider)
+        siteGroupOpen.set(ds.provider, ds.group)
+        render()
+        await loadSiteGroupsInto(ds.provider, ds.credential || null)
+        await loadPriceListInto(ds.provider)
+        if (actionButton.closest('#prov-modal-body')) reopenProvPanel(actionButton, 'groups')
+        // 后端返回的是整份 state + groupResult，数字都在 groupResult 里
+        const gr = result?.groupResult || result || {}
+        const rate = Number.isFinite(gr.rate) ? `，站点倍率 ×${gr.rate}` : ''
+        const n = Number(gr.updated) || 0
+        const miss = Array.isArray(gr.unmatched) ? gr.unmatched.length : 0
+        if (n === 0) {
+          toast(t('「{group}」已应用{rate}，价格本来就是这个数，没有需要重算的行', { group: ds.group, rate }))
+        } else {
+          toast(t('「{group}」已应用{rate}，{n} 个模型重算了价{miss}', {
+            group: ds.group,
+            rate,
+            n,
+            miss: miss ? ` · ${miss} 个模型站点没给价` : '',
+          }))
+        }
+      } catch (error) {
+        toast(error.message || String(error), 'error')
+      }
+    })
+    return
+  }
+
   if (action === 'open-group-picker') {
     const providerId = actionButton.closest('[data-provider]').dataset.provider
     // 从 Key 那一行点进来的，就认准那把 Key；从卡片按钮点进来的没有 credentialId，
@@ -6600,7 +7147,7 @@ document.addEventListener('click', async (event) => {
         const result = await api('POST', `/api/providers/${providerId}/restore-ratio`, body)
         state = result
         render()
-        if (inModal) reopenProvPanel(actionButton, 'rates')
+        if (inModal) reopenProvPanel(actionButton, 'groups')
         const r = result.restoreResult
         const parts = [`${r.restored} 个模型已恢复为站点倍率`]
         if (r.noSiteValue?.length) parts.push(`${r.noSiteValue.length} 个没有站点值，需要重新导入`)
@@ -6658,11 +7205,11 @@ document.addEventListener('click', async (event) => {
       ? document.querySelector(`.prov-card[data-provider="${CSS.escape(providerId)}"]`)
       : null
     if (card) {
-      openProvPanel(card, 'prices')
+      openProvPanel(card, 'groups')
       translateDom($('#prov-modal') || document.body)
     } else {
       setTab('providers')
-      toast(t('在站点卡上点「价目表」即可填倍率或单价'))
+      toast(t('在站点卡上点「分组与价格」即可看单价、改价'))
     }
     return
   }
@@ -6712,6 +7259,29 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  // 手填价压住同步价时，一键退回站点价：后端 clear 会删掉手填价并立刻按站点价重落
+  if (action === 'pl-clear') {
+    const ds = actionButton.dataset
+    await withBusy(actionButton, async () => {
+      try {
+        state = await api('PATCH', `/api/providers/${ds.provider}/price-list`, {
+          group: ds.group,
+          model: ds.model,
+          clear: true,
+        })
+        priceListEditing.delete(`${ds.provider}|${ds.group}|${ds.key}`)
+        priceListGroups.delete(ds.provider)
+        render()
+        refreshPriceListPanes(ds.provider)
+        loadPriceListInto(ds.provider)
+        toast(t('已清除手填价：{model}', { model: ds.model }))
+      } catch (error) {
+        toast(error.message || String(error), 'error')
+      }
+    })
+    return
+  }
+
   if (action === 'pl-unignore') {
     const ds = actionButton.dataset
     const modelKey = ds.key
@@ -6731,6 +7301,37 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (action === 'preview-group') {
+    // 点分组名 = 先看这一档的模型和单价，不落库、不改 Key
+    const providerId = actionButton.dataset.provider
+    const group = actionButton.dataset.group || ''
+    const keep = priceListGroups.get(providerId)
+    actionButton.disabled = true
+    try {
+      const data = await api('GET', `/api/providers/${providerId}/price-list?group=${encodeURIComponent(group)}`)
+      if (data && Array.isArray(data.groups)) {
+        priceListGroups.set(providerId, { ...data, credentialId: keep?.credentialId || null })
+      } else {
+        priceListGroups.set(providerId, { error: t('网关没有返回分组模型清单'), groups: [], credentialId: keep?.credentialId || null })
+      }
+    } catch (error) {
+      priceListGroups.set(providerId, { error: error.message || String(error), groups: [], credentialId: keep?.credentialId || null })
+    } finally {
+      actionButton.disabled = false
+    }
+    // 展开这一档（一次只展开一档）
+    siteGroupOpen.set(providerId, group)
+    refreshPriceListPanes(providerId)
+    refreshGroupPanes(providerId)
+    return
+  }
+
+  if (action === 'load-pricelist') {
+    // 从「预览别的档」退回自己 Key 所在的分组
+    await loadPriceListInto(actionButton.dataset.provider)
+    return
+  }
+
   if (action === 'price-list-all') {
     // 点一下才拉：站点的价目表接口要走令牌、几百毫秒，不能跟着卡片一起预取
     const providerId = actionButton.dataset.provider
@@ -6744,15 +7345,8 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       priceListGroups.set(providerId, { error: error.message || String(error), groups: [] })
     }
-    const panes = document.querySelectorAll(
-      `.prov-card[data-provider="${CSS.escape(providerId)}"] [data-pane="prices"], #prov-modal [data-pane="prices"]`,
-    )
-    if (provider) {
-      panes.forEach((pane) => {
-        pane.innerHTML = renderPriceList(provider)
-        translateDom(pane)
-      })
-    }
+    // 价目表和分组清单共用一块 pane，重画走同一个入口，别在这里手拼选择器
+    refreshPriceListPanes(providerId)
     return
   }
 
@@ -6889,6 +7483,13 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (action === 'copy-base-anthropic' || action === 'copy-base-gemini') {
+    // Anthropic 的 base_url 与 Gemini 的 endpoint 都填源站，SDK 自己拼 /v1/messages 或 /v1beta
+    await navigator.clipboard.writeText(location.origin)
+    toast(action === 'copy-base-anthropic' ? 'Anthropic 地址已复制' : 'Gemini 地址已复制')
+    return
+  }
+
   if (action === 'copy-gwkey') {
     const id = actionButton.closest('[data-gwkey]').dataset.gwkey
     const record = state.gateway.keys.find((k) => k.id === id)
@@ -7003,10 +7604,11 @@ document.addEventListener('submit', async (event) => {
       await runFullSync(providerId)
     } catch (error) {
       toast(error.message, true)
-      // 站点要人机验证：把「导入登录响应」那一栏亮出来，用户不用自己找
+      // 站点要人机验证：这时候才把「导入登录响应」那一栏展开，并说明是为这一步展开的
       if (error.data?.needSessionImport) {
+        setSessionImportVisible(true, { reason: 'captcha' })
         const importForm = document.getElementById('form-session-import')
-        importForm?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        document.getElementById('session-import-block')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
         importForm?.elements.session?.focus()
       }
       if (submitBtn) submitBtn.disabled = false
@@ -7609,7 +8211,7 @@ document.addEventListener('change', async (event) => {
       const updated = state.groupRatioResult?.updated ?? 0
       render()
       // 弹窗里的是克隆副本，重绘页面不会更新它
-      if (inModal) reopenProvPanel(groupRow, 'rates')
+      if (inModal) reopenProvPanel(groupRow, 'groups')
       const siteRatio = state.groupRatioResult?.siteRatio
       const isSite = siteRatio !== null && siteRatio !== undefined && siteRatio === ratio
       toast(

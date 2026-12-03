@@ -16,7 +16,7 @@ import { ensureFx, FX_DEFAULT_CNY } from './fx.js'
 // 花费曲线要拿这里的日键去 join usage 的天桶，两边必须同一口径——
 // 此前这里用 UTC 键，东八区每天凌晨 8 小时的用量对不上号
 import { localDayKey, localMonthStart, parseUsageComposite } from './usage.js'
-import { localWeekStart } from './dates.js'
+import { localDaysBack, localWeekStart } from './dates.js'
 
 /** 各类时序数据的保留上限。按「每站每小时一个点」算，4000 点≈5 个站 1 个月。 */
 const KEEP = {
@@ -584,28 +584,33 @@ function buildSpendSeriesFromBills(m, days) {
  * （多数站是美元，1:1 充值时 1 单位 = ¥1）。网关侧的 token 估算只保留为
  * 「模型消费」参考值，不再用来回答「钱包少了多少钱」。
  *
+ * 站点账单的三个区间：今天 / 近 7 天 / 近 30 天。
+ *
  * 站点账单累计值是阶梯的（当天已花的钱不会回调），所以「今天」直接取当日，
- * 「本周/本月」按天累加——跨天的记录各自归属自己的那一天。
+ * 后面两个区间按天累加——跨天的记录各自归属自己的那一天。
+ *
+ * 用滚动窗口（近 N 天）而不是自然周/自然月：月初第一天看「本月」只剩一个零头，
+ * 会让人以为数据丢了；近 30 天始终是完整的一个月跨度。
  */
 function buildSiteSpendSummary(m, settings) {
   const fx = Number(ensureFx(settings).rates.CNY) || FX_DEFAULT_CNY
   const now = new Date()
   // 与 buildSpendSummary 共用同一份日期工具（此前这里手写了一套，两处口径已开始漂移）
   const todayKey = localDayKey(now)
-  const monthStart = localMonthStart(now)
-  const weekStart = localWeekStart(now)
+  const last7Start = localDaysBack(now, 6)
+  const last30Start = localDaysBack(now, 29)
 
   const byProvider = {}
   const totals = {
     today: { actual: 0, requests: 0, providers: 0 },
-    week: { actual: 0, requests: 0, providers: 0 },
-    month: { actual: 0, requests: 0, providers: 0 },
+    d7: { actual: 0, requests: 0, providers: 0 },
+    d30: { actual: 0, requests: 0, providers: 0 },
   }
 
   for (const [providerId, days] of Object.entries(m.siteSpend || {})) {
     let today = 0
-    let week = 0
-    let month = 0
+    let d7 = 0
+    let d30 = 0
     let todayRequests = 0
     // 今天的账单还在增长：把最后一次拉取时刻和完整性透出去，界面标「截至 HH:mm」
     let todayFetchedAt = null
@@ -618,13 +623,13 @@ function buildSiteSpendSummary(m, settings) {
         todayFetchedAt = row.fetchedAt || row.at || null
         todayTruncated = Boolean(row.truncated)
       }
-      if (day >= weekStart) week += cost
-      if (day >= monthStart) month += cost
+      if (day >= last7Start) d7 += cost
+      if (day >= last30Start) d30 += cost
     }
     byProvider[providerId] = {
       today,
-      week,
-      month,
+      d7,
+      d30,
       todayRequests,
       days: Object.keys(days || {}).length,
       todayFetchedAt,
@@ -632,12 +637,12 @@ function buildSiteSpendSummary(m, settings) {
     }
     totals.today.actual += today
     totals.today.requests += todayRequests
-    totals.week.actual += week
-    totals.month.actual += month
+    totals.d7.actual += d7
+    totals.d30.actual += d30
     if (Object.keys(days || {}).length > 0) {
       totals.today.providers += 1
-      totals.week.providers += 1
-      totals.month.providers += 1
+      totals.d7.providers += 1
+      totals.d30.providers += 1
     }
   }
 
@@ -651,8 +656,8 @@ function buildSiteSpendSummary(m, settings) {
     byProvider,
     anyTruncated,
     today: { actual: round(totals.today.actual), requests: totals.today.requests, providers: totals.today.providers },
-    week: { actual: round(totals.week.actual), providers: totals.week.providers },
-    month: { actual: round(totals.month.actual), providers: totals.month.providers },
+    d7: { actual: round(totals.d7.actual), providers: totals.d7.providers },
+    d30: { actual: round(totals.d30.actual), providers: totals.d30.providers },
   }
 }
 

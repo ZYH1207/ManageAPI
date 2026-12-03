@@ -81,7 +81,7 @@ async function readSse(response, onEvent) {
  * 发一次对话请求，尽量用流式（为了 TTFT），失败则退回非流式。
  * @returns {{text:string, usage:object|null, finishReason:string|null, ttftMs:number|null, totalMs:number, streamed:boolean}}
  */
-async function chatOnce({ baseUrl, apiKey, model, prompt, maxTokens = 300, timeoutMs = 45000 }) {
+export async function chatOnce({ baseUrl, apiKey, model, prompt, maxTokens = 300, timeoutMs = 45000 }) {
   const url = `${String(baseUrl).replace(/\/+$/, '')}/chat/completions`
   const started = Date.now()
 

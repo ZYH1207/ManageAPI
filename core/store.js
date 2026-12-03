@@ -93,6 +93,11 @@ export function emptyDb() {
       balanceWarnUsd: 1.5,
       // 价格展示币种：只影响渲染，不影响比较口径（比较一律用美元）。
       displayCurrency: 'USD',
+      // 额度汇率：1 美元额度 = ? 元人民币。中转站普遍是「充值 1 元 = 1 美元余额」，
+      // 所以默认 1 —— 站点价目表上写的 $0.06，实际付的就是 ¥0.06。
+      // **不要拿它当市场汇率用**：市场汇率（settings.fx.rates.CNY）只用于折算真实成本。
+      // 单个站不一样时，改那个站的 unitPrice（见 core/store.js provider 字段）。
+      quotaRate: 1,
     // 全局忽略的模型（归一化后的 key）：不参与比价、决策、探针、网关
     ignoredModels: [],
     // DSH 插件面板自己的忽略名单：只影响插件面板怎么显示，不参与路由（见 daemon/server.js）

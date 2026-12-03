@@ -59,6 +59,40 @@ function perMtok(value) {
 }
 
 /**
+ * 站点声明的时段倍率（`time_pricing`）。
+ *
+ * 这是判断「标价到底是峰价还是谷价」的第一手证据，比拿站点原价去和基准价的
+ * 峰/谷两档比对（core/peak.js 的做法）可靠得多：INAI 明写「工作日 09:00-12:00、
+ * 14:00-18:00 价格 ×2」，标价就是谷价，峰价 = 标价 × 2。以前完全不读这个字段，
+ * 只能靠猜，猜错方向就差一倍。
+ *
+ * @returns {{timezone:string|null, weekdaysOnly:boolean, periods:Array<{start:string,end:string,multiplier:number}>, maxMultiplier:number}|null}
+ */
+export function normalizeTimePricing(tp) {
+  if (!tp || typeof tp !== 'object') return null
+  const periods = (Array.isArray(tp.periods) ? tp.periods : [])
+    .map((row) => {
+      const multiplier = Number(row?.multiplier)
+      if (!row || !Number.isFinite(multiplier) || multiplier <= 0) return null
+      return {
+        start: typeof row.start === 'string' ? row.start : '',
+        end: typeof row.end === 'string' ? row.end : '',
+        multiplier,
+      }
+    })
+    .filter(Boolean)
+  // 只有「有峰段且确实加价」才算分峰谷；×1 的时段等于没写
+  const maxMultiplier = periods.reduce((m, row) => Math.max(m, row.multiplier), 1)
+  if (!periods.length || maxMultiplier <= 1) return null
+  return {
+    timezone: typeof tp.timezone === 'string' ? tp.timezone : null,
+    weekdaysOnly: Boolean(tp.weekdays_only),
+    periods,
+    maxMultiplier,
+  }
+}
+
+/**
  * 把分组数据压平成「模型名 → 价格」。
  *
  * 三个价格字段别搞混：
@@ -124,6 +158,8 @@ export function flattenPlaza(groups) {
         baseIn,
         baseOut,
         billingMode,
+        // 站点声明的时段倍率：标价 = 谷价，峰价 = 标价 × maxMultiplier（见 normalizeTimePricing）
+        peakWindows: normalizeTimePricing(model.time_pricing),
         // 按次单价（元/次，已按站点算法乘过倍率）；token 计费时为 null
         callPrice,
         callPriceTiered: p.per_request_price == null && tierCall != null,

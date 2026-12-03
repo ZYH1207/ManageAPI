@@ -420,7 +420,9 @@
             <h4 class="doc-h4">网关</h4>
             <p>
               一个地址接管所有站，客户端只填一个 Key。<br />
-              · <b>地址</b> —— <code>http://127.0.0.1:4319/v1</code><br />
+              · <b>地址</b> —— OpenAI 客户端填 <code>http://127.0.0.1:4319/v1</code>，
+              Anthropic 客户端填 <code>http://127.0.0.1:4319</code>（自动拼 <code>/v1/messages</code>），
+              Gemini 客户端也填 <code>http://127.0.0.1:4319</code>（自动拼 <code>/v1beta</code>）<br />
               · <b>Key</b> —— <code>sk-mapi-...</code>，点「新建 Key」可以给每个客户端建一把<br />
               · <b>月限额</b> —— 建 Key 时可设月度 token 上限，超了返回 429<br />
               · <b>轮换</b> —— 某把 Key 泄露了单独换，不影响其他客户端
@@ -955,7 +957,9 @@
             <h4 class="doc-h4">Gateway</h4>
             <p>
               One endpoint in front of every site; the client only needs one key.<br />
-              · <b>URL</b> — <code>http://127.0.0.1:4319/v1</code><br />
+              · <b>URL</b> — OpenAI clients use <code>http://127.0.0.1:4319/v1</code>;
+              Anthropic clients use <code>http://127.0.0.1:4319</code> (the SDK appends <code>/v1/messages</code>);
+              Gemini clients also use <code>http://127.0.0.1:4319</code> (the SDK appends <code>/v1beta</code>)<br />
               · <b>Key</b> — <code>sk-mapi-...</code>; create one per client<br />
               · <b>Monthly limit</b> — optional token cap per key; returns 429 when exceeded<br />
               · <b>Rotate</b> — replace a leaked key without touching the other clients
@@ -1307,20 +1311,26 @@
             <button type="submit" class="primary">登录</button>
           </div>
         </form>
-        <form id="form-session-import" class="grid" style="margin-top:14px;padding-top:14px;border-top:1px dashed var(--border)">
-          <p class="hint" style="margin:0 0 8px">
-            站点开了人机验证（验证码 / Turnstile / 2FA）账号密码连不上？这一步在浏览器里自己过：
-            正常登录站点后台 → 打开浏览器开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。
-            有 refresh_token 就能一直自动续期；本工具不做验证码绕过。
-          </p>
-          <label>登录响应（JSON，或直接贴 access token）
-            <textarea name="session" rows="4" style="font-family:ui-monospace,monospace;font-size:12px" placeholder='{"data":{"access_token":"...","refresh_token":"...","expires_in":7200}}'></textarea>
-          </label>
-          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
-            <button type="button" class="ghost" data-act="close-login">取消</button>
-            <button type="submit" class="primary">导入登录响应</button>
-          </div>
-        </form>
+        <!-- 备用出口默认收起：绝大多数站账号密码直接就登录成功了，一上来摆两条路只会
+             让人犹豫「该用哪个」。只有站点要人机验证（登录失败）或这站的刷新令牌已被
+             拒绝（需要重新导入）时，才由 setSessionImportVisible() 展开这一段。 -->
+        <button type="button" class="linkbtn" id="show-session-import" data-act="show-session-import">站点开了人机验证？手动导入登录响应</button>
+        <div id="session-import-block" hidden>
+          <p class="hint import-lead" id="session-import-lead"></p>
+          <form id="form-session-import" class="grid">
+            <p class="hint" style="margin:0 0 8px">
+              怎么拿：正常登录站点后台 → 打开开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。
+              本工具不做验证码绕过。
+            </p>
+            <label>登录响应（JSON，或直接贴 access token）
+              <textarea name="session" rows="4" style="font-family:ui-monospace,monospace;font-size:12px" placeholder='{"data":{"access_token":"...","refresh_token":"...","expires_in":7200}}'></textarea>
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+              <button type="button" class="ghost" data-act="close-login">取消</button>
+              <button type="submit" class="primary">导入登录响应</button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   </div>
