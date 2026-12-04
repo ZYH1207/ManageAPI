@@ -2520,7 +2520,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <div class="prov-id">
             ${loginLightDot(p)}
             <b>${esc(p.name)}</b>
-            ${siteOrigin(p.baseUrl) ? `<a class="icon-btn prov-open" href="${esc(siteOrigin(p.baseUrl))}" target="_blank" rel="noreferrer" title="${t('打开站点后台')}">${icon('external')}</a>` : ''}
+            ${(p.siteUrl || siteOrigin(p.baseUrl)) ? `<a class="icon-btn prov-open" href="${esc(p.siteUrl || siteOrigin(p.baseUrl))}" target="_blank" rel="noreferrer" title="${t('打开站点后台')}">${icon('external')}</a>` : ''}
             ${kindText ? `<span class="badge ${kindMeta.cls}" title="${esc(p.kindSource === 'manual' ? t('系别由用户手动设置') : t('系别由添加站点/登录时自动探测得出'))}">${esc(kindText)}</span>` : ''}
             <button class="ghost tiny" data-act="detect-kind" data-provider="${esc(p.id)}" title="${t('识别系别：用站点令牌探测这个站是哪一系（one-api / new-api / Sub2API）。匿名探测不出的站，带令牌再试一次往往就能识别')}" aria-label="${t('识别系别')}" style="padding:4px 6px">${icon('search')}</button>
             ${
@@ -2620,6 +2620,11 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               <button class="ghost danger" data-act="del-key">删除</button>
             </div>`
           }).join('')}
+          <form class="inline-form" data-form="api-base" data-provider="${p.id}">
+            <input name="apiBase" value="${esc(p.apiBase || p.baseUrl || '')}" placeholder="https://api.example.com/v1"
+              style="flex:1" title="真正发请求的地址（多数中转站是网站地址 + /v1）。和 Key 无关，整站共用一个" />
+            <button type="submit">存端点</button>
+          </form>
           <form class="inline-form" data-form="add-key">
             <input name="label" placeholder="标签" />
             <input name="secret" placeholder="sk-... 粘贴完整 Key" autocomplete="off" required />
@@ -2761,7 +2766,7 @@ function bindAddProviderForm() {
       const opt = preset.selectedOptions[0]
       if (!opt || !opt.value) return
       const nameInput = form.elements.name
-      const urlInput = form.elements.baseUrl
+      const urlInput = form.elements.siteUrl
       if (nameInput) nameInput.value = opt.dataset.name || ''
       if (urlInput && opt.dataset.url) urlInput.value = opt.dataset.url
       if (urlInput && !opt.dataset.url) urlInput.focus()
@@ -11630,6 +11635,29 @@ document.addEventListener('submit', async (event) => {
     } catch (error) {
       toast(error.message, true)
       if (submit) submit.disabled = false
+    }
+    return
+  }
+
+  // 站点级的 API 端点：整站共用一个，所以不跟 Key 表单混在一起
+  const apiBaseForm = event.target.closest('[data-form="api-base"]')
+  if (apiBaseForm) {
+    event.preventDefault()
+    const providerId = apiBaseForm.dataset.provider || apiBaseForm.closest('[data-provider]')?.dataset.provider
+    const value = String(new FormData(apiBaseForm).get('apiBase') || '').trim()
+    if (!value) {
+      toast('API 端点不能为空——填网站地址 + /v1', true)
+      return
+    }
+    const btn = apiBaseForm.querySelector('button[type="submit"]')
+    if (btn) btn.disabled = true
+    try {
+      state = await api('PATCH', `/api/providers/${providerId}`, { apiBase: value })
+      render()
+      toast('API 端点已保存')
+    } catch (error) {
+      toast(error.message, true)
+      if (btn) btn.disabled = false
     }
     return
   }

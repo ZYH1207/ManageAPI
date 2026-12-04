@@ -28,7 +28,7 @@ import { kindEntryOf } from '../fault/failure.js'
 // v5 = 协议探查记录 / 空回合记录 / 故障信号
 // v6 = 模型名身份归一（别名表）
 // v7 = 诊断地基（错误指纹账本 / 供给表现时序 / 故障上报配置）
-export const DB_VERSION = 8
+export const DB_VERSION = 9
 
 /**
  * 自动同步（监控采集）间隔：默认 10 分钟，也是「未配置」时的口径。
@@ -549,6 +549,20 @@ function migrate(db) {
   ensureDiagnosisKeys(db)
   ensureFaultKeys(db)
   ensureLanPanel(db)
+  // v9：站点地址（siteUrl，给「打开站点」用）与 API 端点（apiBase，真正请求用）拆开。
+  // baseUrl 保留不动，作为**读时兼容**字段：老数据、老客户端、还没改到的调用方
+  // 一律还能照旧工作。本步只补两个新字段，不删不改旧值，因此对 v9 的库重跑无副作用。
+  for (const p of db.providers || []) {
+    const base = String(p.baseUrl || '').trim()
+    if (!String(p.apiBase || '').trim() && base) p.apiBase = base
+    if (!String(p.siteUrl || '').trim()) {
+      // 站点地址取 origin：baseUrl 里的 /v1、/dashboard/v1 这类 API 前缀与后台路径
+      // 都不是「网站首页」。旧数据没存过网站地址，只能这样推；推不出来就留空，
+      // 界面按「地址待填」显示，不编一个假地址出来。
+      const m = base.match(/^(https?:\/\/[^/]+)/i)
+      p.siteUrl = m ? m[1].toLowerCase() : ''
+    }
+  }
   // v8：网站令牌生命周期；旧库未声明有效期，不能迁移成「永久」。
   for (const p of db.providers || []) {
     p.adminTokenExpiresAt ??= null
@@ -589,6 +603,19 @@ export async function readDb() {
     const oldCny = Number(rawSettings.balanceWarnCny)
     if (Number.isFinite(oldCny) && oldCny > 0) settings.balanceWarnUsd = Math.round((oldCny / fx) * 100) / 100
   }
+  // 结构性迁移（版本落后）前先整份快照：db.json + master.key 一起落盘，
+  // 出问题能整份回退。backup.js 反过来 import 本文件，所以这里用动态 import
+  // 打破静态环；快照失败不阻断启动（只记日志），否则一次磁盘问题会让面板打不开。
+  if ((Number(raw.version) || 1) < DB_VERSION) {
+    try {
+      const { backupNow } = await import('./backup.js')
+      const snap = await backupNow({ reason: 'pre-migrate' })
+      console.log(`[migrate] 迁移前已备份：${snap?.path || '(未返回路径)'}`)
+    } catch (error) {
+      console.error('[migrate] 迁移前备份失败：', error.message)
+    }
+  }
+
   return migrate({
     ...base,
     ...raw,

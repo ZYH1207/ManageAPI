@@ -83,6 +83,32 @@ export function modelIdentityKey(name, aliases) {
  */
 export { normalizeGroup }
 
+/**
+ * 网站地址（给人看/点开用）：保留用户填的路径（后台常在 /dashboard），
+ * 只去尾部斜杠、补协议。**不加 /v1**——那是 API 端点的活。
+ */
+export function normalizeSiteUrl(input) {
+  let url = String(input ?? '').trim()
+  if (!url) return ''
+  if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+  return url.replace(/\/+$/, '')
+}
+
+/** 请求真正用的 API 端点：新字段优先，老数据回落 baseUrl（读时兼容，不改写） */
+export function apiBaseOf(provider) {
+  const apiBase = String(provider?.apiBase || '').trim()
+  if (apiBase) return apiBase
+  return String(provider?.baseUrl || '').trim()
+}
+
+/** 展示用的网站地址：没存过就按 baseUrl 推一个 origin，推不出返回空串（界面显示「地址待填」） */
+export function siteUrlOf(provider) {
+  const site = String(provider?.siteUrl || '').trim()
+  if (site) return site
+  const m = String(provider?.baseUrl || '').match(/^(https?:\/\/[^/]+)/i)
+  return m ? m[1].toLowerCase() : ''
+}
+
 /** 规范化 baseUrl：去掉尾部斜杠；没写 /v1 时补上（多数中转站都挂在 /v1 下）。 */
 export function normalizeBaseUrl(input) {
   let url = String(input ?? '').trim()
@@ -93,17 +119,31 @@ export function normalizeBaseUrl(input) {
   return url
 }
 
-export async function createProvider({ name, baseUrl, kind = 'unknown', note = '' }) {
+export async function createProvider({ name, baseUrl, siteUrl, apiBase, kind = 'unknown', note = '' }) {
   if (!name || !String(name).trim()) throw new Error('站点名称不能为空')
-  const normalized = normalizeBaseUrl(baseUrl)
+  // 新界面只让填「网站地址」；API 端点由密钥面板单独存，没给就按网站地址推
+  const site = normalizeSiteUrl(siteUrl || '') || normalizeSiteUrl(baseUrl || '')
+  // 只给了「网站地址」时，API 端点按 origin + /v1 推。网站地址里常带
+  // /dashboard 这类后台路径，直接拼上去会打到后台页面（返回 HTML），必须剥掉。
+  // 旧客户端只给 baseUrl 时保持老语义（原样归一化），不动既有行为。
+  const apiFromSite = (() => {
+    const raw = String(siteUrl || baseUrl || '').trim()
+    const m = raw.match(/^(https?:\/\/[^/]+)/i)
+    return m ? `${m[1]}/v1` : raw
+  })()
+  const normalized = normalizeBaseUrl(apiBase || baseUrl || apiFromSite)
   return mutate((db) => {
-    if (db.providers.some((p) => p.baseUrl === normalized)) {
+    // 查重按 API 端点：同一站换一个网站地址不等于新站
+    if (db.providers.some((p) => apiBaseOf(p) === normalized)) {
       throw new Error(`该地址已存在：${normalized}`)
     }
     const provider = {
       id: newId('p'),
       name: String(name).trim(),
+      // baseUrl 继续写：还没改到 apiBase 的调用方读它依然正确（读时兼容）
       baseUrl: normalized,
+      apiBase: normalized,
+      siteUrl: site,
       kind,
       note,
       // 排序号：站点卡的顺序（小的在前），新建的排到最后
@@ -129,7 +169,17 @@ export async function updateProvider(id, patch) {
     const provider = db.providers.find((p) => p.id === id)
     if (!provider) throw new Error(`站点不存在：${id}`)
     if (patch.name !== undefined) provider.name = String(patch.name).trim()
-    if (patch.baseUrl !== undefined) provider.baseUrl = normalizeBaseUrl(patch.baseUrl)
+    // 三个地址字段的写入关系：apiBase 是权威请求地址，baseUrl 同步镜像（兼容），
+    // siteUrl 只影响展示与「打开站点」，不参与任何请求
+    if (patch.baseUrl !== undefined) {
+      provider.baseUrl = normalizeBaseUrl(patch.baseUrl)
+      if (!String(provider.apiBase || '').trim()) provider.apiBase = provider.baseUrl
+    }
+    if (patch.apiBase !== undefined) {
+      provider.apiBase = normalizeBaseUrl(patch.apiBase)
+      provider.baseUrl = provider.apiBase
+    }
+    if (patch.siteUrl !== undefined) provider.siteUrl = normalizeSiteUrl(patch.siteUrl)
     if (patch.kind !== undefined) {
       // 系别白名单：vendor（厂商直连）/ relay（通用中转）/ unknown，
       // 以及自动识别出的三系——识别来源见 kindSource
