@@ -4834,6 +4834,33 @@ body.prov-dragging .drop-zone { display: flex; }
 .simple-status { display: inline-flex; gap: 4px; flex-wrap: nowrap; flex: none; }
 .simple-count { font-size: 11px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; min-width: 62px; text-align: right; }
 
+/* ── 结论优先档：一行原因 + 与第二名的差价 + 顶部口径说明 ──────────────────
+ * 一行的信息层级要「先结论、后解释」：徽章在上，原因小字在下，
+ * 所以 .simple-status 从横向一排改成两行，徽章各自仍横排。
+ */
+.simple-canon {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+  padding: 2px 2px 8px;
+}
+.simple-status { flex-direction: column; align-items: flex-start; gap: 2px; flex: 0 0 380px; max-width: 380px; }
+.simple-badges { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
+.simple-reason {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  /* 真实数据里最长的一条原因宽 403px；给 380px 让常见长度不被截，
+     真超长的靠 title（与可见文本同源）兜底，不再是有去无回 */
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.simple-delta { font-size: 10.5px; margin-left: 4px; white-space: nowrap; }
+.simple-delta.ok { color: var(--ok, #2e9e5b); }
+.simple-delta.warn { color: var(--danger, #d64545); }
+
 /* 窄屏：指标组换成第二行（flex-wrap），别把模型名挤成省略号 */
 @media (max-width: 900px) {
   .simple-row { flex-wrap: wrap; row-gap: 4px; }
