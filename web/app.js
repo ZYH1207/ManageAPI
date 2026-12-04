@@ -47,15 +47,15 @@ const MONITOR_INTERVAL_DEFAULT = 10
 const DECISION_ONLY_ADMITTED_KEY = 'manageapi.decisionOnlyAdmitted'
 let decisionOnlyAdmitted = localStorage.getItem(DECISION_ONLY_ADMITTED_KEY) === '1'
 /**
- * 决策页视图档位：'full' 完整版 / 'simple' 简洁版。
+ * 决策页视图档位：'simple' 结论优先（默认）/ 'full' 明细。
  *
  * 用户的诉求是「页面塞的东西太多、对想省心的人不友好」，要的是**同一个页面的两种密度**，
  * 不是另开一页——所以做成页顶二段切换，切换只改渲染分支，不改任何路由/准入逻辑。
  * 选择记在本地（和「只显示可使用」同款），刷新、切页回来都还在。
- * 默认 full：默认值一变，老用户会以为功能被砍了。
+ * 默认 simple：这页是「今天派哪儿」的决策页，先给结论；排障的人自己切明细。
  */
 const DECISION_VIEW_KEY = 'manageapi.decisionView'
-let decisionView = localStorage.getItem(DECISION_VIEW_KEY) === 'simple' ? 'simple' : 'full'
+let decisionView = localStorage.getItem(DECISION_VIEW_KEY) === 'full' ? 'full' : 'simple'
 const decisionSimple = () => decisionView === 'simple'
 /** 简洁版里点开过明细的模型（服务端 key 与完整版折叠共用 collapsedPanels，语义相反） */
 const simpleExpanded = new Set()
@@ -376,6 +376,14 @@ function fmtDateTime(iso) {
   if (!Number.isFinite(d.getTime())) return '—'
   const pad = (n) => String(n).padStart(2, '0')
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 只取时分 HH:mm：给「截至 16:40」这类数据新鲜度用，日期部分没意义 */
+function hmText(iso) {
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** 站点登录态状态灯（卡片上站点名左边的小圆点）：
@@ -2316,7 +2324,7 @@ function renderUsageCheck(providerId) {
         <div>我们记录的网关用量：<b>${priceText(est.cost)}</b>
           <span style="color:var(--faint)">（${est.requests || 0} 次 · 输入 ${formatTokens(est.input)} / 输出 ${formatTokens(est.output)}）</span></div>
         ${site ? `<div style="color:var(--muted)">站点全站账单：<b>${site.actualCost === null ? '—' : priceText(site.actualCost * siteUnitCny((state.providers || []).find((x) => x.id === providerId)))}</b>
-          <span style="color:var(--faint)">（${site.requests ?? '—'} 次请求，含不经网关的直连流量）</span></div>` : ''}
+          <span style="color:var(--faint)">（${site.requests ?? '—'} 次请求${site.truncated ? '，有明细未拉全' : ''}${site.fetchedAt ? ` · 截至 ${hmText(site.fetchedAt)}` : ''}）</span></div>` : ''}
       </div>
       ${comparable.length ? `
       <table class="mini-table" style="margin-top:6px">
@@ -4397,8 +4405,10 @@ function renderDecision() {
         </tr>`
     }).join('')
 
-    // 简洁版：整块压成一行（模型 + 当前选 + 有效成本 + 首字 + 状态 + 候选数），
-    // 点这一行才展开下面那张完整候选表。完整版的 group-head 保持原样。
+    // 结论优先：整块压成一行（站点·分组 / 价格 / 有效成本 / 状态徽章 + 一行原因），
+    // 点这一行才展开下面那张完整候选表。判定标准是「首屏不横向滚动就看出谁会被选中、
+    // 为什么、比第二名便宜多少」——所以排序分/依据、质量、首字这些排障用的量全部下放到
+    // 展开后的表里，或压进状态下面那行小字，不占主行位置。
     if (simple) {
       const chosen = decision.candidates.find((c) => c.offerId === decision.chosenOfferId) || null
       const okCount = decision.candidates.filter((c) => c.admission?.ok !== false).length
@@ -4415,21 +4425,60 @@ function renderDecision() {
         chosen && chosen.effective !== null && chosen.effective !== undefined
           ? priceText(chosen.effective)
           : '—'
-      const ttft = chosen ? ttftCell(chosen, stale) : '—'
+      const listPrice =
+        chosen && chosen.price !== null && chosen.price !== undefined ? priceText(chosen.price) : '—'
+      // 与最低价的关系：只在准入通过的候选里比。
+      // 当前选就是最低价 → 报「比第 2 名便宜 X%」；当前选不是最低价（手动调序、粘性、
+      // 门禁取舍都会造成）→ 老实说「不是最低价，比最低贵 X%」，这才是能拿主意的信息。
+      const admitted = decision.candidates
+        .filter((c) => c.admission?.ok !== false && c.effective !== null && c.effective !== undefined)
+        .sort((a, b) => a.effective - b.effective)
+      const cheapest = admitted[0] || null
+      const chosenEff = chosen && chosen.effective !== null && chosen.effective !== undefined ? chosen.effective : null
+      const isCheapest = Boolean(chosenEff !== null && cheapest && Math.abs(chosenEff - cheapest.effective) < 1e-9)
+      const secondBest = admitted.find((c) => c.offerId !== (isCheapest ? chosen.offerId : cheapest?.offerId)) || null
+      let saveHtml = ''
+      if (chosenEff !== null) {
+        if (isCheapest && secondBest && secondBest.effective > 0) {
+          const pct = Math.round((1 - chosenEff / secondBest.effective) * 100)
+          if (pct > 0) saveHtml = `<span class="simple-delta ok">${t('比第 2 名便宜 {pct}%', { pct })}</span>`
+        } else if (!isCheapest && cheapest && cheapest.effective > 0) {
+          const pct = Math.round((chosenEff / cheapest.effective - 1) * 100)
+          if (pct > 0) saveHtml = `<span class="simple-delta warn">${t('不是最低价，比最低贵 {pct}%', { pct })}</span>`
+        }
+      }
+      // 一行原因：状态原因优先，没有就退回「为什么是它」；再挂上首字与候选数。
+      // 注意 ttftCell 返回的是带 badge/div 的 HTML，这里必须是**纯文本**版本的时延，
+      // 否则会把徽章嵌进小字里、把一行原因撑成三行（踩过）
+      const reason = chosen
+        ? chosen.statusReason ||
+          (chosen.tags || []).map((x) => x.label).filter(Boolean).slice(0, 2).join(' · ') ||
+          t('准入通过，按有效成本排在最前')
+        : t('当前没有准入通过的供给')
+      const ttftPlain =
+        chosen && Number.isFinite(chosen.ttftMs) && chosen.ttftMs > 0
+          ? `${Math.round(chosen.ttftMs)}ms`
+          : '—'
+      // 行的可见文本与 title 用**同一个字符串**：小字被 ellipsis 截掉时，
+      // 悬停看到的必须是同一句话，不能另拼一份（否则两处会漂）
+      const reasonFull = chosen
+        ? `${reason} · ${t('首字')} ${ttftPlain} · ${t('{ok}/{n} 条可用', { ok: okCount, n: decision.candidates.length })}`
+        : reason
       return `
       <div class="table-wrap simple-wrap" data-model="${esc(decision.modelKey)}">
         <button class="simple-row${isCollapsed ? '' : ' open'}" data-act="toggle-panel" data-panel="${esc(panelKey)}"
-          title="${esc(t('点一下展开这个模型的全部候选（价格 / 质量 / 延迟 / 排序分 / 状态都在展开后的表里）'))}">
+          title="${esc(t('点一下展开这个模型的全部候选（质量与样本数 / 首字 / 排序分与依据 / 官方折扣都在展开后的表里）'))}">
           <span class="simple-caret">${isCollapsed ? '▸' : '▾'}</span>
           <span class="simple-main">
             <span class="simple-model mono">${esc(shownName)}</span>
             ${variants.length > 1 ? `<span class="simple-merged" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
             <span class="simple-where">${where}</span>
           </span>
-          <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b></span>
-          <span class="simple-metric"><i>${t('首字')}</i><b class="num">${ttft}</b></span>
-          <span class="simple-status">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
-          <span class="simple-count" title="${esc(t('这个模型一共 {n} 条候选供给，其中 {ok} 条当前准入通过', { n: decision.candidates.length, ok: okCount }))}">${t('{ok}/{n} 条可用', { ok: okCount, n: decision.candidates.length })}</span>
+          <span class="simple-metric"><i>${t('价格')}</i><b class="num">${listPrice}</b></span>
+          <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b>${saveHtml}</span>
+          <span class="simple-status"><span class="simple-badges">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
+            <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonFull)}</span>
+          </span>
         </button>
         ${isCollapsed ? '' : `
         <table>
@@ -4548,16 +4597,16 @@ function viewSwitchHtml() {
     <div class="viewswitch" role="group" aria-label="${esc(t('页面显示密度'))}">
       <span class="viewswitch-label">${t('显示')}</span>
       <button class="viewswitch-seg${simple ? '' : ' active'}" data-act="set-decision-view" data-view="full"
-        aria-pressed="${!simple}" title="${esc(t('完整版：决策侧重、门禁、算法说明、每个模型的全部候选与每一列都摆出来'))}">
-        ${t('完整')}
+        aria-pressed="${!simple}" title="${esc(t('明细：决策侧重、门禁、算法说明、每个模型的全部候选与每一列都摆出来，排障用'))}">
+        ${t('明细')}
       </button>
       <button class="viewswitch-seg${simple ? ' active' : ''}" data-act="set-decision-view" data-view="simple"
-        aria-pressed="${simple}" title="${esc(t('简洁版：只留每个模型一行（当前选、有效成本、首字、状态），点一行才展开候选；门禁与算法说明等设置项收起'))}">
-        ${t('简洁')}
+        aria-pressed="${simple}" title="${esc(t('结论优先：每个模型一行——站点·分组、价格、有效成本、一个状态徽章加一行原因；点一行才展开全部候选'))}">
+        ${t('结论优先')}
       </button>
       <span class="viewswitch-note">${simple
-        ? t('只显示结论，点任意一行展开该模型的完整候选')
-        : t('全部设置与每一列都在，想省心可以切到简洁')}</span>
+        ? t('一行一个结论，点任意一行看它的完整候选')
+        : t('全部设置与每一列都在，想先看结论可以切到结论优先')}</span>
     </div>`
 }
 
@@ -4588,6 +4637,10 @@ function simpleShell(mode, visibleDecisions, decisions, hiddenCandidates, blocks
         })
       : t('{shown} / {total} 个模型', { shown: visibleDecisions.length, total: decisions.length })
   return `
+    <div class="simple-canon">
+      ${t('排序按「有效成本 = 价格 ÷ 质量」，越小越优先；门禁只看准入，不改排序。')}
+      ${t('同一个模型在不同站的状态各自独立，所以这里按「站 × 模型」逐条评估。')}
+    </div>
     <div class="simple-bar">
       ${autoRouteSwitch()}
       ${routeNowPill()}

@@ -40,8 +40,8 @@ console.log('[A] 档位状态：默认完整、记住选择、非法值回落')
 {
   ok(/const DECISION_VIEW_KEY = 'manageapi\.decisionView'/.test(app), '档位键是 manageapi.decisionView')
   ok(
-    /decisionView = localStorage\.getItem\(DECISION_VIEW_KEY\) === 'simple' \? 'simple' : 'full'/.test(app),
-    '只有存成 simple 才进简洁，其余（null / 乱写）都回落完整',
+    /decisionView = localStorage\.getItem\(DECISION_VIEW_KEY\) === 'full' \? 'full' : 'simple'/.test(app),
+    '默认进结论优先；只有显式存成 full 才进明细，其余（null / 乱写）都回落结论优先',
   )
   ok(/const decisionSimple = \(\) => decisionView === 'simple'/.test(app), 'decisionSimple() 是唯一判据')
 }
@@ -76,12 +76,25 @@ console.log('[C] 简洁版：一行一模型，点行才展开候选')
     /data-act="toggle-panel" data-panel="\$\{esc\(panelKey\)\}"/.test(app),
     '这一行复用 toggle-panel（展开/收起走同一套处理器）',
   )
-  for (const label of ['有效成本', '首字']) {
+  for (const label of ['价格', '有效成本']) {
     ok(app.includes(`<i>\${t('${label}')}</i>`), `行内有「${label}」`)
   }
+  // 首字从「独立一格指标」下放到状态下面那行小字（结论优先只留四样），
+  // 但仍然必须在行内可见——排障时要能一眼看到它，不能挪进展开层
+  // 首字进的是「原因全文」reasonFull，再由 simple-reason 渲染出来；
+  // 断言改查这条链路本身，而不是猜字面距离
+  ok(/const reasonFull = chosen[\s\S]{0,300}t\('首字'\)/.test(app), '原因全文里带首字')
+  ok(
+    /class="simple-reason" title="\$\{esc\(reasonFull\)\}">\$\{esc\(reasonFull\)\}</.test(app),
+    '小字被截断时有 title 兜底，且与可见文本同源',
+  )
+  ok(app.includes('simple-reason'), '行内有一行原因小字')
+  ok(app.includes('simple-delta'), '行内标出与最低价的关系（便宜/贵多少）')
   ok(app.includes("t('{ok}/{n} 条可用'"), '行内有候选数（ok/n 条可用）')
   ok(app.includes('simple-status'), '行内有状态徽章位')
-  ok(app.includes('${officialChipHtml(decision.official)}') || true, '（完整版官方参照保留）')
+  // 原来这里是 `... || true`，永远为真 = 死断言（基线就有）。改成真断言：
+  // 官方参照 chip 必须还在完整版的 group-head 里（它没被搬进结论优先档，是刻意的）
+  ok(/\$\{officialChipHtml\(decision\.official\)\}/.test(app), '完整版 group-head 仍渲染官方参照 chip')
   // 展开后仍然是完整那张表：直接复用 rows，不另拼一份
   const simpleBlock = app.slice(app.indexOf('if (simple) {'), app.indexOf('return `\n      <div class="table-wrap ${colHideClass'))
   ok(simpleBlock.includes('<tbody>${rows}</tbody>'), '展开后直接复用 rows，不另拼一份候选行')
