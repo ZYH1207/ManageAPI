@@ -7381,6 +7381,12 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     await new Promise((r) => setTimeout(r, routeTarget.allBusyMs))
     if (clientAbort.signal.aborted) return
     // 整轮重试：游标归零，失败名单保留（诊断页要看第一次的失败原因）
+    //
+    // 跳过集合必须清零：这一轮本身就是「等过了再试所有人」，把上一轮的
+    // 「这家不行、那把钥匙不行」带进来，等于等完一分钟谁也不试（实测整轮
+    // 重试变成空转，直接 502）。跳过只在**同一轮**内有效。
+    skippedProviders.clear()
+    skippedCredentials.clear()
     cursor = 0
     while (cursor < candidates.length) {
       const index = cursor

@@ -207,9 +207,12 @@ try {
 
   console.log('\n[4] 调度：间隔没到不采，到了就采')
   {
-    await call('PATCH', '/api/settings', { monitorIntervalMinutes: 1 })
-    // 刚采过：哪怕 tick 跑了 20 多次（≈2 秒），也不该碰余额接口
+    // 顺序要紧：**先写 lastRun，再打开间隔**。
+    // 反过来会留一个竞态窗口——间隔刚变成 1 分钟、而 lastRunAt 还是空（这个库
+    // 还没采过），调度器的判据是「没有 lastRun 就当到期」，那一跳必然去采一次，
+    // 然后被下面这两秒的计数抓到（基线偶尔红的就是这一下，不是调度器多采）。
     await setLastRun(5 * 1000)
+    await call('PATCH', '/api/settings', { monitorIntervalMinutes: 1 })
     const before = balanceHits
     await sleep(2000)
     ok(balanceHits === before, `未到期时一次都不采（上游收到 ${balanceHits - before} 次）`)

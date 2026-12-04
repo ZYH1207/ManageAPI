@@ -113,12 +113,20 @@ try {
   assert.equal(providers.tokenExpiresAt({ expires_in: 60 }, 1000), new Date(61000).toISOString())
   console.log('✓ 有效期解析：秒、相对时间及未声明')
   // 升级幂等且不改已有令牌。
+  //
+  // 断言版本号用 store.DB_VERSION 而不是写死的数字：这条要守的是「跨版本升上来
+  // 会补齐字段、且再读一次不漂移」，不是「当前刚好是第 8 版」。写死数字的结果是
+  // 每加一版迁移就无意义地红一次（v9 加站点字段时就是这样红的）。
   await store.mutate((db) => { db.version = 7; delete db.providers[0].adminTokenExpiresAt })
   const migrated = await store.readDb()
-  assert.equal(migrated.version, 8)
+  assert.equal(migrated.version, store.DB_VERSION)
   assert.equal(migrated.providers[0].adminTokenExpiresAt, null)
   assert.deepEqual((await store.readDb()).providers, migrated.providers)
-  console.log('✓ v7 → v8 迁移幂等，未知有效期不冒充永久')
+  // v8 引入的令牌字段在跨级升级后必须补齐（这才是这条真正守的东西）
+  for (const key of ['adminTokenExpiresAt', 'tokenRenewedAt', 'tokenRenewMethod', 'tokenRenewError', 'adminUserId']) {
+    assert.ok(Object.hasOwn(migrated.providers[0], key), `升级后缺字段：${key}`)
+  }
+  console.log(`✓ v7 → v${store.DB_VERSION} 迁移幂等，未知有效期不冒充永久、令牌字段补齐`)
 } finally {
   server.closeAllConnections()
   await new Promise((resolve) => server.close(resolve))
