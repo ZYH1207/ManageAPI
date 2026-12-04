@@ -455,7 +455,11 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       failRate >= FAIL_RATE_THRESHOLD
 
     // 冷却期内不放行，但不当成「坏站」：额度充上、限流过去就自动恢复，
-    // 判断依据是「最后一次不可用失败」晚于「最后一次成功」
+    // 判断依据是「最后一次不可用失败」晚于「最后一次成功」。
+    //
+    // 注意：这里**不按作用域省略冷却**。repository 既有契约是 wallet/budget 都吃
+    // 一个短窗口（见 UNAVAILABLE_COOLDOWN_MS 与 test/check-failure-kind.mjs），
+    // 作用域只决定「网关这一单还要不要换站」，不改评分侧的冷却口径。
     const blockedUntil =
       unavailableKind && unavailableAt > successAt
         ? cooldownUntil(unavailableKind, unavailableAt, unavailableRetryMs)

@@ -5,6 +5,9 @@
  * MODE=truncated      砍额度站（数到 40 就停）
  * MODE=noresponses    不支持 /responses（403，模拟只给 chat 的站）
  * MODE=failedstream   /responses 先开流再发 response.failed（模拟跑到一半失败）
+ * MODE=authfail       chat 一律 401 invalid api key（凭证级失败）
+ * MODE=noquota        chat 一律 403 insufficient balance（额度级，不能被当成 Key 无效）
+ * MODE=budget         chat 一律 403 REQUEST_BUDGET_EXCEEDED（请求级失败）
  */
 import { createServer } from 'node:http'
 
@@ -110,13 +113,29 @@ function sseResponses(res, text, { usage, failMidStream = false } = {}) {
   }, DELAY)
 }
 
+/**
+ * 上游真实收到的 chat 请求数。
+ *
+ * 为什么需要它：网关对外只在**成功**响应上带 x-manageapi-attempts，
+ * 失败响应没有这个头。要证明「同凭证的第二条供给被跳过」，必须问上游
+ * 「你到底被打了几个 chat 请求」——这才是不会说谎的证据。
+ */
+let chatCalls = 0
+
 createServer(async (req, res) => {
   // 测试辅助：把「只空一次」的计数器归零。EMPTY_ONCE 是进程级全局，
   // 多个测试用例连着跑时前一个用例会把那一次用掉，后面的就永远遇不上空回合
   if (req.url.includes('/__reset')) {
     emptyDropped = 0
+    chatCalls = 0
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: true }))
+    return
+  }
+  // 测试辅助：上游视角的调用计数（只读）
+  if (req.url.includes('/__stats')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ chatCalls }))
     return
   }
   if (req.url.includes('/models')) {
@@ -186,6 +205,46 @@ createServer(async (req, res) => {
   }
 
   if (req.url.includes('/chat/completions')) {
+    chatCalls += 1
+    // ── 失败作用域分流用的三种「站点侧失败」 ────────────────────────────────
+    // 只影响 chat 分支；/models 照常返回，所以这些站仍然能被正常同步建模。
+    // 三个模式互斥，且都不改 good/degraded/truncated/fail 的既有行为。
+    if (MODE === 'authfail') {
+      // Key 被拒：凭证级失败，换同凭证的其它供给也没用
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { message: 'Invalid API key provided', type: 'invalid_request_error', code: 'invalid_api_key' },
+        }),
+      )
+      return
+    }
+    if (MODE === 'noquota') {
+      // 余额不足：文案里带 403，但必须归成 quota（不是 Key 无效）——
+      // 这正是 check-failure-kind 锁住的顺序陷阱
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { message: 'insufficient balance', type: 'insufficient_quota', code: 'insufficient_balance' },
+        }),
+      )
+      return
+    }
+    if (MODE === 'budget') {
+      // 单次请求超预算：请求级失败，换哪家都一样，网关应直接回 400
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'REQUEST_BUDGET_EXCEEDED: 本次预计需要 200000 tokens，超过单次上限',
+            type: 'invalid_request_error',
+            code: 'request_budget_exceeded',
+          },
+        }),
+      )
+      return
+    }
+
     if (MODE === 'fail') {
       res.writeHead(503, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: { message: 'upstream unavailable', type: 'server_error' } }))

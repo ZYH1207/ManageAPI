@@ -119,6 +119,7 @@ import {
   clearFaultReports,
   faultMatcher,
   normalizeFailover,
+  skipTargetOf,
   FAULT_HOLD_MS,
 } from '../core/gateway/failover.js'
 import { splitOffers, isFreeOffer, resolvePool, FREE_PREFIX, FREE_BASE_PATH } from '../core/pricing/free.js'
@@ -6881,6 +6882,27 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   const emptyGuard = normalizeEmptyGuard(db.settings.emptyGuard)
   const recentEmpties = db.emptyTurns || []
 
+  // 失败范围决定下一步还试不试：
+  //   provider   这家整体不行 → 跳过这家其余供给
+  //   credential 这把 Key 废了 → 跳过同凭证的其余供给（别拿同一把坏钥匙撞第二遍）
+  //   request    这一单本身不成立 → 直接原话回 4xx，换多少家都一样
+  //   model/transient → 不额外跳过，按原有冷却/退避走
+  const skippedProviders = new Set()
+  const skippedCredentials = new Set()
+  let requestScopedError = null
+
+  /**
+   * 一次失败之后，下一跳要不要跳过什么。
+   * 口径只有一份（core/fault/failure.js#failureScope），这里只负责执行。
+   */
+  const noteFailureScope = (message, candidate) => {
+    const target = skipTargetOf(classifyFailure(message).scope, candidate)
+    if (!target) return
+    if (target.request) { requestScopedError = message; return }
+    if (target.credentialId) skippedCredentials.add(target.credentialId)
+    else if (target.providerId) skippedProviders.add(target.providerId)
+  }
+
   // 候选推进改成显式游标：守卫换站补问也要往前走同一根游标，
   // 否则外层循环会把已经试过的站再试一遍
   let cursor = 0
@@ -6891,6 +6913,9 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     // 客户端已断开就别再换站：后面的候选会立刻因 aborted 失败，
     // 把「根本没发出去的请求」记成它们的失败，污染可用率评分
     if (clientAbort.signal.aborted) return
+    // 前面那次失败已经指名「这家不行」或「这把钥匙不行」：别再撞同一处
+    if (skippedProviders.has(candidate.provider.id)) { cursor += 1; continue }
+    if (candidate.offer.credentialId && skippedCredentials.has(candidate.offer.credentialId)) { cursor += 1; continue }
     const attemptStarted = Date.now()
     try {
       const result = await forwardToUpstream({
@@ -7300,6 +7325,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         ms: Date.now() - attemptStarted,
       })
       bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id)
+      noteFailureScope(result.error, candidate)
+      if (requestScopedError) break
     } catch (error) {
       if (clientAbort.signal.aborted) return
       failures.push({
@@ -7309,10 +7336,24 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         ms: Date.now() - attemptStarted,
       })
       bufferTraffic(candidate.offer.id, false, error.message || String(error), null, candidate.provider.id)
+      noteFailureScope(error.message || String(error), candidate)
+      if (requestScopedError) break
     }
     // 游标手动推进：补问可能已经把 cursor 推到后面那家（pickFallback），
     // 再 ++ 一次就自然跳过已经用过的候选
     cursor += 1
+  }
+
+  // 这一单本身不成立（上下文超了、参数错、单次预算被打回）：换多少家结果都一样。
+  // 把上游原话交回去，状态码 400 —— 以前这种会走完所有候选再报 502「上游全挂」，
+  // 用户被引去充值/换站，而真正该做的是缩上下文。
+  if (requestScopedError) {
+    return openaiError(
+      res,
+      400,
+      `请求本身不成立：${requestScopedError}`,
+      'invalid_request_error',
+    )
   }
 
   // ── 成员全都忙：等一会再整轮重试一次 ──────────────────────────────
@@ -7345,6 +7386,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       const index = cursor
       const candidate = candidates[index]
       if (clientAbort.signal.aborted) return
+      if (skippedProviders.has(candidate.provider.id)) { cursor += 1; continue }
+      if (candidate.offer.credentialId && skippedCredentials.has(candidate.offer.credentialId)) { cursor += 1; continue }
       try {
         const result = await forwardToUpstream({
           candidate,
@@ -7429,6 +7472,20 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       `[网关自身] 这一单在网关内部就失败了（试了 ${failures.length} 个供给，没有一条真的发到站点）。` +
         '不是站点的问题，充值/换站都不会好；明细见 面板 → 智能决策 页与错误账本里「网关自身缺陷」的条目。',
       'server_error',
+    )
+  }
+  // 全是「这把钥匙被拒 / 额度耗尽」时，别再笼统说「上游全挂」：
+  // 这类失败换一家同凭证的供给也没用，客户端该看到的是「站点侧凭据问题」。
+  const allCredential =
+    failures.length > 0 && failures.every((f) => classifyFailure(f.error).kind === 'credential')
+  if (allCredential) {
+    return openaiError(
+      res,
+      502,
+      `[网关→中转站] 上游全部拒绝了这个站点侧的凭据（共试了 ${failures.length} 个供给）。` +
+        '这是站点那边 Key 失效/被禁用，不是你客户端的 Key 有问题；到 面板 → 站点 页换一把 Key。' +
+        '明细见 面板 → 智能决策 页与错误账本。',
+      'upstream_auth_failed',
     )
   }
   return openaiError(
