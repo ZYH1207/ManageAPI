@@ -47,6 +47,14 @@ async function requestJson(url, { apiKey, timeoutMs = 15000, headers = {}, metho
   try {
     return JSON.parse(text)
   } catch {
+    // 返回 HTML 几乎只有一个原因：地址填成了后台网页（/dashboard 之类），
+    // 而不是 API。原话只给用户一串 <!doctype html>，他无从下手——直接说清怎么改。
+    if (/^\s*</.test(text)) {
+      throw new Error(
+        `站点地址填错了：这个地址返回的是网页（HTML），不是 API。` +
+          `请把「API 端点」写成 网站地址 + 路径（多数中转站是 https://你的域名/v1）。当前请求：${url}`,
+      )
+    }
     throw new Error(`返回的不是 JSON：${text.slice(0, 120)}`)
   }
 }
