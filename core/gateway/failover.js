@@ -195,3 +195,27 @@ export function clearFaultReports(failover, { id, offerId, modelKey } = {}) {
   }
   failover.reports = raw.reports
 }
+
+/**
+ * 一次失败之后，下一跳要不要跳过什么。
+ *
+ * 把「作用域」翻译成「跳过目标」的**唯一一处**：网关循环只照着执行，
+ * 不再各写一份 if。这样口径能被纯函数测到（test/check-failure-scope.mjs），
+ * 而不是只能靠端到端碰运气。
+ *
+ *   request    → { request: true }              这一单不成立，别换站，原话交回客户端
+ *   credential → { credentialId } 或 { providerId }  这把钥匙废了，同凭证的别再去撞
+ *   provider   → { providerId }                 这家不行，跳过这家其余供给
+ *   model / transient（及其它） → null          不跳过，交给冷却与重试节奏
+ *
+ * @param {string} scope core/fault/failure.js#failureScope 的返回值
+ * @param {{provider?:{id?:string}, offer?:{credentialId?:string}}} candidate
+ */
+export function skipTargetOf(scope, candidate) {
+  const providerId = candidate?.provider?.id || null
+  const credentialId = candidate?.offer?.credentialId || null
+  if (scope === 'request') return { request: true }
+  if (scope === 'credential') return credentialId ? { credentialId } : providerId ? { providerId } : null
+  if (scope === 'provider') return providerId ? { providerId } : null
+  return null
+}

@@ -44,16 +44,80 @@ const RULES = [
     test: /model[_\s-]?not[_\s-]?found|not[_\s-]?supported[_\s-]?by|not[_\s-]?in[_\s-]?group|no[_\s-]?available[_\s-]?(channel|account)|model_not_in_group|模型不存在|模型不可用|无可用渠道|资源不存在/i,
   },
   {
+    // 鉴权失败：这把 Key 被拒（失效 / 禁用 / 无权限）。这是**凭据**的确定性失败，
+    // 不是站点不稳定——换一把 Key 就好，所以不能算站点故障，也不能只当这一条供给
+    // 的事：同凭证下其余供给也会一样被拒，跳过它们能省掉一轮无用的往返。
+    //
+    // 必须排在 quota / model-missing **之后**：`HTTP 403 insufficient balance`
+    // 里同时带 403，先命中 auth 会把「余额不足」误判成 Key 无效，把充值建议
+    // 变成换 Key 建议。所以这里刻意不写裸 401/403，只认鉴权专属文案。
+    kind: 'credential',
+    test: /invalid[_\s-]*api[_\s-]*key|incorrect[_\s-]*api[_\s-]*key|unauthorized|authentication[_\s-]?fail|invalid[_\s-]?token|api[_\s-]?key[_\s-]?(invalid|expired|disabled)|鉴权失败|密钥无效|无效的?\s*(api\s*)?key|apikey?\s*无效/i,
+  },
+  {
     kind: 'rate-limit',
     test: /\b429\b|rate[_\s-]?limit|too[_\s-]?many[_\s-]?requests|请求过于频繁|限流/i,
   },
 ]
 
 /**
+ * 失败的作用域：这一次失败**该跳过谁**。
+ *
+ * 归因（kind）回答「算谁的账」，作用域回答「下一跳还要不要试」。以前网关只有
+ * 一个隐含假设——「这次失败 = 这条供给此刻不行」，于是同一个坏 Key 会在同一家
+ * 站上被逐条供给撞一遍（每条都要等一次超时），而「这一单本身太大」反倒会让
+ * 好站整家进冷却。两者都是白烧时间。
+ *
+ *   request     这一单本身不成立（单次预算超限、参数错）：换哪家都一样，
+ *               直接把这句原话交回客户端，**既不跳站也不冷却**。
+ *   credential  这把钥匙废了（401/403 鉴权失败、余额/额度耗尽）：同凭证下
+ *               其余供给也会一样被拒，跳过它们；不影响用别的 Key 的供给。
+ *   provider    这家没有这个模型/渠道（404 model not found）、或这家连不上：
+ *               跳过这家其余供给，别在同一家上反复撞。
+ *   model       只有这一条供给不合适（例如这个模型不支持某个协议路径）：
+ *               只往前走一条，同站同模型的其它路径照试。
+ *   transient   限流（429）这类临时态：退避即恢复，不做任何跳过。
+ */
+export const FAILURE_SCOPE = {
+  REQUEST: 'request',
+  CREDENTIAL: 'credential',
+  PROVIDER: 'provider',
+  MODEL: 'model',
+  TRANSIENT: 'transient',
+}
+
+/** kind → scope。order 无关：kind 已经是 classifyFailure 判出来的唯一结果。 */
+const KIND_SCOPE = {
+  budget: FAILURE_SCOPE.REQUEST,
+  credential: FAILURE_SCOPE.CREDENTIAL,
+  quota: FAILURE_SCOPE.CREDENTIAL,
+  'model-missing': FAILURE_SCOPE.PROVIDER,
+  'protocol-unsupported': FAILURE_SCOPE.MODEL,
+  'rate-limit': FAILURE_SCOPE.TRANSIENT,
+}
+
+/**
+ * 预检层 → scope。连接层（dns/tcp/tls）失败是「这家这次连不上」，
+ * 与「这家没有这个模型」同样是站点范围内的判断。
+ */
+const LAYER_SCOPE = {
+  auth: FAILURE_SCOPE.CREDENTIAL,
+  entry: FAILURE_SCOPE.PROVIDER,
+  dns: FAILURE_SCOPE.PROVIDER,
+  tcp: FAILURE_SCOPE.PROVIDER,
+  tls: FAILURE_SCOPE.PROVIDER,
+}
+
+/** 已知 kind 的作用域；未知 kind（真正的站点故障）按 provider 处理：保守地跳过这家。 */
+export function failureScope(kind) {
+  if (!kind) return FAILURE_SCOPE.PROVIDER
+  return KIND_SCOPE[kind] || FAILURE_SCOPE.PROVIDER
+}
+
+/**
  * 各类「暂时不可用」的等待时长：多久之后值得再试一次。
  * 能拿到上游自己说的时长时以它为准（见 retryAfterFromText），这张表只是兜底。
- */
-export const UNAVAILABLE_COOLDOWN_MS = {
+ */export const UNAVAILABLE_COOLDOWN_MS = {
   // 余额不足：充值就解，1 分钟只为避免同一秒里把同一个 403 撞十几遍。
   // 以前是 30 分钟——「充了钱还要罚站半小时」，而且冷却到期还要一次成功证据
   // 才解除；定时探测关着的时候没人去探，供给就被永久锁死（真实踩过：
@@ -327,7 +391,8 @@ export function classifyFailure(message) {
   // 必须排在最前：本地缺陷的文案里可能同时出现「连接」「超时」这类上游词，
   // 先让 RULES 命中就会被记成限流/余额，供给白白消失一个窗口。
   if (isLocalDefect(text)) {
-    return { kind: 'local', countsAsOutage: false, retryAfterMs: 0, localDefect: true }
+    // 我方缺陷不跳任何站、也不冷却：既不是站点的问题，也不是这一单的问题
+    return { kind: 'local', countsAsOutage: false, retryAfterMs: 0, localDefect: true, scope: FAILURE_SCOPE.TRANSIENT }
   }
   // 预检的判决必须排在 RULES **之前**：它的文案里带着 `HTTP 403`，
   // 先走 RULES 会被 quota / rate-limit 抢走（「Key 无效」里没有这些词时
@@ -342,6 +407,8 @@ export function classifyFailure(message) {
       countsAsOutage: rule.countsAsOutage,
       retryAfterMs: 0,
       localDefect: rule.localDefect,
+      // 预检层是网关自己判出来的结构化事实，作用域直接按层给，不再从文案猜
+      scope: LAYER_SCOPE[layer] || FAILURE_SCOPE.PROVIDER,
     }
   }
   for (const rule of RULES) {
@@ -351,10 +418,12 @@ export function classifyFailure(message) {
         countsAsOutage: false,
         retryAfterMs: retryAfterFromText(text),
         localDefect: false,
+        scope: failureScope(rule.kind),
       }
     }
   }
-  return { kind: null, countsAsOutage: true, retryAfterMs: 0, localDefect: false }
+  // 没有已知 kind = 真正的站点故障（5xx / 非 JSON / 超时），跳过这家其余供给
+  return { kind: null, countsAsOutage: true, retryAfterMs: 0, localDefect: false, scope: FAILURE_SCOPE.PROVIDER }
 }
 
 /**
