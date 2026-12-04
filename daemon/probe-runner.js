@@ -1,15 +1,15 @@
 /**
  * 探测执行器：HTTP 路由和定时调度共用同一份逻辑。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import * as bench from '../core/benchmark.js'
-import { probeModel } from '../core/probe.js'
-import { preflight } from '../core/probe-preflight.js'
-import { offerCost } from '../core/pricing.js'
-import { usageRowCost } from '../core/monitor.js'
-import { recordProbeSpend } from '../core/probe-spend.js'
-import { looksLikeLocalNetworkOutage, NETWORK_FAILURE } from '../core/failure.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import * as bench from '../core/probe/benchmark.js'
+import { probeModel } from '../core/probe/probe.js'
+import { preflight } from '../core/probe/probe-preflight.js'
+import { offerCost } from '../core/pricing/pricing.js'
+import { usageRowCost } from '../core/probe/monitor.js'
+import { recordProbeSpend } from '../core/probe/probe-spend.js'
+import { looksLikeLocalNetworkOutage, NETWORK_FAILURE } from '../core/fault/failure.js'
 
 /**
  * 缓存数字的保质期（固定 2 小时，不随定时间隔变）：距上次真测过缓存超过这么久，
@@ -64,7 +64,7 @@ export function isGenerativeMediaModel(modelKey) {
 }
 
 /**
- * 网络类失败判据 + 跨站同簇识别：口径唯一实现放在 core/failure.js。
+ * 网络类失败判据 + 跨站同簇识别：口径唯一实现放在 core/fault/failure.js。
  *
  * 为什么不再各写一份：真实流量侧（bufferTraffic）和探针侧是两条独立的记账路径，
  * 2026-11-07 实测过两边不同步的后果——探针侧认不出中文「超时」（44% 命中），

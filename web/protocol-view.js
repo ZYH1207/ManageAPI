@@ -5,7 +5,7 @@
  * 全塞进 app.js 会糊掉；按 free-platform.js 的先例拆成模块，app.js 只负责在
  * 切到这个 tab 时调 ensureProtocolView()。
  *
- * 和后端 core/protocol-probe.js 的分工：
+ * 和后端 core/probe/protocol-probe.js 的分工：
  *   - 后端负责发请求、判定能力、推断真实协议、落协议记录；
  *   - 这里负责多选树、把结果画成「表面协议 / 真实协议 / 指示灯」，以及记录列表。
  * 两边不各写一套判定，避免页面结论和接口结论打架。

@@ -1,15 +1,15 @@
 /**
- * 体检执行器：发请求的那一半。判定逻辑全在 core/checkup.js（纯函数）。
+ * 体检执行器：发请求的那一半。判定逻辑全在 core/probe/checkup.js（纯函数）。
  *
  * 为什么要跟诊断页的其他部分分开：诊断页平时是「读账本」，纯本地零请求；
  * 只有用户亲手点「体检」才允许真的打上游（探针会花 token）。这条边界必须
  * 在代码结构上就看得见，避免哪天被别的地方顺手调用变成定时刷上游。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import * as providers from '../core/providers.js'
-import { probeModel } from '../core/probe.js'
-import { buildCheckupReport } from '../core/checkup.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import * as providers from '../core/model/providers.js'
+import { probeModel } from '../core/probe/probe.js'
+import { buildCheckupReport } from '../core/probe/checkup.js'
 
 /** 并发：体检要快（用户等着看），但不能把站打爆 */
 const CONCURRENCY = 3
@@ -19,7 +19,7 @@ const CONCURRENCY = 3
  *
  * @param {{modelKey?: string, offerIds?: string[]}} options
  *        modelKey：体检哪个模型（按 modelKey 归一化匹配）；offerIds：直接点名
- * @returns {Promise<object>} core/checkup.js 的体检报告
+ * @returns {Promise<object>} core/probe/checkup.js 的体检报告
  */
 export async function runCheckup({ modelKey, offerIds } = {}) {
   const db = await store.readDb()

@@ -14,22 +14,22 @@
  * 「定时探测 = 关闭」只关例行体检：冷却/待复测的那几条仍会按复测节奏去验，
  * 否则关掉定时探测之后，它们永远拿不到新证据，也就永远不放行（见下面 selfHealOnly）。
  *
- * 暂停时段（core/schedule.js）优先于上面一切：窗口内一个请求都不发，到点自动恢复。
+ * 暂停时段（core/gateway/schedule.js）优先于上面一切：窗口内一个请求都不发，到点自动恢复。
  *
  * 连锁机制：自动路由开着时，定时探针整体让位——实时性由轮巡保证（autoprobe），
  * 固定定时探针纯属重复花钱。这个门只看自动路由的**开关状态**：轮巡因流量安静
  * 自动停下时，定时探针也不恢复（自动路由模式还在，下波流量轮巡接着接管）；
  * 只有手动关掉自动路由，探测职责才交还给定时探针。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import * as fxLib from '../core/fx.js'
-import { pauseStatus } from '../core/schedule.js'
-import { scoreOffers } from '../core/score.js'
-import { normalizeAutoRoute } from '../core/auto-route.js'
-import { admissionOfScore } from '../core/router.js'
-import { probeEgress } from '../core/egress.js'
-import { NETWORK_FAILURE } from '../core/failure.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import * as fxLib from '../core/pricing/fx.js'
+import { pauseStatus } from '../core/gateway/schedule.js'
+import { scoreOffers } from '../core/model/score.js'
+import { normalizeAutoRoute } from '../core/gateway/auto-route.js'
+import { admissionOfScore } from '../core/gateway/router.js'
+import { probeEgress } from '../core/gateway/egress.js'
+import { NETWORK_FAILURE } from '../core/fault/failure.js'
 
 const MAX_PER_TICK = 10
 const CHECK_INTERVAL_MS = 60000
@@ -48,7 +48,7 @@ const LEDGER_INTERVAL_DEFAULT = 10
  * 出口自检的自动补跑间隔。
  *
  * 只在「检测到跨站网络失败」时才跑——不是定时轮询。判据与跨站同簇防护
- * 用的是同一个正则（core/failure.js#NETWORK_FAILURE），这样「哪些失败算网络类」
+ * 用的是同一个正则（core/fault/failure.js#NETWORK_FAILURE），这样「哪些失败算网络类」
  * 不会出现两套口径。
  *
  * 10 分钟的理由：网络抖动通常几秒到几十秒，补跑一次就能拿到对照证据；

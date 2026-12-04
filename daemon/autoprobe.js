@@ -27,12 +27,12 @@
  * 活跃标记放在内存：进程重启后本来就该重新观察（重启前的流量说明不了现在），
  * 而且这是热路径上的记录，写库太重。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import { normalizeAutoRoute } from '../core/auto-route.js'
-import { selectCandidates } from '../core/router.js'
-import { scoreOffers } from '../core/score.js'
-import { normalizeDecisionMode, tierMetricOf } from '../core/decision-mode.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import { normalizeAutoRoute } from '../core/gateway/auto-route.js'
+import { selectCandidates } from '../core/gateway/router.js'
+import { scoreOffers } from '../core/model/score.js'
+import { normalizeDecisionMode, tierMetricOf } from '../core/gateway/decision-mode.js'
 
 /** 距最近一次网关请求超过这么久，就算「自动路由空闲了」，停止轮巡 */
 export const AUTOPROBE_ACTIVITY_WINDOW_MS = 10 * 60_000

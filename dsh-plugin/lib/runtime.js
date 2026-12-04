@@ -14,7 +14,7 @@ export const BASE_DIR = resolve(PLUGIN_ROOT, '..')
 export const DEFAULT_PORT = 4319
 export const LOOPBACK_HOST = '127.0.0.1'
 export const DAEMON_ENTRY_RELATIVE = join('daemon', 'index.js')
-export const RUNTIME_MARKERS = [DAEMON_ENTRY_RELATIVE, join('core', 'store.js')]
+export const RUNTIME_MARKERS = [DAEMON_ENTRY_RELATIVE, join('core', 'store', 'store.js')]
 
 /** 冻结：E 棒产物 = $PLUGIN_ROOT/client.js，与 exports["./client"] 一致。 */
 export const CLIENT_ENTRY = './client.js'
@@ -46,7 +46,7 @@ export function normalizeConfig(raw) {
   }
 }
 
-/** 只认「同时有 daemon/index.js 与 core/store.js」的目录；只读 stat。 */
+/** 只认「同时有 daemon/index.js 与 core/store/store.js」的目录；只读 stat。 */
 export function isRuntimeDir(dir) {
   if (typeof dir !== 'string' || dir.length === 0) return false
   try {

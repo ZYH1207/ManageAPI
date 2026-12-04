@@ -5,7 +5,7 @@
  *   这一栏要等 T2b 的 OAuth 才真正可用，先做成不依赖全局 state 的纯函数，
  *   入参只有数据 + esc + t。接进 app.js 时只换一行调用，也方便单独测。
  *
- * 数据结构见 docs/free-api-plan.md 附录 A：
+ * 数据结构见 docs/history/free-api-plan.md 附录 A：
  *   platform = { id, connectorId, label, enabled }
  *   account  = { id, platformId, label, status, lastCheckinAt, quota }
  */

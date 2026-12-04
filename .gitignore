@@ -7,7 +7,7 @@ Thumbs.db
 # 本地测试产生的数据目录
 .test-data/
 .smoke/
-.test/tmp/
+test/tmp/
 
 # 编辑器
 .vscode/

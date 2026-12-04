@@ -6,12 +6,12 @@
 
 **中文** · [English](README.en.md)
 
-![概览页](docs/screenshot-overview.png)
+![概览页](docs/assets/screenshots/screenshot-overview.png)
 
 > 界面支持中英切换（顶栏右上角的下拉），选择记在浏览器里。
 > 下图是英文模式：
 >
-> ![English UI](docs/screenshot-overview-en.png)
+> ![English UI](docs/assets/screenshots/screenshot-overview-en.png)
 
 ---
 
@@ -228,17 +228,17 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 支持深色模式（深蓝底 + 薄荷绿）：
 
-![深色模式](docs/screenshot-dark.png)
+![深色模式](docs/assets/screenshots/screenshot-dark.png)
 
 界面中英双语，顶栏下拉切换，偏好存在 `localStorage`。默认跟随浏览器语言（中文环境给中文，其余给英文）。
 
-![语言切换](docs/screenshot-lang.png)
+![语言切换](docs/assets/screenshots/screenshot-lang.png)
 
-![英文界面](docs/screenshot-pricing-en.png)
+![英文界面](docs/assets/screenshots/screenshot-pricing-en.png)
 
 顶栏的「文档」打开内置使用说明，中英各一份，左边带目录：
 
-![使用说明](docs/screenshot-help.png)
+![使用说明](docs/assets/screenshots/screenshot-help.png)
 
 ---
 
@@ -262,7 +262,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 站点卡片上点 **导入倍率**，会列出该站所有分组，每个后面标着倍率和能覆盖你几个模型，能用的排在前面：
 
-![选择分组](docs/screenshot-groups.png)
+![选择分组](docs/assets/screenshots/screenshot-groups.png)
 
 选中你买的那一档 → **应用倍率** → 倍率写进下面所有模型，比价 / 决策 / 路由立刻同步。选中的分组会记在这把 Key 上，下次打开默认选中。
 
@@ -270,7 +270,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 ### 自定义倍率与恢复
 
-![站点页](docs/screenshot-providers.png)
+![站点页](docs/assets/screenshots/screenshot-providers.png)
 
 「分组倍率」那几行：
 
@@ -327,7 +327,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 > 注：模型广场里另有一个 `official_pricing` 字段，实测不少站把它填成同一个占位值（比如所有 deepseek 模型都报 0.15），所以工具不用它，只用 `pricing`（站方原价）。
 
-![基准价页](docs/screenshot-benchmark.png)
+![基准价页](docs/assets/screenshots/screenshot-benchmark.png)
 
 ---
 
@@ -346,7 +346,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 全部走流式请求，顺带拿到 TTFT（首 token 延迟）。
 
-![探针页](docs/screenshot-probes.png)
+![探针页](docs/assets/screenshots/screenshot-probes.png)
 
 点表格里任意一行会展开，能看到分数怎么算出来的，以及最近一次探测的原始证据——掉包站会显示「实际返回 `{"fp":"XX99","calc":0}`」，砍额度站会显示「最高数字 41，finish_reason=length」。
 
@@ -360,7 +360,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 质量     quality    = availability × integrity
 ```
 
-**失败要先归因，再决定算不算账**（`core/failure.js`）：
+**失败要先归因，再决定算不算账**（`core/fault/failure.js`）：
 
 | 上游返回 | 算故障吗 | 处理 |
 |---|---|---|
@@ -454,7 +454,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 决策页就是这么排的——名义价 ¥0.65 的站被 ¥4.23 的站顶掉，因为它被判「结果可疑」：
 
-![智能决策页](docs/screenshot-decision.png)
+![智能决策页](docs/assets/screenshots/screenshot-decision.png)
 
 ### 手动干预
 
@@ -533,7 +533,7 @@ ManageAPI 针对这三点，分别做了**比价**、**探针**、**网关**。
 
 中转站的免费模型和 Agent 平台的免费积分，收在一个独立页面里，**不参与付费比价，也不参与自动选站**。
 
-![免费页 · 中转站侧](docs/screenshot-free-relay.png)
+![免费页 · 中转站侧](docs/assets/screenshots/screenshot-free-relay.png)
 
 页内用顶部切换分两栏：
 
@@ -557,7 +557,7 @@ model = free/deepseek-v4.1-flash   # 免费池
 
 前缀只能把请求「升级」到免费池，不能降级回付费，所以两种入口不会冲突。免费池用尽时返回 `402 free_pool_exhausted` 并列出各来源的重置时间，**不会静默回落到付费**——那等于背着你花钱。
 
-![免费页 · 平台侧](docs/screenshot-free-platform.png)
+![免费页 · 平台侧](docs/assets/screenshots/screenshot-free-platform.png)
 
 平台侧支持多账号、每日签到（幂等，同一天只成功一次）和额度倒计时。**只有实现了自动签到的平台才显示「签到」按钮**：WorkBuddy / CodeBuddy 会真实请求平台接口，成功才写账本；手动平台和 ZCode 没有自动签到，按钮不出现，省得点了报错。WorkBuddy / CodeBuddy 支持点「连接」后自动读积分，标了**实验性**——它走的是平台给自家 IDE 用的未公开接口，平台升级可能失效；失效时只是读不到数据，不影响别的功能。
 
@@ -588,11 +588,11 @@ ZCode 的额度分两种口径，卡片会分别写清楚：**本周期**（每�
   每切一次，客户端那几十万 token 的上下文就要在上游从头算一遍，缓存命中率暴跌，省下的差价不够赔变慢和缓存重建。
 - 所以在路由逻辑改好之前，先不开这一路：`/v1/models` 只剩真模型，`model: "AutoThink"` 也按普通模型名处理（没有这条供给就是 404/400，不会偷偷开接管）。
 - 代码一行没删：后端开关 `settings.autoRoute`、挑选/迟滞、探针轮巡、漂移转移全部保留，
-  `core/auto-route.js` 里把 `AUTO_ROUTE_CLIENT_SWITCH` 改回 `true`、面板里把 `AUTO_ROUTE_UI_HIDDEN` 改回 `false` 就都回来了。
+  `core/gateway/auto-route.js` 里把 `AUTO_ROUTE_CLIENT_SWITCH` 改回 `true`、面板里把 `AUTO_ROUTE_UI_HIDDEN` 改回 `false` 就都回来了。
 
 免费入口（`/free/v1`、`free/` 前缀）从来不参与接管：把免费请求偷偷改派到付费模型等于静默扣钱。
 
-![网关页](docs/screenshot-gateway.png)
+![网关页](docs/assets/screenshots/screenshot-gateway.png)
 
 ### 怎么选站
 
@@ -630,7 +630,7 @@ ZCode 的额度分两种口径，卡片会分别写清楚：**本周期**（每�
 
 ## 用量
 
-![用量页](docs/screenshot-usage.png)
+![用量页](docs/assets/screenshots/screenshot-usage.png)
 
 按「天 × Key × 站点 × 模型」聚合，独立存 `usage.json`——它是唯一会持续增长的数据，混进配置文件会让每次写配置都变慢。
 
@@ -644,7 +644,7 @@ ZCode 的额度分两种口径，卡片会分别写清楚：**本周期**（每�
 
 比价和探针回答「现在哪家划算」，监控回答「这几天发生了什么」。
 
-![监控页](docs/screenshot-monitor.png)
+![监控页](docs/assets/screenshots/screenshot-monitor.png)
 
 三样东西都是**定时采回来的**，默认每 30 分钟一轮（可关）。采集只读站点公开接口和后台接口，不花 token，所以可以比探针勤：
 
@@ -717,29 +717,40 @@ daemon 只绑 `127.0.0.1`，面板不对外网开放，也不做账号鉴权。*
 ## 目录结构
 
 ```
-core/              宿主无关的核心逻辑（不依赖任何运行时框架）
-  store.js           数据目录、JSON 原子写、凭据加解密
-  backup.js          每日自动备份（db + master.key + 旁路数据）
-  inventory.js       站点 / 凭据 / 模型供给 CRUD、分组倍率、网关 Key、路由日志
-  pricing.js         成本归一、排序、结论生成
-  benchmark.js       基准价表
-  model-prices.js    内置官方参考价
-  providers.js       出站请求：拉模型、试读余额、读可用渠道 / 模型广场
-  model-plaza.js     模型广场解析（分组倍率 + 模型原价）
-  probe.js           指纹 / 截断 / 虚报 / 缓存 四项探测
-  score.js           短期评分（含有效期）、长期评分（时间衰减）
-  failure.js         失败归因：站点故障 vs 额度/限流/模型不可用（含冷却时长）
-  quality-signals.js 真实响应的质量抽样：空回答 / 计费虚报（token 估算）
-  router.js          候选筛选与排序
-  usage.js           用量聚合（天 × Key × 站点 × 模型）
-  free.js            免费池判定：实际价 = 0、free/ 前缀、入口解析
-  quota.js           免费额度记账（按次 / token / 积分，日 / 月窗口）
-  rank-free.js       免费池闸门与排序（质量只做闸门，不参与排序）
+core/              宿主无关的核心逻辑（不依赖任何运行时框架），按领域分桶
+  gateway/           请求进出那一层：路由、候选、故障切换、协议与线格式
+    router.js          候选筛选与排序
+    route-orchestrator.js  代理执行与故障切换编排
+    route-groups.js    分组路由、auto-route.js 自动选路、decision-mode.js 决策模式
+    affinity.js        会话粘性、active-requests.js 在途请求、schedule.js 调度取号
+    failover.js / fallback-ladder.js / lock-failover.js  三级降级与锁失败转移
+    empty-guard.js     空回答兜底、egress.js 出口归属
+    wire.js / upstream-protocol.js / anthropic-wire.js / anthropic-upstream.js  线格式与上游协议
+  pricing/           计价：成本归一、价表、汇率、免费池
+    pricing.js / model-prices.js / price-board.js / price-probe.js
+    newapi-pricing.js / cache-price-backfill.js / fx.js
+    quota.js / free.js / rank-free.js
+  probe/             探测与监控
+    probe.js / probe-preflight.js / probe-spend.js
+    protocol-catalog.js / protocol-probe.js / protocol-records.js / protocol-verdict.js
+    benchmark.js / checkup.js / monitor.js / latency.js / net-timing.js
+  ledger/            账本与用量
+    usage.js / usage-detail.js / usage-ledger.js / ledger-index.js
+    site-ledger.js / offer-stats.js
+  fault/             故障与质量信号
+    failure.js / fault-signal.js / fault-triage.js / fault-reporter.js
+    anomaly.js / error-fingerprint.js / evidence-reset.js / diagnosis.js
+    quality-signals.js / real-drift.js / balance.js / balance-guard.js / tool-repair.js
+  model/             模型 / 站点 / 供给
+    inventory.js       站点 / 凭据 / 模型供给 CRUD、分组倍率、网关 Key、路由日志
+    providers.js       出站请求：拉模型、试读余额、读可用渠道 / 模型广场
+    provider-session.js 站点登录态
+    catalog.js / model-name.js / model-plaza.js / speed-model.js / score.js
+  store/             存储底座
+    store.js           数据目录、JSON 原子写、凭据加解密
+    fsx.js             原子写工具、backup.js 每日自动备份（db + master.key + 旁路数据）
   platforms/         平台积分：connector 接口、手动连接器、额度账本、独立 free.json
                      内置连接器：WorkBuddy / CodeBuddy（网页授权）、ZCode（读本机客户端）
-  catalog.js         常用站点 / 平台预置目录（只填能确认的地址）
-  balance.js         云厂商余额适配器（硅基流动 / DeepSeek / Moonshot）
-  monitor.js         监控数据：余额曲线、倍率变动、公告、告警与冷却
 
 daemon/            本地 HTTP 服务 + 网关（同一个端口）
   index.js           启动、端口选择、开浏览器
@@ -758,27 +769,23 @@ web/               前端（原生 JS，无构建，无框架）
   free-platform.js   免费页 · 平台栏
   style.css          CSS 变量双主题
 
-.test/             测试与截图工具
+test/              测试与截图工具（全仓库唯一的测试约定）
   mock-upstream.mjs  假中转站（MODE=good|degraded|truncated|fail）
   run-*.mjs          端到端脚本
+  check-*.mjs        逐功能自检（判定逻辑的唯一防线）
   seed-showcase.mjs  生成 README 用的展示数据
   capture-shots.mjs  无头 Chrome 抓截图（SHOT_LANG=en 出英文图）
-  check-lang.mjs     中英切换往返检查
-  check-free-relay.mjs   免费池闸门与配额记账自检
-  check-free-platform.mjs 平台侧 CRUD / 签到幂等 / 账本自检
-  check-workbuddy-quota.mjs 额度口径：包内剩余 vs 本周期剩余、同租户识别
-  check-free-quota-view.mjs 卡片上「剩余」显示的是本周期可用量
-  check-zcode.mjs    ZCode 连接器：凭据解密、套餐/用量换算、缺客户端时的提示
-  check-instance-backup.mjs 单实例锁（失效锁清理）+ 自动备份/保留策略
-  check-fx.mjs       汇率：自动拉取、手动优先、拉取失败沿用旧值、三角换算
-  check-routable-offers.mjs 在役供给过滤自检：暂停/忽略/下线的供给不进路由也不被探针
-  check-group-dedupe.mjs 分组名归一化自检：带空白的同名分组不会反复长出重复供给
-  check-group-delete.mjs 删除分组自检：孤儿分组连行删、Key 分组保留 Key 并可重新导入
   dump-strings.mjs   把界面上所有中文文案抓成清单，加新文案时对照用
+  plugin/            插件侧验收（原 dsh-plugin 内的测试目录）
+    check-release.mjs  插件全量验收入口（release gate）
 
-docs/              README 用图 + 设计文档
-  dsh-plugin-plan.md DSH 插件端规划（功能清单与扩展点）
-  free-api-plan.md   免费额度池开发计划（中转站免费模型 + 平台积分）
+docs/              架构文档 + 历史材料
+  ARCHITECTURE.md    架构与设计取舍（先读这个）
+  fault-signal.md    故障信号口径、lan.md 局域网、local-domain.md 本地域名
+  history/           历史设计 / 交付 / 政策材料（不再维护，只作追溯）
+    dsh-plugin-plan.md / free-api-plan.md / DESIGN-FINAL.md
+    DATA-VERDICT.md / DELIVERY.md / PRICE-POLICY.md / dsh-pluginize/
+  assets/screenshots/  README 用图（capture-shots.mjs 写到这里）
 ```
 
 `core/` 不依赖任何宿主，可以单独复用。
@@ -829,48 +836,48 @@ node ~/manage-api-previews/preview.mjs down --all
 监控那套是自包含的——它自己起假上游、自己起服务、跑完自己退出：
 
 ```bash
-node .test/run-monitor.mjs
+node test/run-monitor.mjs
 ```
 
 端到端探针测试需要三个假站和一个指向它们的实例（`run-e2e.mjs` 连的是 4399）：
 
 ```bash
 # 终端 1/2/3：三个不同毛病的假站
-MODE=good PORT=5101 node .test/mock-upstream.mjs
-MODE=degraded PORT=5102 node .test/mock-upstream.mjs
-MODE=truncated PORT=5103 node .test/mock-upstream.mjs
+MODE=good PORT=5101 node test/mock-upstream.mjs
+MODE=degraded PORT=5102 node test/mock-upstream.mjs
+MODE=truncated PORT=5103 node test/mock-upstream.mjs
 
 # 终端 4：另起一份数据目录，别污染你自己的
 MANAGE_API_HOME=/tmp/e2e node daemon/index.js --port 4399
 
 # 终端 5
-node .test/run-e2e.mjs
+node test/run-e2e.mjs
 ```
 
 `MODE` 可选 `good` / `degraded`（掉包 + 虚报）/ `truncated`（砍额度）/ `fail`（chat 一律 503，`run-gateway.mjs` 的「会挂的站」用它）。
 
-网关端到端（路由、故障切换、流式、鉴权）用同一套环境，只是 5103 换成 `MODE=fail`，然后跑 `node .test/run-gateway.mjs`。
+网关端到端（路由、故障切换、流式、鉴权）用同一套环境，只是 5103 换成 `MODE=fail`，然后跑 `node test/run-gateway.mjs`。
 
 Responses 协议端到端（协议降级、`response.failed` 换站、usage 映射）需要两个额外形态的 mock：
 
 ```bash
-MODE=noresponses  PORT=5104 node .test/mock-upstream.mjs  # 只给 chat，/responses 返 403
-MODE=failedstream PORT=5105 node .test/mock-upstream.mjs  # 200 开流后发 response.failed
+MODE=noresponses  PORT=5104 node test/mock-upstream.mjs  # 只给 chat，/responses 返 403
+MODE=failedstream PORT=5105 node test/mock-upstream.mjs  # 200 开流后发 response.failed
 
 # 用全新数据目录，然后（5101 用 MODE=good）
 MANAGE_API_HOME=/tmp/maresp node daemon/index.js --port 4399
-node .test/run-responses-gateway.mjs
+node test/run-responses-gateway.mjs
 ```
 
 免费池平台侧的两条自检不需要网络，直接跑：
 
 ```bash
-node .test/check-free-platform.mjs   # 平台/账号 CRUD、签到幂等、账本级联
-node .test/check-workbuddy-quota.mjs # 额度口径：包内剩余 vs 本周期剩余、同租户识别
-node .test/check-free-quota-view.mjs # 卡片上「剩余」是否用本周期可用量
-node .test/check-zcode.mjs           # ZCode 连接器（不联网、不读真实客户端）
-node .test/check-fx.mjs              # 汇率：自动/手动/失败兜底（假 fetch，不联网）
-node .test/check-routable-offers.mjs # 暂停/忽略/下线的供给不进路由、不被探针（自起假上游）
+node test/check-free-platform.mjs   # 平台/账号 CRUD、签到幂等、账本级联
+node test/check-workbuddy-quota.mjs # 额度口径：包内剩余 vs 本周期剩余、同租户识别
+node test/check-free-quota-view.mjs # 卡片上「剩余」是否用本周期可用量
+node test/check-zcode.mjs           # ZCode 连接器（不联网、不读真实客户端）
+node test/check-fx.mjs              # 汇率：自动/手动/失败兜底（假 fetch，不联网）
+node test/check-routable-offers.mjs # 暂停/忽略/下线的供给不进路由、不被探针（自起假上游）
 ```
 
 ### 检查中英切换
@@ -879,18 +886,18 @@ node .test/check-routable-offers.mjs # 暂停/忽略/下线的供给不进路由
 
 ```bash
 chrome --headless=new --remote-debugging-port=9222 about:blank &
-node .test/check-lang.mjs
+node test/check-lang.mjs
 ```
 
 ### 重新生成 README 截图
 
 ```bash
-MANAGE_API_HOME=/tmp/showcase node .test/seed-showcase.mjs
+MANAGE_API_HOME=/tmp/showcase node test/seed-showcase.mjs
 MANAGE_API_HOME=/tmp/showcase node daemon/index.js --port 4319
 
 # 另一个终端
 chrome --headless=new --remote-debugging-port=9222 about:blank
-node .test/capture-shots.mjs
+node test/capture-shots.mjs
 ```
 
 展示数据里的站点名（云雀 / 星链 / 极光 / 苍穹）全是虚构的。
@@ -901,9 +908,9 @@ node .test/capture-shots.mjs
 
 - **更多上游类型** —— 目前针对 one-api / new-api / Sub2API 系优化，其他自建网关要手动填价
 - **主密码派生密钥** —— 提升本地密钥强度
-- **自动路由** —— ⏸ **入口暂时收起**（2026-10-30）。接管会让网关在模型间反复切，而 KV 缓存绑在模型 + 上游分组上，每切一次上下文就要重算一遍，缓存命中率大幅暴跌——省下的差价不够赔变慢和缓存重建。实现（挑选 / 迟滞 / AutoThink / 轮巡 / 漂移转移）全部保留，只是不从界面与 `/v1/models` 里露出。要打开：`core/auto-route.js` 的 `AUTO_ROUTE_CLIENT_SWITCH` 与 `web/app.js` 的 `AUTO_ROUTE_UI_HIDDEN`。**待做**：把「换模型 = 上下文重算」计入决策（至少让模型切换需要明显更大的收益），再谈重新开放。
-- **免费额度池** —— ✅ 已完成（T0/T1/T2a/T2b 四个里程碑全部上线）：中转站免费模型与平台积分独立成页、独立排序，不参与付费比价。开发过程见 [`docs/free-api-plan.md`](docs/free-api-plan.md)；剩余的「平台额度接入网关」单列为下面一条。
-- **平台额度接入网关** —— ⏸ **暂停开发**。各平台对第三方调用检测严格（反代 / 客户端识别——ZCode 的额度接口已实测「只认客户端本体」），模拟客户端代发对话是对抗风控的军备竞赛，账号封禁风险由用户承担，与本项目「显式、不偷偷」的原则冲突。平台积分**保持只读展示**（余额、签到、剩余天数），不接入 `/v1/chat/completions`。原方案与决策记录见 [`docs/free-api-plan.md`](docs/free-api-plan.md) 的 **T2c**。
+- **自动路由** —— ⏸ **入口暂时收起**（2026-10-30）。接管会让网关在模型间反复切，而 KV 缓存绑在模型 + 上游分组上，每切一次上下文就要重算一遍，缓存命中率大幅暴跌——省下的差价不够赔变慢和缓存重建。实现（挑选 / 迟滞 / AutoThink / 轮巡 / 漂移转移）全部保留，只是不从界面与 `/v1/models` 里露出。要打开：`core/gateway/auto-route.js` 的 `AUTO_ROUTE_CLIENT_SWITCH` 与 `web/app.js` 的 `AUTO_ROUTE_UI_HIDDEN`。**待做**：把「换模型 = 上下文重算」计入决策（至少让模型切换需要明显更大的收益），再谈重新开放。
+- **免费额度池** —— ✅ 已完成（T0/T1/T2a/T2b 四个里程碑全部上线）：中转站免费模型与平台积分独立成页、独立排序，不参与付费比价。开发过程见 [`docs/history/free-api-plan.md`](docs/history/free-api-plan.md)；剩余的「平台额度接入网关」单列为下面一条。
+- **平台额度接入网关** —— ⏸ **暂停开发**。各平台对第三方调用检测严格（反代 / 客户端识别——ZCode 的额度接口已实测「只认客户端本体」），模拟客户端代发对话是对抗风控的军备竞赛，账号封禁风险由用户承担，与本项目「显式、不偷偷」的原则冲突。平台积分**保持只读展示**（余额、签到、剩余天数），不接入 `/v1/chat/completions`。原方案与决策记录见 [`docs/history/free-api-plan.md`](docs/history/free-api-plan.md) 的 **T2c**。
 - **站点登录态（参考 [upstream-ops](https://github.com/bejix/upstream-ops)）** —— ✅ **基础已上线**：账号密码登录（Sub2API / one-api / new-api 协议，验证码 / 2FA 站不支持）、令牌自动续期（401 触发，10 分钟冷却）、手动令牌不被覆盖（`adminTokenSource` 区分来源）、站点卡片登录态状态灯（绿=已登录 / 黄=有令牌非登录态或已失效 / 红=什么都没有）。**剩余**：登录态能拿到的增量数据还没接——今日/累计消费（one-api 系 `/api/log/self/stat`）、订阅用量、公告的已读管理、分组倍率的历史快照。风险不变：可能触发验证码 / 2FA / 异地登录风控，本项目不内置打码；定位仍是「可选增强」，不登录也能正常用。
 - **余额概览：全部 / 单站双模式（已实现）** —— 图表与选择器重构：
   - **只有一条余额折线**。多站余额叠在一起时小站的线会被压到贴地、互相穿插（实测 5 个站就糊成一片），所以刻意不做多线；
@@ -919,7 +926,7 @@ node .test/capture-shots.mjs
   **实现**：监控采集对 sub2api 系拉当天账单（每次覆盖，当天累计值在增长）+ 最近 6 天回填（只在缺记录时补，否则「本周/本月」永远只有今天）；按 45 天滚动保留。花费卡只显示「实际消费」一个数字，读不到账单时显示「读不到账单」而非 0。
   **「模型消费」不再展示**：它依赖的正是那两个不可靠的数据源，展示出来会误导。网关侧的用量（请求数、token 数）仍在扣费核验里作为参考。
   **已知局限**：账单是站点自己的口径，不同站之间不可横向比（各家倍率/折扣不同）；跨站汇总时按站点单价折算成人民币。
-- **DSH 插件形态** —— 不只是搬进侧边栏：注册成 DSH 的 provider，让 agent 的每次真实对话都参与选站并回写评分。方案见 [`docs/dsh-plugin-plan.md`](docs/dsh-plugin-plan.md)
+- **DSH 插件形态** —— 不只是搬进侧边栏：注册成 DSH 的 provider，让 agent 的每次真实对话都参与选站并回写评分。方案见 [`docs/history/dsh-plugin-plan.md`](docs/history/dsh-plugin-plan.md)
 
 ---
 

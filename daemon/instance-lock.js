@@ -11,8 +11,8 @@
 import { chmod, link, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { dataDir } from '../core/store.js'
-import { writeJsonAtomic } from '../core/fsx.js'
+import { dataDir } from '../core/store/store.js'
+import { writeJsonAtomic } from '../core/store/fsx.js'
 
 const LOCK_NAME = 'daemon.lock'
 const MAX_ATTEMPTS = 6

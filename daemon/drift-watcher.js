@@ -13,24 +13,24 @@
  *   4. 逃生舱：备选挨个转移完还是不达标 → 踢一轮 Lite 探针刷新基础分，
  *      清空降级名单开新周期
  *
- * 诊断级故障（指纹不符 / 截断 / 虚报 / 断流）不走这里——它们走 core/failover.js
+ * 诊断级故障（指纹不符 / 截断 / 虚报 / 断流）不走这里——它们走 core/gateway/failover.js
  * 的故障信号快速通道，确定坏不需要等统计阈值，也不受冷却限制。
  *
  * 状态全部在内存：重启后快窗口空、基线从 offerStats 重建，最多几分钟内
  * 判不了漂移——保守方向，无害。降级名单跟着清空，重启即新周期。
  */
-import * as store from '../core/store.js'
-import * as bench from '../core/benchmark.js'
-import { pickAutoRoute, applyAutoRoutePick, normalizeAutoRoute } from '../core/auto-route.js'
-import { scoreOffers } from '../core/score.js'
-import { routeableOffers } from '../core/inventory.js'
-import { estimateCostCny } from '../core/offer-stats.js'
+import * as store from '../core/store/store.js'
+import * as bench from '../core/probe/benchmark.js'
+import { pickAutoRoute, applyAutoRoutePick, normalizeAutoRoute } from '../core/gateway/auto-route.js'
+import { scoreOffers } from '../core/model/score.js'
+import { routeableOffers } from '../core/model/inventory.js'
+import { estimateCostCny } from '../core/ledger/offer-stats.js'
 import {
   evaluateDrift,
   usableSample,
   FAST_WINDOW_MS,
   BASELINE_HOURS,
-} from '../core/real-drift.js'
+} from '../core/fault/real-drift.js'
 
 /** 转移后的冷却期：10 分钟内不再因漂移转移（诊断故障不受限） */
 export const DRIFT_COOLDOWN_MS = 10 * 60_000
@@ -81,7 +81,7 @@ export function createDriftWatcher({ runProbes, onProbesRan = null, logger = con
     if (!offerId || !Number.isFinite(ttftMs) || ttftMs <= 0) return
     const ring = rings.get(offerId) || []
     // stream 只用于排查「流式/非流式的吐字口径差异」；归一化本身吃 usage 里的
-    // completion_tokens，与是否流式无关（见 core/real-drift.js）
+    // completion_tokens，与是否流式无关（见 core/fault/real-drift.js）
     ring.push({
       at: Date.now(),
       ttftMs,

@@ -7,9 +7,7 @@
  */
 import { newId, nowIso, readFreeDb, mutateFree } from './store.js'
 // quota.js 零依赖、不回头 import 本目录，不会形成循环；周期重置逻辑与中转站侧共用一份
-import { resetIfDue } from '../quota.js'
-
-const KINDS = new Set(['consume', 'checkin', 'refresh', 'manual'])
+import { resetIfDue } from '../pricing/quota.js'
 
 // 账本只留最近这么多条：free.json 每次写入都要整份序列化，
 // 明细无限增长会让签到这种高频小操作越来越慢。汇总靠 quota 字段，不靠账本。
@@ -44,16 +42,6 @@ function pushLedger(db, { accountId, kind, amount, unit, note }) {
   db.ledger.push(entry)
   if (db.ledger.length > LEDGER_MAX) db.ledger = db.ledger.slice(-LEDGER_MAX)
   return entry
-}
-
-export async function appendLedger({ accountId, kind = 'manual', amount = 0, unit = 'credit', note = '' } = {}) {
-  if (!accountId) throw new Error('缺少 accountId')
-  if (!KINDS.has(kind)) throw new Error(`未知的账本类型：${kind}`)
-
-  return mutateFree((db) => {
-    if (!db.accounts.some((a) => a.id === accountId)) throw new Error(`账号不存在：${accountId}`)
-    return pushLedger(db, { accountId, kind, amount, unit, note })
-  })
 }
 
 /** 按时间倒序；不传 accountId 就是全平台的流水。 */

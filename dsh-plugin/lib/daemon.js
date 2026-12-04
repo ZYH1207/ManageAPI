@@ -16,7 +16,6 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { LOOPBACK_HOST } from './runtime.js'
 
-export const MODES = Object.freeze(['down', 'starting', 'owned', 'attached', 'failed'])
 export const OWNERSHIP = Object.freeze({ OWNED: 'owned', ATTACHED: 'attached', NONE: 'none' })
 
 /** attach / owned 的唯一判定入口。starting 也算 owned，避免 spawn 后超时漏停孤儿进程。 */

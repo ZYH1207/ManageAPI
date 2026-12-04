@@ -25,7 +25,7 @@ import { open, readFile, readdir } from 'node:fs/promises'
 import { homedir, platform, userInfo } from 'node:os'
 import { join } from 'node:path'
 
-import { encryptSecret } from '../store.js'
+import { encryptSecret } from '../store/store.js'
 import { registerConnector } from './connector.js'
 
 /** 额度接口的域名（客户端默认就用这个）。 */
