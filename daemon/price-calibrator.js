@@ -16,12 +16,12 @@
  * 每个供给 1 次请求：1000 token 输入 + <=8 token 输出 ≈ ¥0.0001。
  * 100 个供给 = 1 分钱。执行前接口会先返回预估成本让用户确认。
  */
-import * as store from '../core/store.js'
-import * as bench from '../core/benchmark.js'
-import { ensureFx } from '../core/fx.js'
-import { offerCost } from '../core/pricing.js'
-import { revealSecret } from '../core/inventory.js'
-import { decryptSecret } from '../core/store.js'
+import * as store from '../core/store/store.js'
+import * as bench from '../core/probe/benchmark.js'
+import { ensureFx } from '../core/pricing/fx.js'
+import { offerCost } from '../core/pricing/pricing.js'
+import { revealSecret } from '../core/model/inventory.js'
+import { decryptSecret } from '../core/store/store.js'
 import { syncProviderLedger } from './ledger-runner.js'
 import {
   buildCalibrationPrompt,
@@ -29,7 +29,7 @@ import {
   pickCalibrationTargets,
   MIN_CALIBRATION_TOKENS,
   CALIBRATION_MAX_OUTPUT,
-} from '../core/price-probe.js'
+} from '../core/pricing/price-probe.js'
 
 /** 单个校准请求的超时：1000 token 的请求比质量探针快，给 30 秒足够 */
 const CALIBRATION_TIMEOUT_MS = 30_000

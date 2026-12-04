@@ -9,20 +9,20 @@ import { readFile } from 'node:fs/promises'
 import { join, extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as store from '../core/store.js'
-import * as fxLib from '../core/fx.js'
-import * as inv from '../core/inventory.js'
-import * as pricing from '../core/pricing.js'
-import * as bench from '../core/benchmark.js'
-import * as providers from '../core/providers.js'
-import { scoreOffers, isRoutable, longTermScores } from '../core/score.js'
+import * as store from '../core/store/store.js'
+import * as fxLib from '../core/pricing/fx.js'
+import * as inv from '../core/model/inventory.js'
+import * as pricing from '../core/pricing/pricing.js'
+import * as bench from '../core/probe/benchmark.js'
+import * as providers from '../core/model/providers.js'
+import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
 import {
   classifyFailure,
   trafficDelta,
   isLocalDefect,
   looksLikeLocalNetworkOutage,
-} from '../core/failure.js'
-import { checkRealResponse, estimateRequestTokens } from '../core/quality-signals.js'
+} from '../core/fault/failure.js'
+import { checkRealResponse, estimateRequestTokens } from '../core/fault/quality-signals.js'
 import {
   protocolForPath,
   upstreamPath,
@@ -35,19 +35,19 @@ import {
   malformedFrameError,
   truncatedFrameError,
   validateGatewayRequest,
-} from '../core/wire.js'
+} from '../core/gateway/wire.js'
 // Anthropic Messages 适配：客户端说 Anthropic，上游基本只会 Chat，出入口各翻一次。
 // 只在这一层翻译，路由 / 评分 / 计费 / 空回合守卫全部照旧吃 Chat 形状
-import { anthropicToChat, attachAnthropicSink } from '../core/anthropic-wire.js'
+import { anthropicToChat, attachAnthropicSink } from '../core/gateway/anthropic-wire.js'
 import {
   anthropicMessageToChat, anthropicUpstreamToChatStream, chatToAnthropicRequest,
   looksLikeAnthropicMessage,
-} from '../core/anthropic-upstream.js'
+} from '../core/gateway/anthropic-upstream.js'
 import {
   forgetUpstreamProtocol, learnUpstreamProtocol, resolveUpstreamProtocol,
   shouldLearnNativeAnthropic, upstreamPathFor,
-} from '../core/upstream-protocol.js'
-import { detailRows, detailRow, sumBuckets, facetOptions } from '../core/usage-detail.js'
+} from '../core/gateway/upstream-protocol.js'
+import { detailRows, detailRow, sumBuckets, facetOptions } from '../core/ledger/usage-detail.js'
 import {
   selectCandidates,
   listPublicModels,
@@ -58,15 +58,15 @@ import {
   isTooSlow,
   candidateChain,
   applyPinnedChoice,
-} from '../core/router.js'
-import { snapTtftMs, ttftTierTable, describeTtftLimit } from '../core/latency.js'
-import { pauseStatus, normalizeWindows, isTime, MAX_WINDOWS } from '../core/schedule.js'
+} from '../core/gateway/router.js'
+import { snapTtftMs, ttftTierTable, describeTtftLimit } from '../core/probe/latency.js'
+import { pauseStatus, normalizeWindows, isTime, MAX_WINDOWS } from '../core/gateway/schedule.js'
 import {
   DECISION_MODES,
   decisionModeTable,
   describeDecisionMode,
   normalizeDecisionMode,
-} from '../core/decision-mode.js'
+} from '../core/gateway/decision-mode.js'
 // 锁定失败后转移：手动勾选那条挂了之后还剩谁、按什么排。
 // 只管勾选的请求，没勾选的一律不受影响——语义边界写在模块头注释里
 import {
@@ -75,7 +75,7 @@ import {
   describeLockFailover,
   lockFailoverTable,
   normalizeLockFailover,
-} from '../core/lock-failover.js'
+} from '../core/gateway/lock-failover.js'
 import {
   pickAutoRoute,
   normalizeAutoRoute,
@@ -88,7 +88,7 @@ import {
   AUTO_THINK_MODEL,
   recordAffinity,
   readConversation,
-} from '../core/auto-route.js'
+} from '../core/gateway/auto-route.js'
 import {
   ALL_BUSY_OPTIONS,
   CONTEXT_OPTIONS,
@@ -103,14 +103,14 @@ import {
   newRouteGroup,
   algoOf,
   routingTargetOf,
-} from '../core/route-groups.js'
-import * as usageLib from '../core/usage.js'
+} from '../core/gateway/route-groups.js'
+import * as usageLib from '../core/ledger/usage.js'
 // 缓存亲和（借鉴 Magpie）：对话指纹 + 「该不该为了缓存钉住上次那个供给」
-import { conversationFingerprint, recordFrom, listAffinityModes } from '../core/affinity.js'
+import { conversationFingerprint, recordFrom, listAffinityModes } from '../core/gateway/affinity.js'
 // 路由编排：速度模型（标定）+ 余额守卫（阈值切换）+ 兜底阶梯（绝不报错）
-import { buildRoutingContext, compareRoutedRows, decideRoute, scoreRow } from '../core/route-orchestrator.js'
+import { buildRoutingContext, compareRoutedRows, decideRoute, scoreRow } from '../core/gateway/route-orchestrator.js'
 // 请求耗时细分（借鉴 Magpie 的 net 明细）：分开 own / wait / head / flow
-import { PhaseTimer, diagnosePhases } from '../core/net-timing.js'
+import { PhaseTimer, diagnosePhases } from '../core/probe/net-timing.js'
 import {
   ensureFailoverToken,
   activeReports,
@@ -120,46 +120,46 @@ import {
   faultMatcher,
   normalizeFailover,
   FAULT_HOLD_MS,
-} from '../core/failover.js'
-import { splitOffers, isFreeOffer, resolvePool, FREE_PREFIX, FREE_BASE_PATH } from '../core/free.js'
-import { rankFreePool } from '../core/rank-free.js'
+} from '../core/gateway/failover.js'
+import { splitOffers, isFreeOffer, resolvePool, FREE_PREFIX, FREE_BASE_PATH } from '../core/pricing/free.js'
+import { rankFreePool } from '../core/pricing/rank-free.js'
 import {
   offersForScope,
   buildPriceBoard,
   priceBoardSummary,
   normalizePriceBoardScope,
   buildPriceCompare,
-} from '../core/price-board.js'
-import { buildLedgerIndex, ledgerForOffer } from '../core/ledger-index.js'
-import { trackActive, listActive } from '../core/active-requests.js'
+} from '../core/pricing/price-board.js'
+import { buildLedgerIndex, ledgerForOffer } from '../core/ledger/ledger-index.js'
+import { trackActive, listActive } from '../core/gateway/active-requests.js'
 import * as pc from './price-calibrator.js'
-import * as pcProbe from '../core/price-probe.js'
+import * as pcProbe from '../core/pricing/price-probe.js'
 import * as platforms from '../core/platforms/index.js'
-import { recordUsage, usageSummary, tokensUsedByKey, resetUsage, readUsage, localMonthStart, parseComposite } from '../core/usage.js'
+import { recordUsage, usageSummary, tokensUsedByKey, resetUsage, readUsage, localMonthStart, parseComposite } from '../core/ledger/usage.js'
 import {
   appendDetail,
   readDetail,
   listDetailDays,
   DETAIL_RETENTION_DAYS,
-} from '../core/usage-ledger.js'
-import { buildMonitorView, markAlertsRead, markAnnouncementsRead, applySnapshot } from '../core/monitor.js'
-import { aggregateLongTerm } from '../core/offer-stats.js'
-import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/probe-spend.js'
+} from '../core/ledger/usage-ledger.js'
+import { buildMonitorView, markAlertsRead, markAnnouncementsRead, applySnapshot } from '../core/probe/monitor.js'
+import { aggregateLongTerm } from '../core/ledger/offer-stats.js'
+import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/probe/probe-spend.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
 import { syncProviderLedger, syncAllLedgers, buildLedgerView, BACKFILL_DAYS } from './ledger-runner.js'
 import { buildStamp, injectBuildStamp } from './build-stamp.js'
 import { instanceInfo } from './instance-info.js'
 import { runProbes } from './probe-runner.js'
-import { probeProtocols } from '../core/protocol-probe.js'
+import { probeProtocols } from '../core/probe/protocol-probe.js'
 import {
   saveProtocolRecord,
   removeProtocolRecord,
   clearProtocolRecords,
   pruneProtocolRecords,
   buildProtocolRecord,
-} from '../core/protocol-records.js'
-import { REFERENCE_AS_OF, listReference } from '../core/model-prices.js'
-import { listPresetSites, listPresetPlatforms } from '../core/catalog.js'
+} from '../core/probe/protocol-records.js'
+import { REFERENCE_AS_OF, listReference } from '../core/pricing/model-prices.js'
+import { listPresetSites, listPresetPlatforms } from '../core/model/catalog.js'
 import {
   normalizeEmptyGuard,
   judgeEmptyTurn,
@@ -181,8 +181,8 @@ import {
   EMPTY_DETOUR_WASTED_MS,
   EMPTY_REPLY_BADGE_WINDOW_MS,
   RETRY_TIERS,
-} from '../core/empty-guard.js'
-import { repairToolCalls, buildRepairChunks } from '../core/tool-repair.js'
+} from '../core/gateway/empty-guard.js'
+import { repairToolCalls, buildRepairChunks } from '../core/fault/tool-repair.js'
 import {
   buildFaultSignal,
   judgeEmptyFault,
@@ -195,10 +195,10 @@ import {
   applyFaultToFailover,
   recordFaultSignal,
   FAULT_WINDOW_MS,
-} from '../core/fault-signal.js'
-import * as diag from '../core/diagnosis.js'
-import { probeEgress, judgeEgress, worstEgressLayer, attributeFailures } from '../core/egress.js'
-import { previewReset, resetNegativeEvidence } from '../core/evidence-reset.js'
+} from '../core/fault/fault-signal.js'
+import * as diag from '../core/fault/diagnosis.js'
+import { probeEgress, judgeEgress, worstEgressLayer, attributeFailures } from '../core/gateway/egress.js'
+import { previewReset, resetNegativeEvidence } from '../core/fault/evidence-reset.js'
 import { runCheckup } from './checkup-runner.js'
 import {
   assessRequestImpact,
@@ -210,8 +210,8 @@ import {
   classifyOutcome,
   explainStreamError,
   isLocalOnlyFailure,
-} from '../core/fault-triage.js'
-import * as faultReporter from '../core/fault-reporter.js'
+} from '../core/fault/fault-triage.js'
+import * as faultReporter from '../core/fault/fault-reporter.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const WEB_DIR = resolve(__dirname, '../web')
@@ -333,7 +333,7 @@ function scoresFor(db) {
   return scoreOffers(db.probes, db.traffic, {
     maxAgeMs: (Number(db.settings.scoreMaxAgeHours) || 6) * 3600 * 1000,
     // 真实首字来源：与探针首字分开算（探针 45 token vs 真实 25 万上下文，
-    // 混平均会让人以为站很快）。见 core/score.js#realTtftOf
+    // 混平均会让人以为站很快）。见 core/model/score.js#realTtftOf
     offerStats: db.offerStats,
     // 用户点过「重新累积」的供给：界线之前的探针证据不再参与评分。
     // 记录一条没删（只存时间戳），删掉标记就能全部恢复。
@@ -517,7 +517,7 @@ async function buildState({ light = false } = {}) {
 
   const scores = {}
   for (const [offerId, score] of scoreMap) {
-    // 比价页的状态标签和决策页同一份判定（core/router.js#admissionTags）：
+    // 比价页的状态标签和决策页同一份判定（core/gateway/router.js#admissionTags）：
     // 慢速、可疑、不稳定可以同时成立，前端只管照着画，不在浏览器里再判一遍。
     // 慢速口径同样只留 isTooSlow 一份（评分过期不算慢）
     const tooSlow = isTooSlow(score, maxTtftMs)
@@ -766,7 +766,7 @@ async function buildState({ light = false } = {}) {
     //
     // 以前这里是自己筛：`rankedCandidates.find(c => c.admission?.ok && !c.faulted)`。
     // 而网关走的是 decideRoute 的兜底阶梯——准入没通过但「偏慢 / 无证据 / 降级 /
-    // 冷却已过」的供给**照样会被派出去**（core/fallback-ladder.js 的设计原则：
+    // 冷却已过」的供给**照样会被派出去**（core/gateway/fallback-ladder.js 的设计原则：
     // 报错是最后手段）。于是页面写「没有可用供给」，网关却在正常派活；
     // 反过来，页面挑中的那条若被 maxPerTier 截断，网关也不派它。
     //
@@ -834,7 +834,7 @@ async function buildState({ light = false } = {}) {
   const result = {
     settings: db.settings,
     // 「定时关闭检测」当前状态：暂停中 / 几点恢复 / 下次几点开始。
-    // 由服务端算（core/schedule.js 是唯一实现），前端只负责显示，避免两边各写一套跨夜判断
+    // 由服务端算（core/gateway/schedule.js 是唯一实现），前端只负责显示，避免两边各写一套跨夜判断
     probePause: pauseStatus(db.settings.probePauseWindows),
     // 首字门槛的 20 档 + 速度等级：前端直接照着渲染，不在浏览器里另算一份
     ttftTiers: ttftTierTable(),
@@ -847,7 +847,7 @@ async function buildState({ light = false } = {}) {
     lockFailover: normalizeLockFailover(db.settings.lockFailover),
     lockFailoverModes: lockFailoverTable(),
     lockFailoverText: describeLockFailover(db.settings.lockFailover),
-    // 亲和档位清单：前端不另抄一份（口径的唯一定义在 core/affinity.js）
+    // 亲和档位清单：前端不另抄一份（口径的唯一定义在 core/gateway/affinity.js）
     affinityModes: listAffinityModes(),
     decisionModeText: describeDecisionMode(db.settings.decisionMode),
     // 自动路由（一键接管）：决策页的开关与「正在使用」照这份显示。
@@ -1252,7 +1252,7 @@ route('GET', /^\/api\/export\/([a-z]+)$/, async (ctx) => {
 /**
  * 用量展开成扁平行（每行一个 天 × 供给 的聚合）。
  *
- * 数据在独立的 usage.json（core/usage.js 管的），不在 db.json 里。
+ * 数据在独立的 usage.json（core/ledger/usage.js 管的），不在 db.json 里。
  * 复合键是 `keyId|providerId|model`（竖线分隔，不是 \u0001 —— 那是老格式）。
  */
 async function buildUsageExport() {
@@ -1584,7 +1584,7 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
       if (!Number.isFinite(v) || v <= 0) throw new HttpError(400, '评分有效期必须大于 0')
       db.settings.scoreMaxAgeHours = v
     }
-    // 定时关闭检测：整表替换，校验收口在 core/schedule.js。
+    // 定时关闭检测：整表替换，校验收口在 core/gateway/schedule.js。
     // 起止相同直接拒：既不是「不暂停」也不是「全天」，写进库里只会让调度器行为变得靠猜
     if (ctx.body.probePauseWindows !== undefined) {
       const list = ctx.body.probePauseWindows
@@ -1663,7 +1663,7 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
     // 请求才有「正在使用」可显示；关闭时清掉挑选记录——模型名只是接管
     // 期间的临时状态，关了还留着会让人误以为它仍在生效
     if (ctx.body.autoRouteEnabled !== undefined) {
-      // 开关的记账跑 core/auto-route.js 那一份：客户端点名 AutoThink 走的是同两个函数，
+      // 开关的记账跑 core/gateway/auto-route.js 那一份：客户端点名 AutoThink 走的是同两个函数，
       // 两边各写一遍「开 / 关」迟早漂（比如关的时候该不该保留 scope）
       if (ctx.body.autoRouteEnabled) {
         enableAutoRoute(db.settings)
@@ -2976,7 +2976,7 @@ route('POST', /^\/api\/auto-route\/scope$/, async (ctx) => {
  * prompt 缓存绑在「模型 + 分组 + 账号」上，一换就要全量重算，缓存读取那段
  * 账单（通常占输入 80~95%）直接归零。
  *
- * 档位语义见 core/affinity.js 的 AFFINITY_LABELS。
+ * 档位语义见 core/gateway/affinity.js 的 AFFINITY_LABELS。
  */
 route('POST', /^\/api\/auto-route\/affinity$/, async (ctx) => {
   const mode = String(ctx.body?.mode ?? '').trim()
@@ -3560,7 +3560,7 @@ route('POST', /^\/api\/price-calibrate\/judge$/, async (ctx) => {
 //   1. preview：算出每条要改成什么，返回 diff 清单，零写入
 //   2. apply：带 confirm=true 才真写
 //
-// 写的时候有个坑必须处理：`bench.setBenchmark` 是**整条覆盖**（见 core/benchmark.js:89），
+// 写的时候有个坑必须处理：`bench.setBenchmark` 是**整条覆盖**（见 core/probe/benchmark.js:89），
 // 没传的字段会被清空。所以必须先读出原条目的 offPeakIn/offPeakOut/display 再合并，
 // 否则修一次价会顺手把峰谷价抹掉。
 route('POST', /^\/api\/price-calibrate\/fix-preview$/, async (ctx) => {
@@ -3606,7 +3606,7 @@ route('POST', /^\/api\/price-calibrate\/fix-apply$/, async (ctx) => {
 // 全站口径有 99 个模型、约 165KB，而 /api/state 已经接近 1MB 且 15 秒轮询一次——
 // 塞进去等于每 15 秒重算并传输一份没人看的全量表。按需拉，切到这一页才请求。
 //
-// scope 两个口径都从 core/price-board.js#offersForScope 取，和决策页/网关
+// scope 两个口径都从 core/pricing/price-board.js#offersForScope 取，和决策页/网关
 // 共用同一份在役判定，不在这里另写一遍过滤。
 route('GET', /^\/api\/price-board$/, async (ctx) => {
   const db = await store.readDbCached()
@@ -4450,7 +4450,7 @@ route('POST', /^\/api\/usage\/reset$/, async () => {
 // 的「今日用量」覆盖没走本网关的渠道。既有 109 条路由、usage/reset 口径、
 // ignoredModels 全局语义一律不动。
 //
-// 单写者：只调 core/usage.js#recordUsage（写 usage.json，进程内串行），不碰 db.json，
+// 单写者：只调 core/ledger/usage.js#recordUsage（写 usage.json，进程内串行），不碰 db.json，
 // 不与插件 Host 并发写同一份数据文件；插件侧也不直接 import core/store。
 //
 // 去重兜底：走本网关的请求，网关已在 handleChatCompletions 里 recordUsage 记过一次；
@@ -4550,7 +4550,7 @@ route('GET', /^\/api\/gateway\/routing$/, async (ctx) => {
 // ------------------------------------------------------- 异常诊断 · 空回合守卫
 
 /**
- * 诊断引擎：账本信号 → 说人话的结论（规则在 core/diagnosis.js、core/anomaly.js）。
+ * 诊断引擎：账本信号 → 说人话的结论（规则在 core/fault/diagnosis.js、core/fault/anomaly.js）。
  *
  * 和上面 /api/diagnostics（空回合守卫的页面数据）是两个视角：
  *   本接口回答「现在哪里不对劲、哪层问题、你该做什么」
@@ -4866,7 +4866,7 @@ route('POST', /^\/api\/evidence\/reset$/, async (ctx) => {
   const offerIds = Array.isArray(ctx.body.offerIds) ? ctx.body.offerIds.filter((x) => typeof x === 'string') : []
   const dryRun = ctx.body.dryRun !== false
   const reason = typeof ctx.body.reason === 'string' && ctx.body.reason ? ctx.body.reason.slice(0, 120) : 'manual'
-  // 默认不动探针证据：见 core/evidence-reset.js 文件头第 1 条
+  // 默认不动探针证据：见 core/fault/evidence-reset.js 文件头第 1 条
   const includeProbes = ctx.body.includeProbes === true
 
   if (dryRun) {
@@ -5045,10 +5045,10 @@ function queueFaultSignal(signal) {
     faultTimer.unref?.()
   }
   // 广播是同步的：订阅方（自动路由）要能立刻生效，不能等落盘。
-  // notice 级不广播——见 core/fault-signal.js 文件头，救回来的事不打扰路由
+  // notice 级不广播——见 core/fault/fault-signal.js 文件头，救回来的事不打扰路由
   if (signal.level !== 'notice') publishFault(signal)
 
-  // 同时写进自动路由那边的故障账（core/failover.js）：那是路由排序和自动路由
+  // 同时写进自动路由那边的故障账（core/gateway/failover.js）：那是路由排序和自动路由
   // 「不把它当最优」实际消费的那一份。只发信号不写账的话，自动路由即使订阅了
   // 也得自己再存一份——两边各存一份必然会漂，所以收口在这一处。
   // 这里做的是异步写，失败只记日志：诊断是旁路，不能拦这一单请求
@@ -5062,7 +5062,7 @@ function queueFaultSignal(signal) {
 /**
  * 一次空回合结束后，判断「这事要不要告诉路由」。
  *
- * 三档判定全在 core/fault-signal.js#judgeEmptyFault，这里只负责凑事实、发信号。
+ * 三档判定全在 core/fault/fault-signal.js#judgeEmptyFault，这里只负责凑事实、发信号。
  *
  * @param {object} input
  *   provider / offer   出问题的供给
@@ -5085,7 +5085,7 @@ function reportEmptyFault({ candidate, model, recovered, hadFallback = true, det
   // 空回合按 providerId + modelKey 聚合，3 次就升级。但本机各站规模极不均衡
   // （秋 160 条供给、绿萝 159 条），抖动期间热门模型连续空 3 次太容易，一升级
   // 就 avoid 半小时，还会经 modelKey 影响别站。判定逻辑在
-  // core/fault-signal.js#dampenFaultByCluster（纯函数，可单测）。
+  // core/fault/fault-signal.js#dampenFaultByCluster（纯函数，可单测）。
   let clusterNote = null
   if (verdict.level === 'faulty') {
     const dampened = dampenFaultByCluster(
@@ -5288,11 +5288,11 @@ const TRAFFIC_BATCH_WINDOW_MS = 15 * 1000
 function bufferTraffic(offerId, ok, error, quality, providerId = null) {
   if (!offerId) return
   const entry = trafficBuffer.get(offerId) || { ok: 0, fail: 0, kinds: {}, quality: { samples: 0, bad: 0 } }
-  // 「哪类失败算站点的账」只有一份口径：core/failure.js#trafficDelta。
+  // 「哪类失败算站点的账」只有一份口径：core/fault/failure.js#trafficDelta。
   // 网关自己的 bug / 本机网络既不计 fail 也不给冷却（见该函数注释与事故记录）。
   const delta = trafficDelta(ok, error)
 
-  // ---- 跨站同簇防护（与探针侧共用 core/failure.js#looksLikeLocalNetworkOutage）
+  // ---- 跨站同簇防护（与探针侧共用 core/fault/failure.js#looksLikeLocalNetworkOutage）
   //
   // 为什么真实流量也需要这一层：2026-11-07 现场，本机链路抖动时秋 145 次
   // ECONNRESET、北辰 48 次、绿萝 42 次在同一分钟内涌进流量账，每条都被记成
@@ -5507,7 +5507,7 @@ async function streamAttempt({
   resume = false,
   // 客户端协议（chat/responses/anthropic）与**上游协议**是两件事：
   // 客户端说 Anthropic 时内部已翻成 Chat，上游仍可能是原生 /messages。
-  // upstream 由 core/upstream-protocol.js#resolveUpstreamProtocol 判定后传进来。
+  // upstream 由 core/gateway/upstream-protocol.js#resolveUpstreamProtocol 判定后传进来。
   upstream = null,
   // 组级「迟迟不出字」：见到第一个内容字节之前的最长等待。
   // 0 = 一直等（不做首字超时，退回原来的空闲超时）。
@@ -5538,7 +5538,7 @@ async function streamAttempt({
   }
 
   // 鉴权头：原生 Anthropic 认 x-api-key（真官方 API 只认这个），中转站两种都有人认，
-  // 所以两个都带（与 core/protocol-probe.js#authHeaders 同口径，不另发明一套）。
+  // 所以两个都带（与 core/probe/protocol-probe.js#authHeaders 同口径，不另发明一套）。
   const upstreamHeaders = useNativeAnthropic
     ? {
         'Content-Type': 'application/json',
@@ -5621,7 +5621,7 @@ async function streamAttempt({
       // （120 秒），而实际触发的是 firstTokenWait（组级 60 秒），排查时对不上号。
       return { committed: resume, error: `上游 ${Math.round(timerWindowMs / 1000)} 秒无响应（超时）` }
     }
-    // 错误文本里必须带**目标地址**：core/failure.js#isLocalDefect 靠
+    // 错误文本里必须带**目标地址**：core/fault/failure.js#isLocalDefect 靠
 // 「连接错误码 + 是否连本机(loopback)」判责任层，原来这里只有一句
 // 「连接失败：fetch failed」，既没有错误码也没有主机名——连本机中转站失败
 // 也就判不出来，会被当成站点故障记进可用率。fetch 的失败原因通常在 error.cause 里。
@@ -5925,7 +5925,7 @@ async function streamAttempt({
     // 客户端自己取消的请求不是站的错，也不是断流。
     //
     // 这里**保留原始错误文本**，只用 clientAbort 这个标记区分——因为
-    // core/fault-triage.js#classifyOutcome 是「信号 + 文本」双证据判定的：
+    // core/fault/fault-triage.js#classifyOutcome 是「信号 + 文本」双证据判定的：
     // 只看信号的话，「站方卡死超时之后客户端恰好也取消」会被算成客户端走了。
     // 判定完之后由调用方决定要不要把文本写进决策日志（客户端取消不写，
     // 免得它进错误指纹账本，把站方账本染上用户自己的中断）。
@@ -5961,7 +5961,7 @@ async function streamAttempt({
  * 补问成本估算要的「这家站、这个模型有多快」。
  *
  * 首字用探针/流量测出来的 ttftMs（评分里就有）；生成速度用最近 7 天的真实
- * 用量（usage.json 里按「总耗时 − 首字」算出的 tok/s，见 core/usage.js）。
+ * 用量（usage.json 里按「总耗时 − 首字」算出的 tok/s，见 core/ledger/usage.js）。
  * 两个都拿不到就返回 null，由 estimateRetryCost 用兜底值——宁可估慢一点。
  */
 async function speedFor(candidate) {
@@ -5987,7 +5987,7 @@ async function speedFor(candidate) {
  *   4. mode='same' 就同站再问；mode='switch' 就换一家最像的（价格、速度最近）
  *   5. 每次空回合都落一条记录，界面上能看到「发生过、怎么处置的」
  *
- * 所有判断都收在 core/empty-guard.js，这里只负责按计划执行。
+ * 所有判断都收在 core/gateway/empty-guard.js，这里只负责按计划执行。
  */
 async function forwardToUpstream({
   candidate,
@@ -6297,7 +6297,7 @@ async function forwardToUpstream({
  *
  * 和空回合守卫的关系（两边不重复干活）：
  *   空回合守卫负责「这一轮空了，能不能自己救回来」（本地重建 / 补问 / 改道）；
- *   救回来了它只落 notice，不进路由视野（见 core/fault-signal.js 的规矩）。
+ *   救回来了它只落 notice，不进路由视野（见 core/fault/fault-signal.js 的规矩）。
  *   本函数只处理「守卫没教回来 / 本来就不是空回合」的其余失败：断流、全候选失败。
  *   也就是：能救的它救，救不了的才轮到上报自动路由。
  */
@@ -6434,7 +6434,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // Chat 形状。所以在这里**一次**翻成 Chat，之后整条链路与 /v1/chat/completions 完全一致。
   //
   // 出口方向由 attachAnthropicSink 接管（就地替换 writeHead/write/end），
-  // 见 core/anthropic-wire.js 头注释：写响应的位置有十几处，逐处加 if 必然漏一处。
+  // 见 core/gateway/anthropic-wire.js 头注释：写响应的位置有十几处，逐处加 if 必然漏一处。
   const isAnthropic = protocol === 'anthropic'
   let anthropicSink = null
   if (isAnthropic) {
@@ -6470,7 +6470,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   //
   // 为什么必须在派活之前：网关的候选链是「挨个试，全灭才报错」。一个缺 messages
   // 的请求发进来，每个候选都会因为上游回 400 而失败，最后聚合成一个 502；
-  // 更糟的是这些 400 会被记进供给的流量账（见 core/failure.js#trafficDelta 的
+  // 更糟的是这些 400 会被记进供给的流量账（见 core/fault/failure.js#trafficDelta 的
   // countsAsOutage 兜底分支），一次客户端笔误就能把若干条正常供给的可用率拉低。
   // 用户的请求写错了，代价不该由站点承担。
   //
@@ -6544,7 +6544,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   //   3. 免费入口一律不接管：把免费请求偷偷改派到付费模型等于静默扣钱
   const requestedIdentity = inv.modelIdentityKey(rawModel, db.settings?.modelAliases)
   // 「点的是虚拟 AutoThink」 vs 「碰巧有真模型叫这个名字」：后者优先给真供给。
-  // 判定只有一份（core/auto-route.js#autoThinkIntent，网关与测试共用）；
+  // 判定只有一份（core/gateway/auto-route.js#autoThinkIntent，网关与测试共用）；
   // isAutoThinkModel 放前面短路，普通模型名不要为了一次名字检查重建整个供给数组
   const wantsAuto =
     !isFree &&
@@ -6578,7 +6578,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   }
 
   // 自动路由接管：开关开着且不是免费入口时，无视客户端要的模型，
-  // 改派当前决策档位下全场最优的那个（口径与迟滞规则见 core/auto-route.js）。
+  // 改派当前决策档位下全场最优的那个（口径与迟滞规则见 core/gateway/auto-route.js）。
   // 免费入口不接管：把免费请求偷偷改派到付费模型等于静默扣钱。
   // 全场连一个能登场的模型都没有时不动（pick 为 null），按原模型走正常报错，
   // admissionFailure 的人话文案比这里现编的准。
@@ -6738,7 +6738,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // 这里必须用 admissionOf 而不是 routable：两套口径分别长会直接导致
   // 「决策页说没有可用供给，网关却偷偷拿最差的去试」
   const allCandidates = candidates
-  // 候选链 = 兜底阶梯（见 core/route-orchestrator.js#decideRoute）。
+  // 候选链 = 兜底阶梯（见 core/gateway/route-orchestrator.js#decideRoute）。
   //
   // 这一段的语义在 2026-10-31 改过，原因是一次真实故障：
   //   旧逻辑「准入通过 + 只收慢速兜底」在**供给没有探针数据**时会返回空链，
@@ -6754,10 +6754,10 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   //   · 阶梯空了还有 rescueFromEmpty 强制兜底
   // **只有当「连余额不为 0 的供给都不存在」时才会报错** —— 那是真的没得选。
   // max_tokens 传给编排层：短回答看首字、长回答看吐字，
-  // 同一个站在两种场景下的最优顺序可能完全不同（见 core/speed-model.js#estimateTotalWait）
+  // 同一个站在两种场景下的最优顺序可能完全不同（见 core/model/speed-model.js#estimateTotalWait）
   const routeCtx = buildRoutingContext(db, { maxTokens: body?.max_tokens ?? null })
   // 手动顺序（offerId → 名次）传给 decideRoute：拖过的顺序在网关派活时同样是
-  // 第一排序键（契约「勾选 > 拖的先后 > 自动排序」，见 core/route-orchestrator.js）
+  // 第一排序键（契约「勾选 > 拖的先后 > 自动排序」，见 core/gateway/route-orchestrator.js）
   const orderRank =
     Array.isArray(manualOrder) && manualOrder.length > 0
       ? new Map(manualOrder.map((id, index) => [String(id), index]))
@@ -6796,7 +6796,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     })
   }
   if (decision.chain.length === 0) {
-    // 报错文案在 core/router.js：决策页要能显示同一句话，两处各写一遍必然漂移
+    // 报错文案在 core/gateway/router.js：决策页要能显示同一句话，两处各写一遍必然漂移
     const failure = admissionFailure(candidates, {
       model,
       maxTtftMs: Number(db.settings.maxTtftMs) || 0,
@@ -6821,9 +6821,9 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     basis: candidates[0]?.speedBasis || null,
   })
   // 人工勾选 > 一切自动排序：decideRoute 已经把勾选那条放在链首（哪怕准入没放行，
-  // 见 core/route-orchestrator.js 的「人工勾选不许被阶梯吃掉」）。这里再调一次
+  // 见 core/gateway/route-orchestrator.js 的「人工勾选不许被阶梯吃掉」）。这里再调一次
   // applyPinnedChoice 只是幂等的兜底——决策页「当前选」与网关首选吃同一份口径
-  // （core/router.js#applyPinnedChoice），万一上游链路有人先重排过也不会漏。
+  // （core/gateway/router.js#applyPinnedChoice），万一上游链路有人先重排过也不会漏。
   candidates = applyPinnedChoice(candidates, pinnedOfferId).candidates
   // 锁定失败后转移：勾选那条已经顶到第一了，这一步决定「它挂了之后还剩谁、按什么排」。
   // 默认档 'none' = 链只剩这一条，失败直接把上游错误交出去，绝不偷偷换站。
@@ -6876,7 +6876,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   const pendingEmpties = []
 
   // ---- 空回合守卫 ----
-  // 配置与判定口径全部收在 core/empty-guard.js：这里只组装三个回调，
+  // 配置与判定口径全部收在 core/gateway/empty-guard.js：这里只组装三个回调，
   // 回答「这次补问贵不贵」「补问打哪家」「怎么记账」。
   const emptyGuard = normalizeEmptyGuard(db.settings.emptyGuard)
   const recentEmpties = db.emptyTurns || []
@@ -7176,7 +7176,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           clientAborted: clientAborted,
           // 断流的具体成因（空闲超时 / 连接被断 / 坏帧 / 半截帧）：
           // 只存 outcome 不存原因，事后看日志就只知道「断流了」却不知道为什么。
-          // core/inventory.js#recordRoutingBatch 与 core/offer-stats.js 都靠它
+          // core/model/inventory.js#recordRoutingBatch 与 core/ledger/offer-stats.js 都靠它
           // 才能把原因沉淀进错误账本（以前只有 handleFaultSignals 带了它）。
           streamError: result.streamError || null,
           latencyMs,
@@ -7210,7 +7210,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           // 客户端自己关掉的请求：没拿到完整结果，但这不是站的错。
           // usage 账上不能标成功（那是自欺），也不会进可用率（bufferTraffic 跳过）；
           // 但也不能标 false ——那是「站方没服务好」，会进 errors。
-          // 三态交给 core/usage.js#recordUsage 分栏（clientAborts 单列）。
+          // 三态交给 core/ledger/usage.js#recordUsage 分栏（clientAborts 单列）。
           ok:
             outcome === OUTCOME.OK
               ? true
@@ -7581,7 +7581,7 @@ async function handleProxy(req, res, url) {
 
   // 三种协议的路径都在这里落地。协议只影响「往上游打哪个路径」和
   // 「怎么解析回来的东西」，路由、评分、计费、免费池这一整套完全不看协议。
-  // anthropic 额外多一步出入口翻译（见 core/anthropic-wire.js）。
+  // anthropic 额外多一步出入口翻译（见 core/gateway/anthropic-wire.js）。
   const protocol = protocolForPath(pathname)
   if (protocol) {
     // 活跃请求追踪：在这里注册一处，靠 res.on('close') 自动摘除，
@@ -7596,7 +7596,7 @@ async function handleProxy(req, res, url) {
   }
 
   // Claude Code / Anthropic SDK 会先打 /v1/messages/count_tokens 估上下文长度。
-  // 这不是推理请求，本地按同一套字符启发式估算就够（core/quality-signals.js），
+  // 这不是推理请求，本地按同一套字符启发式估算就够（core/fault/quality-signals.js），
   // 打上游反而白烧一次调用、还可能被站点的限流算进去。
   if (pathname === '/v1/messages/count_tokens') {
     const raw = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })

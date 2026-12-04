@@ -152,7 +152,7 @@ function fileStamp() {
 }
 
 /**
- * 价速比列：价格 ÷ 首字延迟，越小越优先（排序口径在 core/decision-mode.js#tierMetricOf，
+ * 价速比列：价格 ÷ 首字延迟，越小越优先（排序口径在 core/gateway/decision-mode.js#tierMetricOf，
  * 这里只负责展示）。排序按每毫秒算，展示换算成「每等 1 秒首字花多少钱」——
  * 每毫秒的比值太小会显示成 0.000，把同一比值 ×1000 后单调性不变、读起来像人话。
  * 缺价或缺首字的一律 —：不知道就是不冒充，与排序口径一致。
@@ -211,7 +211,7 @@ function scoreCell(candidate) {
  * 「依据」列：把这个分数是怎么算出来的摊开。
  *
  * 内容来自后端 scoreExplain，形如「实测 首字8330ms+生成5236ms · 余额×1.6 · 质量×1.05」。
- * 前端只做展示不做翻译——口径的唯一定义在 core/route-orchestrator.js#scoreRow，
+ * 前端只做展示不做翻译——口径的唯一定义在 core/gateway/route-orchestrator.js#scoreRow，
  * 这里再算一遍必然会和网关派活的口径漂移。
  */
 function basisCell(candidate) {
@@ -346,7 +346,7 @@ function priceText(cny) {
  * **默认就是 1**，不按市场汇率兜底——
  * 那个兜底假设「站内美元 = 真美元」，正是余额凭空 ×6.68 的根源。
  * 真按美元扣费的国外站，把充值汇率填成市场汇率（如 6.68）。
- * 与后端 core/monitor.js 的 siteUnitPrice 同一口径。
+ * 与后端 core/probe/monitor.js 的 siteUnitPrice 同一口径。
  */
 function siteUnitCny(p) {
   const own = Number(p?.unitPrice)
@@ -465,7 +465,7 @@ function groupChipOf(providerId, groupName) {
 /**
  * 模型行的币种下拉 + 手选标记。
  *
- * 币种不是纯展示：core/pricing.js 的 offerCost 按它决定要不要折汇率
+ * 币种不是纯展示：core/pricing/pricing.js 的 offerCost 按它决定要不要折汇率
  * （标 USD 就原样当美元）。所以一旦用户自己选过（currencySource:'custom'），
  * 同步就不能再改——否则数字不动、标签变了，比价直接差一个汇率。
  * 标记点一下能重新跟随站点声明。
@@ -485,7 +485,7 @@ function currencyCell(offer, width = 96) {
 /**
  * 比价页分组列里哪些分组该给删除键：只给「没挂任何 Key 的分组」。
  * 这种分组只可能是比价页「＋」复制出来的（duplicateOffer 建组时刻意不挂 Key，
- * 见 core/inventory.js），除了这一行没有别的删除入口；挂了 Key 的分组去「站点」页删，
+ * 见 core/model/inventory.js），除了这一行没有别的删除入口；挂了 Key 的分组去「站点」页删，
  * 别在比价表里每行都摆一个垃圾桶——那排垃圾桶占地方、还容易被当成「删这一条供给」。
  * 口径和站点卡分组胶囊、del-group 的确认文案保持一致：Key 决定分组归属。
  */
@@ -1511,7 +1511,7 @@ function renderDiagnosis() {
       </table>
     </div>`
 
-  // ---- 主卡：系统自动诊断的结论（core/diagnosis.js 的规则输出，按严重度排序）
+  // ---- 主卡：系统自动诊断的结论（core/fault/diagnosis.js 的规则输出，按严重度排序）
   const findings = diagnosisFindings?.findings || []
   const errFindings = findings.filter((f) => (f.category || 'error') === 'error')
   const anomalyFindings = findings.filter((f) => f.category === 'anomaly')
@@ -3299,7 +3299,7 @@ function freeSegHtml(relayCount, platformCount) {
   return `<div class="seg">${btn('relay', '中转站免费模型', relayCount)}${btn('platform', '平台积分', platformCount)}</div>`
 }
 
-/** 中转站侧：交给 web/free-relay.js 渲染（闸门与排序在 core/rank-free.js） */
+/** 中转站侧：交给 web/free-relay.js 渲染（闸门与排序在 core/pricing/rank-free.js） */
 function freeRelayPane(offers) {
   return renderFreeRelayPane({
     offers,
@@ -4041,7 +4041,7 @@ function blockedLabel(blocked, { pending = false } = {}) {
   return `${t(label)} · ${t(pending ? '等确认恢复' : '冷却中')}`
 }
 
-// 状态标签的文案与配色。kind 由 core/router.js#admissionTags 判定，这里只负责画——
+// 状态标签的文案与配色。kind 由 core/gateway/router.js#admissionTags 判定，这里只负责画——
 // 判定不留第二份，否则两个页面迟早对不上。
 // 一条供给可能同时有好几条毛病（又慢又掉包），所以状态是一串标签，不是单选。
 const STATUS_TAG = {
@@ -4076,7 +4076,7 @@ const STATUS_TAG = {
 /**
  * 把服务端给的标签清单画成一串徽章：该标的都标，不是挑一个。
  *
- * @param {string[]} tags core/router.js#admissionTags 的返回
+ * @param {string[]} tags core/gateway/router.js#admissionTags 的返回
  * @param {{blocked?:object, hide?:string[]}} options
  *   blocked  —— 冷却/待复测的具体原因（额度不足 / 限流中…），措辞统一走 blockedLabel；
  *               待复测时传 pendingRecovery 那个对象也行（blockedLabel 只读 kind）
@@ -4204,7 +4204,7 @@ function renderDecision() {
     return haystack.filter(Boolean).some((name) => String(name).toLowerCase().includes(filterText))
   })
   // 「只显示可使用」按服务端下发的 admission 过滤：门禁结论只有
-  // core/router.js#admissionOf 一份，前端不自己再拼一遍「什么算不可用」。
+  // core/gateway/router.js#admissionOf 一份，前端不自己再拼一遍「什么算不可用」。
   // admission 缺失时（旧后端）不隐藏：宁可多显示，也不要静默吞掉供给。
   let hiddenCandidates = 0
   let visibleDecisions = matchedDecisions
@@ -4220,7 +4220,7 @@ function renderDecision() {
       if (candidates.length > 0) visibleDecisions.push({ ...decision, candidates })
     }
   }
-  // 当前决策侧重：三档只改排序口径，准入规则不跟着变（见 core/decision-mode.js）
+  // 当前决策侧重：三档只改排序口径，准入规则不跟着变（见 core/gateway/decision-mode.js）
   const mode = state.decisionMode || state.settings?.decisionMode || 'value'
   const sortMark = (key) => (mode === key ? ' sort-by' : '')
 
@@ -4684,7 +4684,7 @@ function lockFailoverCard() {
  * 「这个档位选出的全场最优」，不告诉用户是哪个，开关就和黑盒没两样。
  */
 function modeCard(mode) {
-  // 档位表只从服务端取（core/decision-mode.js 是唯一实现）。这里**不再写一份
+  // 档位表只从服务端取（core/gateway/decision-mode.js 是唯一实现）。这里**不再写一份
   // 兜底副本**——2026-11-02 删掉价速比档时，那份副本还留着旧的四档，
   // 结果首次渲染（state 还没到）会闪一下已经删掉的档位。空数组就什么都不画。
   const modes = state.decisionModes || []
@@ -4717,7 +4717,7 @@ function modeCard(mode) {
  * 它的档位直接决定「会不会经常换站、缓存能不能保住」。藏在 API 里只能靠 curl
  * 设，等于这个能力对用户不存在。
  *
- * 档位语义见 core/affinity.js#AFFINITY_LABELS。这里不重复定义，只展示。
+ * 档位语义见 core/gateway/affinity.js#AFFINITY_LABELS。这里不重复定义，只展示。
  */
 /**
  * 缓存亲和档位（内联在灰栏右侧）。
@@ -4786,7 +4786,7 @@ function affinityCard() {
   //     标题直接用正常卡标题字号。
   //   · 「最近钉住的对话、忘记所有对话都可以不用」——这些是自动处理的，
   //     用户不需要手动清；也省掉一大块高度。
-  //   · 「把每次重挑改成轮流」——在 core/affinity.js 的 label 里改（唯一实现）。
+  //   · 「把每次重挑改成轮流」——在 core/gateway/affinity.js 的 label 里改（唯一实现）。
   return `
     <div class="card affinity-card">
       <div class="aff-body">
@@ -5356,7 +5356,7 @@ const PROBE_COLS = `<colgroup>
 //   all    全站：只要站没暂停、供给没下线就算，**不套忽略名单**。
 //          忽略是「别拿它派活」，不是「别让我看见价格」——藏价格恰好废掉本页用途。
 //   routed 只统计参与智能决策的：与决策页/网关同一份 routeableOffers。
-// 两档都在后端 core/price-board.js#offersForScope 收口，前端不自己过滤。
+// 两档都在后端 core/pricing/price-board.js#offersForScope 收口，前端不自己过滤。
 
 /** 口径开关记在本地，和决策页「只显示可使用」同款。默认全站。 */
 const PRICE_BOARD_SCOPE_KEY = 'manageapi.priceBoardScope'
@@ -6026,7 +6026,7 @@ function renderProbes() {
 /**
  * 探针花费统计。
  *
- * 数据来源是 core/probe-spend.js —— 只统计**探针自己发的请求**花了多少钱，
+ * 数据来源是 core/probe/probe-spend.js —— 只统计**探针自己发的请求**花了多少钱，
  * 不看站点账单（那是全站口径，会把同时段的真实流量也算进来）。
  *
  * 刷新节奏：半小时一次。不用 15 秒的状态轮询去带这个数，否则就变成实时了。
@@ -6511,7 +6511,7 @@ function renderGateway() {
                     </div>`
               // 命中率单独一列：以前它藏在「缓存」那格 tooltip 里，要悬停才看得见，
               // 而这一栏正好是「这家站到底有没有真的开缓存」最直接的证据。
-              // 分母口径见 core/usage.js#finalize（缓存读 ÷ 计费输入），null 就是「—」
+              // 分母口径见 core/ledger/usage.js#finalize（缓存读 ÷ 计费输入），null 就是「—」
               const cacheHit =
                 r.cacheHitRate === null || r.cacheHitRate === undefined
                   ? '—'
@@ -7315,7 +7315,7 @@ function paintUsageDetail() {
       note ? `<small>${note}</small>` : ''
     }</div></div>`
 
-  // 汇总里的生成速度只统计流式请求（见 core/usage.js 的 genSum 注释）。老数据分不出
+  // 汇总里的生成速度只统计流式请求（见 core/ledger/usage.js 的 genSum 注释）。老数据分不出
   // 非流式请求的耗时，补不出来时用下面明细窗口的速度兜底——那是逐请求算的，准确，
   // 只是窗口不同，所以必须写清楚。
   const windowTps = (() => {
@@ -8281,7 +8281,7 @@ function benchAddNum(id) {
 }
 
 /**
- * 现场预览有效成本：与 core/pricing.js#officialCost 同一口径
+ * 现场预览有效成本：与 core/pricing/pricing.js#officialCost 同一口径
  * （混合权重 + 汇率），纯前端估算，保存后以后端算的为准。
  */
 function paintBenchAddPreview() {
@@ -8790,7 +8790,7 @@ const HIDDEN_TABS = ['free']
  * 直接掉到接近 0。省钱逻辑赢了、变慢和变贵却没人记账。
  *
  * 2026-10-31 提交 01619c0「缓存亲和」**专门解决了这个理由**：
- *   core/affinity.js 把「换人的缓存代价」算进决策，缓存新鲜就钉住不换
+ *   core/gateway/affinity.js 把「换人的缓存代价」算进决策，缓存新鲜就钉住不换
  *   （reason='kept-best'）。迟滞 AUTO_ROUTE_SWITCH_GAIN=0.15 也在。
  *
  * 所以 2026-11-02 重新打开：**当初藏它的理由已经不成立了**。
@@ -9613,7 +9613,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'edit-price-slot') {
     // 定价弹窗的三个数字（输入/输出/倍率）：点一下变输入框，回车/失焦保存，Esc 取消。
     // 语义与比价页一致：倍率填了按倍率走，清空按输入/输出单价走——pricingMode 是权威，
-    // 所以改倍率必须连着它一起写，不能只改 ratio（见 core/pricing.js resolveOfferPrice）。
+    // 所以改倍率必须连着它一起写，不能只改 ratio（见 core/pricing/pricing.js resolveOfferPrice）。
     const offerId = actionButton.dataset.offer
     const field = actionButton.dataset.field
     const offer = (state.offers || []).find((o) => o.id === offerId)
@@ -11288,7 +11288,7 @@ document.addEventListener('click', async (event) => {
       toast('筛选条件下没有可探测的模型，先调一下筛选', true)
       return
     }
-    // 每个模型的请求数固定写在这里（Lite 2 发 / 全量 4 发，见 core/probe.js），
+    // 每个模型的请求数固定写在这里（Lite 2 发 / 全量 4 发，见 core/probe/probe.js），
     // 不再写死「5 个」——那句话在改成四连发之后就已经是错的了
     const perModel = lite ? 2 : 4
     // 一次探十几个以上会真实花钱，超过 10 个先确认一次
@@ -11708,7 +11708,7 @@ document.addEventListener('dragend', () => {
 
 // ------------------------------------------------ 比价分组拖拽排序
 // 把手在组头左边的 grip：拖动调整分组（模型）之间的顺序，落库 db.pricingGroupOrder。
-// 改价格永远不影响分组顺序——拖拽是唯一改变分组顺序的方式（见 core/pricing.js）
+// 改价格永远不影响分组顺序——拖拽是唯一改变分组顺序的方式（见 core/pricing/pricing.js）
 let dragGroupKey = null
 
 document.addEventListener('dragstart', (event) => {
@@ -12295,7 +12295,7 @@ document.addEventListener('change', async (event) => {
   }
 
   if (input.id === 'max-ttft') {
-    // 原样发给服务端取档：20 档表只有 core/latency.js 一份，浏览器里不重算
+    // 原样发给服务端取档：20 档表只有 core/probe/latency.js 一份，浏览器里不重算
     const raw = String(input.value || '').trim()
     const ms = raw === '' ? 0 : Number(raw)
     try {

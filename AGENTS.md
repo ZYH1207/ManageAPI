@@ -4,7 +4,7 @@
 零依赖 Node.js（>=20），无构建步骤，改完刷新浏览器即可；改后端要重启进程。
 
 新接手的人按这个顺序读：`README.md`（怎么跑）→ `CHANGELOG.md`（最近改了什么）→
-`docs/ARCHITECTURE.md`（为什么这样设计）。改任何判定逻辑之前，先跑对应的 `.test/check-*.mjs`。
+`docs/ARCHITECTURE.md`（为什么这样设计）。改任何判定逻辑之前，先跑对应的 `test/check-*.mjs`。
 
 ## 「提交」和「push」是两件事（先看这条）
 
@@ -69,7 +69,7 @@ git worktree add "../manage-api-<任务名>" -b feat/<任务名> release-0.2.1
   `MANAGE_API_BACKUP_DIR` 指定），默认保留 30 份。**4319 留给真实实例；验收一律用 `preview.mjs`**（见「交付流程」），它在仓库外、每个任务独立端口和独立数据副本。
 - 单实例锁 `~/.manage-api/daemon.lock`：同一数据目录只允许一个 daemon，
   进程崩了下次启动会自动清理。跑测试一律用 `mktemp -d` 另开数据目录。
-- 端口被占用会自动往后找。DB 有版本迁移（`core/store.js` 的 `migrate`，当前 v4）：改数据结构要同时写迁移，且必须幂等——用户可能从任意老版本跨级升上来。
+- 端口被占用会自动往后找。DB 有版本迁移（`core/store/store.js` 的 `migrate`，当前 v4）：改数据结构要同时写迁移，且必须幂等——用户可能从任意老版本跨级升上来。
 
 ## 已知本来就失败的测试
 
@@ -86,16 +86,16 @@ git worktree add "../manage-api-<任务名>" -b feat/<任务名> release-0.2.1
 
 ```bash
 # 自包含（自己起假上游 + 自己起服务 + 跑完退出），首选
-node .test/run-monitor.mjs
-node .test/run-score.mjs
+node test/run-monitor.mjs
+node test/run-score.mjs
 
 # 端到端需要外部环境：3 个 mock + 一个指向它们的实例
-MODE=good PORT=5101 node .test/mock-upstream.mjs &
-MODE=degraded PORT=5102 node .test/mock-upstream.mjs &
-MODE=truncated PORT=5103 node .test/mock-upstream.mjs &
+MODE=good PORT=5101 node test/mock-upstream.mjs &
+MODE=degraded PORT=5102 node test/mock-upstream.mjs &
+MODE=truncated PORT=5103 node test/mock-upstream.mjs &
 MANAGE_API_HOME=$(mktemp -d) node daemon/index.js --port 4399 &
-node .test/seed-demo.mjs        # 建演示站，run-groups/run-weight 依赖它
-node .test/run-groups.mjs
+node test/seed-demo.mjs        # 建演示站，run-groups/run-weight 依赖它
+node test/run-groups.mjs
 ```
 
 几个坑：`run-e2e` / `run-gateway` **自己建站**，与 `seed-demo` 同名会冲突，每个场景用独立数据目录别混跑；`run-gateway` 要 5103 是 `MODE=fail` 而 `seed-demo` 要它是 `truncated`；网关决策日志**攒批写盘（2000ms）**，断言前至少等 2500ms；bash 的 `/tmp` 与 node 的 `/tmp` 不是同一处，跨语言传路径一律用 `mktemp -d` 或 `$TEMP`。
@@ -154,7 +154,7 @@ node .test/run-groups.mjs
   新增比较逻辑时先找现成的归一化函数，别自己再写一份。
 - **静默数值错误比崩溃更危险**：价格、花费、评分算错不会抛异常，页面照常渲染。
   改这类代码一定要有断言兜着。
-- **落价三分支**收敛在 `core/inventory.js` 的 `applySitePricing`，别在调用方复制逻辑。
+- **落价三分支**收敛在 `core/model/inventory.js` 的 `applySitePricing`，别在调用方复制逻辑。
 - **在役供给过滤**收敛在 `routeableOffers`（暂停站 / 忽略模型 / 已下线），
   比价、决策、网关、探针、免费池都从它取，别各自再写一遍。
 - **shallow clone 打 `git bundle` 时 `verify` 通过不代表能恢复**：缺失的父对象

@@ -3,7 +3,7 @@
 诊断系统（探针 / 空回合守卫）发现「这家供给真的不能用」时，会通过这个接口向外报告。
 路由侧收到后**自己决定**怎么处理——诊断不知道路由存在，两者完全解耦。
 
-实现：`core/fault-signal.js`　测试：`.test/check-fault-signal.mjs`
+实现：`core/fault/fault-signal.js`　测试：`test/check-fault-signal.mjs`
 
 ---
 
@@ -29,7 +29,7 @@
 ### 1. 推：进程内订阅（实时）
 
 ```js
-import { subscribeFaults } from '../core/fault-signal.js'
+import { subscribeFaults } from '../core/fault/fault-signal.js'
 
 const off = subscribeFaults((signal) => {
   if (signal.active) {
@@ -53,7 +53,7 @@ off() // 退订
 推送只覆盖「发生的那一瞬间」。重启之后、或者信号早就发过的时候，只能靠拉：
 
 ```js
-import { faultSnapshot } from '../core/inventory.js'
+import { faultSnapshot } from '../core/model/inventory.js'
 const faults = await faultSnapshot()   // Map<offerId, signal>
 ```
 
@@ -116,7 +116,7 @@ GET /api/faults
 判定规则是纯函数，可以直接引用来复用同一套口径（不建议另写一份，两边会漂）：
 
 ```js
-import { judgeEmptyFault } from '../core/fault-signal.js'
+import { judgeEmptyFault } from '../core/fault/fault-signal.js'
 judgeEmptyFault({ hits: 3, recovered: true, hadFallback: true })
 // → { level: 'faulty', suggested: 'avoid', broadcast: true, reason: '...' }
 ```

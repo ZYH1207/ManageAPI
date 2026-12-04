@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
       '.ma-root .ma-icon svg{width:20px;height:20px}',
     ].join('\n')
 
-    // ── 多语言（与 locale/*.json 键集一致；由 .test/check-client-contract.mjs 比对）──
+    // ── 多语言（与 locale/*.json 键集一致；由 test/check-client-contract.mjs 比对）──
     var MESSAGES = {
       en: {
         'meta.title': 'ManageAPI',
@@ -154,7 +154,7 @@ window.__ModuleLoader__.load({
       },
     }
 
-    // ── 与 C 棒契约对齐的调用面（供 .test/check-client-contract.mjs 静态比对）──
+    // ── 与 C 棒契约对齐的调用面（供 test/check-client-contract.mjs 静态比对）──
     // readPaths: Host 相对前缀的只读路径，必须全部命中 lib/routes.js 的 ROUTES。
     // writeActions: 写操作 action，必须全部命中 lib/write-proxy.js 的 WRITE_ACTIONS。
     var API_PREFIX = 'manage-api'

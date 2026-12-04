@@ -4,12 +4,12 @@
  * 用法：node daemon/index.js [--port 4319] [--open] [--lan [局域网地址]]
  */
 import { createAppServer, flushGatewayBuffers, setAutoProbe, setDriftWatcher, setLanHook } from './server.js'
-import { dataDir, readDb } from '../core/store.js'
-import { ensureGatewayKeys } from '../core/inventory.js'
-import { seedReferenceBenchmarks } from '../core/benchmark.js'
-import { pruneDetail, DETAIL_RETENTION_DAYS } from '../core/usage-ledger.js'
+import { dataDir, readDb } from '../core/store/store.js'
+import { ensureGatewayKeys } from '../core/model/inventory.js'
+import { seedReferenceBenchmarks } from '../core/probe/benchmark.js'
+import { pruneDetail, DETAIL_RETENTION_DAYS } from '../core/ledger/usage-ledger.js'
 import { acquireInstanceLock } from './instance-lock.js'
-import { backupKeep, backupNow, backupRoot, startBackupScheduler } from '../core/backup.js'
+import { backupKeep, backupNow, backupRoot, startBackupScheduler } from '../core/store/backup.js'
 import { startProbeScheduler } from './scheduler.js'
 import { runProbes } from './probe-runner.js'
 import { createAutoRouteProber } from './autoprobe.js'
@@ -19,7 +19,7 @@ import { collectProviderSnapshots } from './monitor-runner.js'
 import { syncAllLedgers } from './ledger-runner.js'
 import { runDetourRechecks } from './detour-runner.js'
 import { spawn } from 'node:child_process'
-import { setReportPort } from '../core/fault-reporter.js'
+import { setReportPort } from '../core/fault/fault-reporter.js'
 import { FORMAL_ORIGIN, isFormalInstance } from './instance-info.js'
 import { mkdir } from 'node:fs/promises'
 import { existsSync, statSync } from 'node:fs'
@@ -210,7 +210,7 @@ try {
 const stopBackups = startBackupScheduler({ logger: console })
 
 // 用量明细账本：启动时清一次过期文件（保留 30 天）。
-// 明细过期不影响任何总量——总量只从 usage.json 聚合算，这条链路见 core/usage.js
+// 明细过期不影响任何总量——总量只从 usage.json 聚合算，这条链路见 core/ledger/usage.js
 try {
   const removed = await pruneDetail()
   if (removed) console.log(`  用量明细 清掉 ${removed} 天过期文件（保留 ${DETAIL_RETENTION_DAYS} 天）`)

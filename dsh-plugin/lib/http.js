@@ -234,12 +234,6 @@ export function checkLocalOrigin(req) {
 }
 
 /** 写操作强制 application/json（form 发不出，跨站 JSON 必走预检且本机无 CORS 放行）。 */
-export function wantsJson(req) {
-  const verb = String(req?.method || 'GET').toUpperCase()
-  if (verb === 'GET' || verb === 'HEAD') return true
-  return String(req?.headers?.['content-type'] || '').toLowerCase().startsWith('application/json')
-}
-
 export function sendJson(res, status, payload) {
   const text = JSON.stringify(payload)
   res.statusCode = status
@@ -249,16 +243,3 @@ export function sendJson(res, status, payload) {
   res.end(text)
 }
 
-export async function readJsonBody(req, limit = 64 * 1024) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > limit) fail(413, `请求体过大（>${limit} 字节）`)
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  const text = Buffer.concat(chunks).toString('utf8')
-  if (!text.trim()) return {}
-  try { return JSON.parse(text) } catch { fail(400, '请求体不是合法 JSON') }
-}

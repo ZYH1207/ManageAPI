@@ -38,14 +38,14 @@
     "dev": "node daemon/index.js --open",
     "dev:iso": "node scripts/dev-iso.mjs",
     "dev:setup": "node scripts/dev-iso.mjs --setup",
-    "mock": "node .test/mock-upstream.mjs",
-    "test": "node .test/run-e2e.mjs",
-    "seed:showcase": "node .test/seed-showcase.mjs",
-    "shots": "node .test/capture-shots.mjs",
+    "mock": "node test/mock-upstream.mjs",
+    "test": "node test/run-e2e.mjs",
+    "seed:showcase": "node test/seed-showcase.mjs",
+    "shots": "node test/capture-shots.mjs",
     "start:lan": "node daemon/index.js --lan",
     "domain:plan": "node daemon/install-local-domain.js --dry-run",
     "domain:install": "node daemon/install-local-domain.js --install",
-    "test:domain": "node .test/check-instance-entry.mjs && node .test/check-local-domain-proxy.mjs"
+    "test:domain": "node test/check-instance-entry.mjs && node test/check-local-domain-proxy.mjs"
   },
   "engines": {
     "node": ">=20"

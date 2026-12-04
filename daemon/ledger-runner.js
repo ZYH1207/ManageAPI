@@ -15,8 +15,8 @@
  * 这里存**逐分组逐模型的分项明细**，供比价、台账校验、真实单价反推用。
  */
 
-import * as store from '../core/store.js'
-import * as providers from '../core/providers.js'
+import * as store from '../core/store/store.js'
+import * as providers from '../core/model/providers.js'
 import {
   fetchLedgerItems,
   aggregateLedgerItems,
@@ -25,7 +25,7 @@ import {
   diffLedgerAgainstOffers,
   cheapestByPaid,
   healResidualPricesFromLedger,
-} from '../core/site-ledger.js'
+} from '../core/ledger/site-ledger.js'
 
 /** 回填最近几天（今天之外）。7 天够覆盖「本周」口径，再多只是徒增往返 */
 export const BACKFILL_DAYS = 6

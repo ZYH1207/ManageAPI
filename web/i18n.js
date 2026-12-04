@@ -52,10 +52,6 @@ export function setLang(lang) {
   if (onChange) onChange(lang)
 }
 
-export function toggleLang() {
-  setLang(current === 'zh' ? 'en' : 'zh')
-}
-
 function fill(template, vars) {
   return template.replace(/\{(\w+)\}/g, (whole, key) =>
     Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : whole,
@@ -218,7 +214,7 @@ const PATTERNS = [
   [/^检测到 (\d[\d,]*) 项倍率\/价格变动$/, '$1 rate/price change(s) detected'],
   [/^读取余额超时 \((\d+)ms\)$/, 'Balance read timed out ($1ms)'],
   [/^读取余额超时（(\d+)ms）$/, 'Balance read timed out ($1ms)'],
-  // 监控变动描述（core/monitor.js 生成，含站方数据没法整句进词典）
+  // 监控变动描述（core/probe/monitor.js 生成，含站方数据没法整句进词典）
   [/^(.+)倍率下调至 ([\d.]+)$/, '$1 rate down to $2'],
   [/^(.+)倍率上调至 ([\d.]+)$/, '$1 rate up to $2'],
   [/^(.+) 原厂降价$/, '$1 official price dropped'],
@@ -965,7 +961,7 @@ Object.assign(EN, {
 Object.assign(EN, {
   '决策侧重': 'Decision basis',
   '只改「谁排前面」，不放开准入': 'Changes ranking only, never admission',
-  // 锁定失败后转移（core/lock-failover.js 的八档）：标签由服务端下发，
+  // 锁定失败后转移（core/gateway/lock-failover.js 的八档）：标签由服务端下发，
   // 英文界面靠这层整串匹配翻译，所以这里必须逐条补齐，缺一条就会露出中文
   '锁定失败后转移': 'Failover after locked route fails',
   '只管你在下面勾选的那一条；没勾选的请求不受影响': 'Applies only to the route you pinned below; unpinned requests are untouched',
@@ -1140,7 +1136,7 @@ Object.assign(EN, {
   '已切到简洁版：每个模型一行，点一行才展开候选；完整版随时点回来':
     'Switched to Simple: one line per model, click a line for candidates. Switch back to Full anytime',
   '已切回完整版': 'Switched back to Full',
-  // 决策侧重档位名（core/decision-mode.js 的 label/hint）：这排胶囊在简洁版里是
+  // 决策侧重档位名（core/gateway/decision-mode.js 的 label/hint）：这排胶囊在简洁版里是
   // 页顶第一行，英文界面若露出中文会很显眼。站点名、分组名、模型名属于用户数据，不在此列。
   '性价比': 'Value',
   '价格': 'Price',
@@ -1198,7 +1194,7 @@ Object.assign(EN, {
     'Connect WorkBuddy, Trae and similar platforms, or enter a quota manually',
 })
 
-// 免费页 · 闸门原因与平台卡片（web/free-relay.js、web/free-platform.js、core/rank-free.js）
+// 免费页 · 闸门原因与平台卡片（web/free-relay.js、web/free-platform.js、core/pricing/rank-free.js）
 Object.assign(EN, {
   '超出配额': 'Over quota',
   '额度用尽': 'Quota used up',

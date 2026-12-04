@@ -5,7 +5,7 @@
  * esc / t / providers 全由调用方传入，Node 里也能直接跑一遍看 HTML 长什么样。
  *
  * 为什么这里自带一份闸门判断：daemon 的静态服务只覆盖 web/，浏览器拿不到 core/，
- * 渲染层没法 import core/rank-free.js。规则必须与它保持一致——改阈值请两边一起改。
+ * 渲染层没法 import core/pricing/rank-free.js。规则必须与它保持一致——改阈值请两边一起改。
  */
 
 /**
@@ -135,7 +135,7 @@ export function vendorLabel(prefix) {
 
 const DAY_MS = 86400000
 const WINDOW_MS = { day: DAY_MS, month: 30 * DAY_MS }
-// 与 core/rank-free.js 同一套门槛：指纹、未截断都要求 >= 80%
+// 与 core/pricing/rank-free.js 同一套门槛：指纹、未截断都要求 >= 80%
 const MIN_RATE = 0.8
 
 const UNIT_LABEL = { request: '次', token: 'token', credit: '积分' }
@@ -306,7 +306,7 @@ export function renderFreeRelayPane({ offers = [], providers = [], crossPane = '
   const rows = offers.map((offer) => {
     const score = offer.score || null
     const judged = judge(offer, score, t)
-    // 服务端已经用 core/rank-free.js 算过闸门和剩余天数，以它为准；
+    // 服务端已经用 core/pricing/rank-free.js 算过闸门和剩余天数，以它为准；
     // 这里保留本地 judge 只作为兜底，免得两套阈值各写一份、慢慢漂移。
     const gate = 'gate' in offer ? offer.gate : judged.gate
     const daysLeft = 'daysLeft' in offer ? offer.daysLeft : gate ? null : daysLeftOf(judged.quota, now)

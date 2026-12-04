@@ -84,7 +84,7 @@
 - 网关**永远在供给层面决策**，不在站点层面
 - 同一个模型可能有几十条供给，评分后只有少数「能登场」
 
-关键代码：`core/inventory.js`（1951 行，最大的模块，管理供给的全生命周期）
+关键代码：`core/model/inventory.js`（1951 行，最大的模块，管理供给的全生命周期）
 
 ---
 
@@ -121,7 +121,7 @@ daemon/server.js:4000 authorizeGateway()
 ### 第 2 步：分流 —— 免费池与付费池严格隔离
 
 ```
-core/free.js  splitOffers()
+core/pricing/free.js  splitOffers()
 ```
 
 - 免费入口（`/free/v1` 或 `free/` 前缀）只看免费池
@@ -137,7 +137,7 @@ core/free.js  splitOffers()
 ### 第 5 步：准入 + 排序 —— 两个独立的判断
 
 ```
-core/router.js  selectCandidates()   (626 行)
+core/gateway/router.js  selectCandidates()   (626 行)
 ```
 
 **这里最容易搞混：「能不能用」和「谁更好」是两套规则，不能混。**
@@ -161,7 +161,7 @@ core/router.js  selectCandidates()   (626 行)
 #### (B) 排序（decisionMode）—— 四档，只改「谁排前面」
 
 ```
-core/decision-mode.js  DECISION_MODES
+core/gateway/decision-mode.js  DECISION_MODES
 ```
 
 | 档位 | 口径 | 适用 |
@@ -177,7 +177,7 @@ core/decision-mode.js  DECISION_MODES
 ### 第 6 步：兜底阶梯 —— 「报错是最后手段」
 
 ```
-core/fallback-ladder.js  (232 行)
+core/gateway/fallback-ladder.js  (232 行)
 ```
 
 **这是 2026-10-31 一次真实故障后重写的，原因值得记住：**
@@ -202,8 +202,8 @@ core/fallback-ladder.js  (232 行)
 ### 第 6.5 步：人工勾选 —— 它压过准入和忽略，且只有一份查法
 
 ```
-core/inventory.js#routeableOffers（勾选压过忽略）/ pinnedOfferIdOf / pinnedOfferStateOf / manualOrderOf
-core/route-orchestrator.js#decideRoute（④ 人工勾选不许被阶梯吃掉）
+core/model/inventory.js#routeableOffers（勾选压过忽略）/ pinnedOfferIdOf / pinnedOfferStateOf / manualOrderOf
+core/gateway/route-orchestrator.js#decideRoute（④ 人工勾选不许被阶梯吃掉）
 ```
 
 2026-11-12 一次性修掉的一族 bug，成因都一样：**同一个「用户指定」被三处各查一遍**。
@@ -243,10 +243,10 @@ core/route-orchestrator.js#decideRoute（④ 人工勾选不许被阶梯吃掉�
 ### 第 7-8 步：转发与记账
 
 ```
-core/wire.js (523 行)      发请求、读流、把正文/工具调用递给客户端
-core/anthropic-wire.js     /v1/messages 的出入口翻译（见下面「第 0 步」）
-core/usage.js / usage-ledger.js  用量记账
-core/offer-stats.js        供给统计（喂给评分）
+core/gateway/wire.js (523 行)      发请求、读流、把正文/工具调用递给客户端
+core/gateway/anthropic-wire.js     /v1/messages 的出入口翻译（见下面「第 0 步」）
+core/ledger/usage.js / usage-ledger.js  用量记账
+core/ledger/offer-stats.js        供给统计（喂给评分）
 ```
 
 ### 第 0 步（仅 /v1/messages）：出入口翻译
@@ -282,16 +282,16 @@ Chat 形状 ──▶ 1~8 步原样执行（路由 / 评分 / 计费 / 守卫 �
 
 | # | 系统 | 回答什么 | 什么时候跑 | 成本 | 代码 |
 |---|---|---|---|---|---|
-| 1 | **探针** | 「模型老不老实」 | 定时 / 手动 | 花 token | `core/probe.js` `protocol-probe.js` |
-| 2 | **真实流量** | 「实际用起来怎么样」 | 每单自动 | 免费 | `core/quality-signals.js` `real-drift.js` |
-| 3 | **外部故障上报** | 「别人观测到它挂了」 | 被动接收 | 免费 | `core/failover.js` `fault-signal.js` |
+| 1 | **探针** | 「模型老不老实」 | 定时 / 手动 | 花 token | `core/probe/probe.js` `protocol-probe.js` |
+| 2 | **真实流量** | 「实际用起来怎么样」 | 每单自动 | 免费 | `core/fault/quality-signals.js` `real-drift.js` |
+| 3 | **外部故障上报** | 「别人观测到它挂了」 | 被动接收 | 免费 | `core/gateway/failover.js` `fault-signal.js` |
 
 ### 系统 1：探针（probe）
 
 #### 1a. 普通探针 —— 测「偷工减料」
 
 ```
-core/probe.js (349 行)
+core/probe/probe.js (349 行)
 ```
 
 测什么：
@@ -306,7 +306,7 @@ core/probe.js (349 行)
 #### 1b. 协议探查 —— 测「这个站到底支持什么协议」
 
 ```
-core/protocol-probe.js (2160 行，最大的单文件)
+core/probe/protocol-probe.js (2160 行，最大的单文件)
 ```
 
 回答三个问题：
@@ -332,7 +332,7 @@ core/protocol-probe.js (2160 行，最大的单文件)
 #### 1c. 连接层预检 —— 花钱之前先筛
 
 ```
-core/probe-preflight.js (260 行)
+core/probe/probe-preflight.js (260 行)
 ```
 
 L1/L2 预检：**在花真钱之前**先把「根本连不上的站」筛掉。
@@ -340,7 +340,7 @@ L1/L2 预检：**在花真钱之前**先把「根本连不上的站」筛掉。
 #### 1d. 探针花费账本
 
 ```
-core/probe-spend.js (253 行)
+core/probe/probe-spend.js (253 行)
 ```
 
 只统计「探针自己发出去的那几个请求」花了多少钱，与业务花费分开。
@@ -348,8 +348,8 @@ core/probe-spend.js (253 行)
 ### 系统 2：真实流量信号
 
 ```
-core/quality-signals.js (113)  探针之外的第二类完整性证据
-core/real-drift.js (515)       真实价速比漂移监视
+core/fault/quality-signals.js (113)  探针之外的第二类完整性证据
+core/fault/real-drift.js (515)       真实价速比漂移监视
 ```
 
 **为什么需要它**：探针不带 `tools`，所以「带工具时工具调用坏了」探针永远显示健康。
@@ -364,10 +364,10 @@ core/real-drift.js (515)       真实价速比漂移监视
 ### 系统 3：外部故障上报 + 本机故障信号
 
 ```
-core/failover.js (141)       接收外部监控的真实故障上报
-core/fault-signal.js (404)   本机诊断向外报告故障的统一出口
-core/fault-triage.js (268)   判断「用户到底受没受影响」再决定要不要上报
-core/error-fingerprint.js (143)  上游报错归一化成可聚合的指纹
+core/gateway/failover.js (141)       接收外部监控的真实故障上报
+core/fault/fault-signal.js (404)   本机诊断向外报告故障的统一出口
+core/fault/fault-triage.js (268)   判断「用户到底受没受影响」再决定要不要上报
+core/fault/error-fingerprint.js (143)  上游报错归一化成可聚合的指纹
 ```
 
 **为什么要有 triage（研判）**：一次请求失败了，但用户可能已经靠重试拿到了结果。
@@ -380,7 +380,7 @@ core/error-fingerprint.js (143)  上游报错归一化成可聚合的指纹
 ### 6.1 自动路由在做什么
 
 ```
-core/auto-route.js (402 行)
+core/gateway/auto-route.js (402 行)
 ```
 
 **开着的时候，网关不再理会客户端请求里的 `model` 字段**，一律改派「当前决策档位
@@ -410,7 +410,7 @@ AUTO_ROUTE_SWITCH_GAIN = 0.15   // 新模型要好 15% 以上才换
 ### 6.3 故障转移
 
 ```
-core/failover.js
+core/gateway/failover.js
 ```
 
 外部监控上报的真实故障**比探针准**——被命中的供给直接失去「最优」资格
@@ -424,7 +424,7 @@ core/failover.js
 ### 6.4 缓存亲和 —— 借鉴 Magpie 的核心洞察
 
 ```
-core/affinity.js (280 行)
+core/gateway/affinity.js (280 行)
 ```
 
 **这是从 Magpie 抄过来的机制，解决原设计的盲点：**
@@ -449,7 +449,7 @@ core/affinity.js (280 行)
 ### 6.5 ⚠️ AutoThink 现在是关掉的
 
 ```js
-// core/auto-route.js:69
+// core/gateway/auto-route.js:69
 export const AUTO_ROUTE_CLIENT_SWITCH = false
 ```
 
@@ -478,7 +478,7 @@ export const AUTO_ROUTE_CLIENT_SWITCH = false
 ## 七、评分是怎么算的
 
 ```
-core/score.js (661 行)
+core/model/score.js (661 行)
 ```
 
 **两个维度分开算，不混成一个加权和**（这是刻意的）：
@@ -489,7 +489,7 @@ core/score.js (661 行)
 | `integrity` | 连上了，但结果可信吗（掉包/截断/虚报） | **只来自探针** |
 
 **额度不足 / 限流 / 模型不在分组不算「连不上」**——它们让供给进冷却，
-不拉低可用率（详见 `core/failure.js`）。
+不拉低可用率（详见 `core/fault/failure.js`）。
 
 路由时的用法：**硬约束 + 有效成本**
 
@@ -545,9 +545,9 @@ MIN_SAMPLES_FOR_VERDICT = 3                 // 至少 3 个样本才敢判「确
 ## 九、诊断与异常
 
 ```
-core/diagnosis.js (418)   诊断引擎：账本原始信号 → 说人话、带证据、指处方的结论
-core/anomaly.js (316)     异常诊断：没报错，但表现不对劲
-core/empty-guard.js (406) 空回合守卫：「上游这一轮到底说话了没有」
+core/fault/diagnosis.js (418)   诊断引擎：账本原始信号 → 说人话、带证据、指处方的结论
+core/fault/anomaly.js (316)     异常诊断：没报错，但表现不对劲
+core/gateway/empty-guard.js (406) 空回合守卫：「上游这一轮到底说话了没有」
 ```
 
 ### 空回合守卫（empty-guard）—— 一个很有价值的设计
@@ -597,7 +597,7 @@ core/empty-guard.js (406) 空回合守卫：「上游这一轮到底说话了没
 #### 闸门 1：`isFaulted` 只降级，**不拉黑**
 
 ```js
-// core/router.js:351-353
+// core/gateway/router.js:351-353
 // isFaulted —— 可选谓词（failover.js#faultMatcher）：外部监控上报的真实故障。
 // 降级不拉黑：故障转移不是准入判定，探针说健康就照样 admission.ok，
 // 只是同类里靠后 + 自动路由不把它当「最优」；故障到期自动恢复
@@ -618,7 +618,7 @@ core/empty-guard.js (406) 空回合守卫：「上游这一轮到底说话了没
 #### 闸门 2：故障定位「越精确越优先，宁可少拉黑不可多拉黑」
 
 ```js
-// core/failover.js:67-73
+// core/gateway/failover.js:67-73
 export function addFaultReport(failover, { offerId, modelKey, kind = 'runtime', ... } = {}) {
   const offer = typeof offerId === 'string' && offerId ? offerId : null
   const record = {
@@ -648,7 +648,7 @@ o_C: ✅仍可用
 #### 闸门 3：研判分级 —— `none` 绝不惊动路由
 
 ```js
-// core/fault-triage.js 头部
+// core/fault/fault-triage.js 头部
 //   none     —— 用户完全无感。换站成功了、零内容断流后重放成功了。
 //               这一类**绝不能上报**：自动路由一收到故障就会把供给剔除十分钟，
 //               拿无感故障去报，等于让它在健康供给之间瞎折腾，比不报更糟。
@@ -687,7 +687,7 @@ if (outcome === OUTCOME.CLIENT_ABORTED) { ... 记一条 status='ignored' ... ret
 #### 闸门 5：全场无可用时「交回去报错」，不瞎折腾
 
 ```js
-// core/auto-route.js:270-271
+// core/gateway/auto-route.js:270-271
 // 全场没有一个能登场的模型：交回调用方走正常报错，记录原样保留
 if (!best) return null
 ```
@@ -865,12 +865,12 @@ REAL_PORT = 4319                     // 工作树禁用
 
 | 想改什么 | 先读 | 关键词 |
 |---|---|---|
-| 选路规则 | `core/router.js` 头部 | 准入 vs 排序 |
-| 兜底行为 | `core/fallback-ladder.js` 头部 | 200/357 无探针 |
-| 自动路由 | `core/auto-route.js` 头部 | 迟滞、failover、免费池边界 |
-| 缓存亲和 | `core/affinity.js` 头部 | 模仿 Magpie 的原因 |
-| 评分 | `core/score.js` 头部 | 两维度分开算 |
-| 探针 | `core/protocol-probe.js` 头部 | 表面协议 vs 真实协议 |
+| 选路规则 | `core/gateway/router.js` 头部 | 准入 vs 排序 |
+| 兜底行为 | `core/gateway/fallback-ladder.js` 头部 | 200/357 无探针 |
+| 自动路由 | `core/gateway/auto-route.js` 头部 | 迟滞、failover、免费池边界 |
+| 缓存亲和 | `core/gateway/affinity.js` 头部 | 模仿 Magpie 的原因 |
+| 评分 | `core/model/score.js` 头部 | 两维度分开算 |
+| 探针 | `core/probe/protocol-probe.js` 头部 | 表面协议 vs 真实协议 |
 | 局域网 | `daemon/lan.js` 头部 | 为什么不用 0.0.0.0 |
 | 工作树限制 | `daemon/index.js:40-70` | REAL_PORT 保护 |
 

@@ -13,7 +13,7 @@
  * 3. token 只以密文形态落库。accessToken 不进日志、不进错误消息，pollConnect 返回的
  *    明文 credential 只应交给 saveCredential 加密，别的地方不要碰。
  */
-import { encryptSecret, decryptSecret } from '../store.js'
+import { encryptSecret, decryptSecret } from '../store/store.js'
 import { updateAccount } from './store.js'
 import { registerConnector } from './connector.js'
 

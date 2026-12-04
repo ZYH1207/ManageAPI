@@ -12,10 +12,10 @@
  *
  * 只发一次小请求（几百 token），代价可以忽略；并且只在有生效改道时才跑。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import { activeDetours, noteDetourCheck } from '../core/empty-guard.js'
-import { buildFaultSignal, publishFault } from '../core/fault-signal.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import { activeDetours, noteDetourCheck } from '../core/gateway/empty-guard.js'
+import { buildFaultSignal, publishFault } from '../core/fault/fault-signal.js'
 
 /** 复检用的工具：只有一个参数，必须调才答得出来，没法用文字糊过去 */
 const PROBE_TOOL = [

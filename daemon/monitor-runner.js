@@ -8,10 +8,10 @@
  *
  * 全程不发 HttpError：调度器里没人接异常，网络错误必须被消化成告警或快照里的 error 字段。
  */
-import * as store from '../core/store.js'
-import * as inv from '../core/inventory.js'
-import * as providers from '../core/providers.js'
-import { applySnapshot, recordRun } from '../core/monitor.js'
+import * as store from '../core/store/store.js'
+import * as inv from '../core/model/inventory.js'
+import * as providers from '../core/model/providers.js'
+import { applySnapshot, recordRun } from '../core/probe/monitor.js'
 
 /**
  * @param {{providerId?:string|null, logger?:Console}} options

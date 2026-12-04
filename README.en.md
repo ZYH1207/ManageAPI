@@ -6,7 +6,7 @@ Zero dependencies, no build step, fully local. One Node process plus one web pag
 
 [中文](README.md) · **English**
 
-![Overview](docs/screenshot-overview-en.png)
+![Overview](docs/assets/screenshots/screenshot-overview-en.png)
 
 > The UI is bilingual (button to the left of the bell icon, top right); your choice is remembered in the browser.
 
@@ -46,17 +46,17 @@ The top bar holds notifications, the docs entry and the language dropdown; the s
 
 Dark mode (navy + mint):
 
-![Dark mode](docs/screenshot-dark.png)
+![Dark mode](docs/assets/screenshots/screenshot-dark.png)
 
 The UI is bilingual; switch it from the top-bar dropdown. The choice is stored in `localStorage` and defaults to your browser language.
 
-![Language switch](docs/screenshot-lang.png)
+![Language switch](docs/assets/screenshots/screenshot-lang.png)
 
-![English UI](docs/screenshot-pricing-en.png)
+![English UI](docs/assets/screenshots/screenshot-pricing-en.png)
 
 The **Docs** button in the top bar opens the built-in manual (one copy per language, with a table of contents):
 
-![Docs](docs/screenshot-help.png)
+![Docs](docs/assets/screenshots/screenshot-help.png)
 
 ---
 
@@ -111,7 +111,7 @@ So you have to tell the tool which group you are in: the API only says which mod
 
 Click **Import ratios** on a site card and it lists every group, each with its ratio and how many of your models it covers, usable ones first:
 
-![Pick a group](docs/screenshot-groups.png)
+![Pick a group](docs/assets/screenshots/screenshot-groups.png)
 
 Pick the one you bought → **Apply ratios** → the ratio is written to every model below, and Pricing / Routing / the gateway update immediately. The chosen group is stored on the key, so next time it is preselected.
 
@@ -119,7 +119,7 @@ Where the data comes from: with a token it reads `/api/v1/channels/available` (t
 
 ### Custom ratios and restore
 
-![Sites](docs/screenshot-providers.png)
+![Sites](docs/assets/screenshots/screenshot-providers.png)
 
 On the group ratio rows:
 
@@ -170,7 +170,7 @@ At the bottom of this page there is a **USD→CNY rate** field. It only affects 
 
 > Note: the model plaza also exposes a field called `official_pricing`, but several sites fill it with one placeholder value for everything (e.g. every deepseek model reporting 0.15), so the tool ignores it and uses `pricing` (the site's base price) instead.
 
-![Benchmarks](docs/screenshot-benchmark.png)
+![Benchmarks](docs/assets/screenshots/screenshot-benchmark.png)
 
 ---
 
@@ -190,7 +190,7 @@ Each probe sends **five requests** per model:
 
 All requests stream, so TTFT comes for free.
 
-![Probes](docs/screenshot-probes.png)
+![Probes](docs/assets/screenshots/screenshot-probes.png)
 
 Click any row to expand it: you see how the score was computed and the raw evidence from the last probe.
 
@@ -204,7 +204,7 @@ integrity    = fingerprint pass × 0.5 + not-truncated × 0.3 + normal billing �
 quality      = availability × integrity
 ```
 
-**Failures are attributed before they count** (`core/failure.js`):
+**Failures are attributed before they count** (`core/fault/failure.js`):
 
 | Upstream response | Counts as outage? | Handling |
 |---|---|---|
@@ -289,7 +289,7 @@ Why not a weighted sum? Because "10% cheaper but 30% dumber" can still win a wei
 
 That is exactly how the Routing page sorts: the ¥0.65 site loses to the ¥4.23 site because it was judged suspicious:
 
-![Routing](docs/screenshot-decision.png)
+![Routing](docs/assets/screenshots/screenshot-decision.png)
 
 ### Manual override
 
@@ -364,7 +364,7 @@ Relays typically charge 10–20% for cached input tokens. Detection sends the sa
 
 Free relay models and free credits from agent platforms live on their own page, **excluded from paid comparison and from automatic routing**.
 
-![Free page · relay pane](docs/screenshot-free-relay.png)
+![Free page · relay pane](docs/assets/screenshots/screenshot-free-relay.png)
 
 Two panes behind a top switcher:
 
@@ -388,7 +388,7 @@ model = free/deepseek-v4.1-flash   # free pool
 
 A prefix can only *upgrade* a request into the free pool, never downgrade it back to paid, so the two entries never conflict. When the free pool runs dry the gateway returns `402 free_pool_exhausted` with each source's reset time and **never silently falls back to paid** — that would spend your money behind your back.
 
-![Free page · platform pane](docs/screenshot-free-platform.png)
+![Free page · platform pane](docs/assets/screenshots/screenshot-free-platform.png)
 
 The platform pane supports multiple accounts, a daily check-in (idempotent — only one success per day) and reset countdowns. **The Check-in button only appears for platforms that implement automatic check-in**: WorkBuddy / CodeBuddy call the real endpoint and only write the ledger on success; manual platforms and ZCode have no automatic check-in, so no button appears. WorkBuddy / CodeBuddy can be connected with one click to read credits automatically, marked **experimental** — it uses the undocumented API the vendor ships to its own IDE, so a platform update may break it. When it breaks you just stop seeing numbers; nothing else is affected.
 
@@ -415,7 +415,7 @@ Then request as usual; `model` takes the normalised name (`GET /v1/models` lists
 So flipping between "let the gateway choose" and "this specific model" costs one click in the client, not a key/base_url edit.
 The free pool (`/free/v1`, `free/` prefix) is never taken over — silently rerouting a free request to a paid model means silently spending money.
 
-![Gateway](docs/screenshot-gateway.png)
+![Gateway](docs/assets/screenshots/screenshot-gateway.png)
 
 ### How a site is picked
 
@@ -453,7 +453,7 @@ The cost is that streaming must be split by SSE event rather than passed through
 
 ## Usage
 
-![Usage](docs/screenshot-usage.png)
+![Usage](docs/assets/screenshots/screenshot-usage.png)
 
 Aggregated by "day × key × site × model" into a separate `usage.json` — it is the only data that grows without bound, and mixing it into the config file would slow every write.
 
@@ -517,36 +517,46 @@ While the switch is off no port exists on the LAN interface at all, and toggling
 ## Project layout
 
 ```
-core/              Host-agnostic core (no framework dependencies)
-  store.js           Data directory, atomic JSON writes, credential crypto
-  backup.js          Daily automatic backup (db + master.key + side data)
-  inventory.js       Sites / credentials / supplies CRUD, group ratios, gateway keys, routing log
-  pricing.js         Cost normalisation, sorting, headline generation
-  benchmark.js       Benchmark table
-  model-prices.js    Built-in reference prices
-  providers.js       Outbound calls: model list, balance, available channels / model plaza
-  model-plaza.js     Model plaza parsing (group ratios + base prices)
-  probe.js           Fingerprint / truncation / billing / cache probes
-  score.js           Short-term scores (with TTL) and long-term scores (time decay)
-  failure.js         Failure attribution: outage vs credit / rate limit / model missing (with cooldowns)
-  quality-signals.js Real-response quality sampling: empty answer / inflated billing (token estimate)
-  router.js          Candidate filtering and ordering
-  usage.js           Usage aggregation (day × key × site × model)
-  free.js            Free-pool detection: actual price = 0, free/ prefix, entry parsing
-  quota.js           Free-quota ledger (requests / tokens / credits, day / month windows)
-  rank-free.js       Free-pool gates and ordering (quality gates, never sorts)
-  platforms/         Platform credits: connector interface, manual connector, ledger, own free.json
-  catalog.js         Preset catalogue of common sites / platforms
-  balance.js         Vendor balance adapters (SiliconFlow / DeepSeek / Moonshot)
-  monitor.js         Monitor data: balance trend, ratio changes, notices, alerts, cooldowns
+core/              Host-agnostic core (no framework dependencies), split by domain
+  gateway/           Everything in the request path: routing, candidates, failover, wire formats
+    router.js          Candidate filtering and ordering
+    route-orchestrator.js  Proxy execution and failover orchestration
+    route-groups.js / auto-route.js / decision-mode.js
+    affinity.js / active-requests.js / schedule.js
+    failover.js / fallback-ladder.js / lock-failover.js
+    empty-guard.js / egress.js
+    wire.js / upstream-protocol.js / anthropic-wire.js / anthropic-upstream.js
+  pricing/           Cost normalisation, price tables, FX, free pool
+    pricing.js / model-prices.js / price-board.js / price-probe.js
+    newapi-pricing.js / cache-price-backfill.js / fx.js
+    quota.js / free.js / rank-free.js
+  probe/             Probing and monitoring
+    probe.js / probe-preflight.js / probe-spend.js
+    protocol-catalog.js / protocol-probe.js / protocol-records.js / protocol-verdict.js
+    benchmark.js / checkup.js / monitor.js / latency.js / net-timing.js
+  ledger/            Usage and ledgers
+    usage.js / usage-detail.js / usage-ledger.js / ledger-index.js
+    site-ledger.js / offer-stats.js
+  fault/             Failures and quality signals
+    failure.js / fault-signal.js / fault-triage.js / fault-reporter.js
+    anomaly.js / error-fingerprint.js / evidence-reset.js / diagnosis.js
+    quality-signals.js / real-drift.js / balance.js / balance-guard.js / tool-repair.js
+  model/             Models, sites, supplies
+    inventory.js       Sites / credentials / offers CRUD, group multipliers, gateway keys, route log
+    providers.js       Outbound calls: list models, probe balance, read channels / model plaza
+    provider-session.js / catalog.js / model-name.js / model-plaza.js / speed-model.js / score.js
+  store/             Storage foundation
+    store.js           Data dir, atomic JSON writes, credential encryption
+    fsx.js / backup.js Atomic write helpers, daily backups (db + master.key + side data)
+  platforms/         Platform credits: connector API, manual connectors, usage ledger, own free.json
 
-daemon/            Local HTTP server + gateway (same port)
+daemon/            Local HTTP service + gateway (one port)
   index.js           Startup, port selection, open browser
-  lan.js             LAN entry: second listener + panel token (off by default, toggle in the panel)
-  instance-lock.js   Single-instance lock: PID + port, stale locks cleaned up
-  server.js          HTTP routes, gateway forwarding, SSE splitting
+  lan.js             LAN entry: second listener + panel token (off by default)
+  instance-lock.js   Single-instance lock: PID + port, self-heals after a crash
+  server.js          HTTP routes, gateway forwarding, SSE framing
   probe-runner.js    Probe executor (manual and scheduled)
-  monitor-runner.js  Collector: balance / group ratios / notices
+  monitor-runner.js  Collection executor: balances / group multipliers / notices
   scheduler.js       Scheduled probing and collection
 
 web/               Frontend (vanilla JS, no build, no framework)
@@ -557,22 +567,23 @@ web/               Frontend (vanilla JS, no build, no framework)
   free-platform.js   Free page · platform pane
   style.css          CSS-variable dual theme
 
-.test/             Tests and screenshot tooling
+test/              Tests and screenshot tooling (the single test convention in this repo)
   mock-upstream.mjs  Fake relay (MODE=good|degraded|truncated|fail)
   run-*.mjs          End-to-end scripts
+  check-*.mjs        Per-feature self-checks (the only guard on decision logic)
   seed-showcase.mjs  Generates the demo data used for README screenshots
   capture-shots.mjs  Headless Chrome screenshots (SHOT_LANG=en for English)
-  check-lang.mjs     Round-trip check for the language switch
-  check-free-relay.mjs   Free-pool gates and quota self-check
-  check-free-platform.mjs Platform CRUD / idempotent check-in / ledger self-check
-  check-workbuddy-quota.mjs Quota semantics: package vs per-cycle balance, same-tenant detection
-  check-routable-offers.mjs Live-offer filter self-check: paused/ignored/delisted stay out of routing and probes
-  check-group-delete.mjs Group deletion self-check: orphan groups go with their rows; key groups keep the key and can be re-imported
   dump-strings.mjs   Dumps every Chinese string in the UI, as a translation checklist
+  plugin/            Plugin-side acceptance (formerly the test folder inside dsh-plugin)
+    check-release.mjs  Full plugin release gate
 
-docs/              README images + design docs
-  dsh-plugin-plan.md DSH plugin plan (feature list and extension points)
-  free-api-plan.md   Free-tier plan (free relay models + platform credits)
+docs/              Architecture docs + historical material
+  ARCHITECTURE.md    Architecture and trade-offs (read this first)
+  fault-signal.md / lan.md / local-domain.md
+  history/           Historical design / delivery / policy material (frozen, for reference only)
+    dsh-plugin-plan.md / free-api-plan.md / DESIGN-FINAL.md
+    DATA-VERDICT.md / DELIVERY.md / PRICE-POLICY.md / dsh-pluginize/
+  assets/screenshots/  README images (written by capture-shots.mjs)
 ```
 
 `core/` has no host dependencies and can be reused on its own.
@@ -588,31 +599,31 @@ No build step — edit and refresh. `daemon/index.js` has no file watcher, so re
 The monitor suite is self-contained — it starts its own fake upstreams and server, then exits:
 
 ```bash
-node .test/run-monitor.mjs
+node test/run-monitor.mjs
 ```
 
 The end-to-end probe test needs three fake relays and an instance pointing at them (`run-e2e.mjs` talks to port 4399):
 
 ```bash
 # terminals 1-3: three fake relays with different defects
-MODE=good PORT=5101 node .test/mock-upstream.mjs
-MODE=degraded PORT=5102 node .test/mock-upstream.mjs
-MODE=truncated PORT=5103 node .test/mock-upstream.mjs
+MODE=good PORT=5101 node test/mock-upstream.mjs
+MODE=degraded PORT=5102 node test/mock-upstream.mjs
+MODE=truncated PORT=5103 node test/mock-upstream.mjs
 
 # terminal 4: separate data dir, don't pollute your own
 MANAGE_API_HOME=/tmp/e2e node daemon/index.js --port 4399
 
 # terminal 5
-node .test/run-e2e.mjs
+node test/run-e2e.mjs
 ```
 
-`MODE` can be `good`, `degraded` (swapped + inflated), `truncated` (cut off), or `fail` (every chat call returns 503 — used by `run-gateway.mjs` as the "cheap but broken" relay). The gateway end-to-end test (routing, failover, streaming, auth) reuses the same setup with 5103 switched to `MODE=fail`, then runs `node .test/run-gateway.mjs`.
+`MODE` can be `good`, `degraded` (swapped + inflated), `truncated` (cut off), or `fail` (every chat call returns 503 — used by `run-gateway.mjs` as the "cheap but broken" relay). The gateway end-to-end test (routing, failover, streaming, auth) reuses the same setup with 5103 switched to `MODE=fail`, then runs `node test/run-gateway.mjs`.
 
 Additional self-contained checks:
 
 ```bash
-node .test/check-routable-offers.mjs # paused/ignored/delisted offers stay out of routing and probes
-node .test/check-group-delete.mjs    # orphan group deletes with its rows; key-backed group keeps the key
+node test/check-routable-offers.mjs # paused/ignored/delisted offers stay out of routing and probes
+node test/check-group-delete.mjs    # orphan group deletes with its rows; key-backed group keeps the key
 ```
 
 ### Checking the language switch
@@ -621,19 +632,19 @@ After touching UI copy, run this to confirm switching to English and back leaves
 
 ```bash
 chrome --headless=new --remote-debugging-port=9222 about:blank &
-node .test/check-lang.mjs
+node test/check-lang.mjs
 ```
 
 ### Regenerating README screenshots
 
 ```bash
-MANAGE_API_HOME=/tmp/showcase node .test/seed-showcase.mjs
+MANAGE_API_HOME=/tmp/showcase node test/seed-showcase.mjs
 MANAGE_API_HOME=/tmp/showcase node daemon/index.js --port 4319
 
 # another terminal
 chrome --headless=new --remote-debugging-port=9222 about:blank
-node .test/capture-shots.mjs                 # Chinese
-SHOT_LANG=en node .test/capture-shots.mjs    # English
+node test/capture-shots.mjs                 # Chinese
+SHOT_LANG=en node test/capture-shots.mjs    # English
 ```
 
 Site names in the demo data (云雀 / 星链 / 极光 / 苍穹) are entirely fictional.
@@ -645,8 +656,8 @@ Site names in the demo data (云雀 / 星链 / 极光 / 苍穹) are entirely fic
 - **More upstream types** — optimised for one-api / new-api / Sub2API; other self-hosted gateways need manual prices
 - **Per-request billing** — currently token-based only
 - **Master-password key derivation** — stronger local key protection
-- **Free-tier pool** — collect free relay models and free credits from agent platforms, on its own page with its own ranking, kept out of paid price comparison. See [`docs/free-api-plan.md`](docs/free-api-plan.md)
-- **DSH plugin form** — more than a sidebar: register as a DSH provider so every real agent turn takes part in routing and feeds back into scoring. See [`docs/dsh-plugin-plan.md`](docs/dsh-plugin-plan.md)
+- **Free-tier pool** — collect free relay models and free credits from agent platforms, on its own page with its own ranking, kept out of paid price comparison. See [`docs/history/free-api-plan.md`](docs/history/free-api-plan.md)
+- **DSH plugin form** — more than a sidebar: register as a DSH provider so every real agent turn takes part in routing and feeds back into scoring. See [`docs/history/dsh-plugin-plan.md`](docs/history/dsh-plugin-plan.md)
 
 ---
 

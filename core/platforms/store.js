@@ -5,7 +5,7 @@
  *   免费池和付费比价是两条独立的供给线，平台账号里还存着授权密文。
  *   混进主库会让「导出付费配置」顺手把免费池的凭据一起带走。
  *
- * 写法对齐 core/store.js：读-改-写 + 写 tmp 再 rename。
+ * 写法对齐 core/store/store.js：读-改-写 + 写 tmp 再 rename。
  * 区别是写入要串行化——签到和网关扣额度可能并发进来，
  * 而 mutate 的回调是同步的，并发读-改-写会互相覆盖。
  */
@@ -13,8 +13,8 @@ import { join } from 'node:path'
 import { mkdir, readFile, access } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { dataDir } from '../store.js'
-import { writeJsonAtomic } from '../fsx.js'
+import { dataDir } from '../store/store.js'
+import { writeJsonAtomic } from '../store/fsx.js'
 
 const FREE_DB_VERSION = 1
 const ACCOUNT_STATUSES = ['ok', 'expired', 'exhausted']
@@ -291,21 +291,3 @@ export async function getActiveAccount(platformId) {
   return db.accounts.find((a) => a.id === accountId) || null
 }
 
-/** 传 null / undefined 表示取消活跃账号。 */
-export async function setActiveAccount(platformId, accountId) {
-  return mutateFree((db) => {
-    if (!db.platforms.some((p) => p.id === platformId)) {
-      throw new Error(`平台不存在：${platformId}`)
-    }
-    if (accountId === null || accountId === undefined) {
-      delete db.activeAccount[platformId]
-      return null
-    }
-    const account = db.accounts.find((a) => a.id === accountId)
-    if (!account) throw new Error(`账号不存在：${accountId}`)
-    // 跨平台设活跃账号几乎一定是调用方传错了 id，直接报错比默默写坏数据好
-    if (account.platformId !== platformId) throw new Error('该账号不属于这个平台')
-    db.activeAccount[platformId] = account.id
-    return account
-  })
-}

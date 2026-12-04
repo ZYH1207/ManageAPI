@@ -124,7 +124,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://192.168.1.26:4319/v1/models
 curl -s -H "Authorization: Bearer <网关Key>" http://192.168.1.26:4319/v1/models | head -c 200
 ```
 
-自动化验收：`node .test/check-lan-gateway.mjs`（不需要真实局域网，临时数据目录）。
+自动化验收：`node test/check-lan-gateway.mjs`（不需要真实局域网，临时数据目录）。
 
 ## 防火墙（只有拦了才需要）
 

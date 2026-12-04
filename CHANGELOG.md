@@ -32,7 +32,7 @@ Chat 形状，中间一步没改。所以 Anthropic 客户端同样享受换站�
 
 ### 测试
 
-- 新增 `.test/check-anthropic-gateway.mjs`（64 项断言）：覆盖非流式、流式事件顺序、
+- 新增 `test/check-anthropic-gateway.mjs`（64 项断言）：覆盖非流式、流式事件顺序、
   请求方向翻译（用 mock 记下上游真正收到的 body 断言）、工具调用（非流式 + 两路交错的
   流式并行调用 + 块生命周期合法性）、`x-api-key` 鉴权、错误信封、`count_tokens`、
   上游全挂、空回合补问（客户端只看到一个 `message_start`），以及
@@ -134,12 +134,12 @@ Chat 形状，中间一步没改。所以 Anthropic 客户端同样享受换站�
 
 **新增测试**
 
-- `.test/check-frontend.mjs`（60+ 项）：前端契约测试。
+- `test/check-frontend.mjs`（60+ 项）：前端契约测试。
   后端有 100+ 检查而前端几乎没有，但实际踩的两个 bug 都在前端，
   且都不是「渲染错」而是「事件到不了」——静态 HTML 断言抓不到。
   测六类：依赖注入契约 / 动作名与处理器配对 / data-* 不能撞上更早的分支 /
   SSE 连接时机 / TABS↔view↔导航三方一致 / aria-label
-- `.test/check-route-groups.mjs`（67 项）：含**对照组**
+- `test/check-route-groups.mjs`（67 项）：含**对照组**
   （按键重 vs 智能档、手动 vs 未勾选），防「能选不生效」回归
 
 **路由页按需加载**
