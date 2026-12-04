@@ -69,7 +69,7 @@ git worktree add "../manage-api-<任务名>" -b feat/<任务名> release-0.2.1
   `MANAGE_API_BACKUP_DIR` 指定），默认保留 30 份。**4319 留给真实实例；验收一律用 `preview.mjs`**（见「交付流程」），它在仓库外、每个任务独立端口和独立数据副本。
 - 单实例锁 `~/.manage-api/daemon.lock`：同一数据目录只允许一个 daemon，
   进程崩了下次启动会自动清理。跑测试一律用 `mktemp -d` 另开数据目录。
-- 端口被占用会自动往后找。DB 有版本迁移（`core/store/store.js` 的 `migrate`，当前 v4）：改数据结构要同时写迁移，且必须幂等——用户可能从任意老版本跨级升上来。
+- 端口被占用会自动往后找。DB 有版本迁移（`core/store/store.js` 的 `migrate`，当前 v9，以 `DB_VERSION` 常量为准）：改数据结构要同时写迁移，且必须幂等——用户可能从任意老版本跨级升上来。迁移版本号落后时会**先自动备份 db.json + master.key** 再写盘，所以回退时要拿那份备份，光回滚代码不会降版本。
 
 ## 已知本来就失败的测试
 
