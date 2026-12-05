@@ -10,6 +10,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, readFile, writeFile, chmod, access, stat } from 'node:fs/promises'
+import { ensureProviderSlugs } from '../model/provider-slug.js'
 import { constants } from 'node:fs'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { ensureMonitor, defaultMonitor } from '../probe/monitor.js'
@@ -501,6 +502,10 @@ function migrate(db) {
     ensureLanPanel(db)
     // 站点账单是新键：老库没有它，补个空对象就行（纯新增，幂等，不升版本号）
     if (!db.ledger || typeof db.ledger !== 'object') db.ledger = {}
+    // 站点短码：纯派生字段（缺了按站名补、有就保留），没有任何旧数据需要变换。
+    // **绝不能为它升 DB_VERSION**——版本一落后就会把历史迁移全部重跑一遍
+    //（实测 v4 的合并重复供给会真删 19 条，属于不该发生的数据变动）。
+    ensureProviderSlugs(db.providers)
     return db
   }
 
@@ -571,6 +576,10 @@ function migrate(db) {
     p.tokenRenewError ??= null
     p.adminUserId ??= null
   }
+  // 站点短码（provider.slug）——「模型 × 站点」条目 id 的后缀。可读、唯一、可改。
+  // 纯派生字段，不升 DB_VERSION（见快路径里的同一条注释）。
+  // 幂等：已有合法 slug 一律保留，只给缺的补；跨级升上来也安全。
+  ensureProviderSlugs(db.providers)
   db.version = DB_VERSION
   ensureMonitor(db)
   // 站点账单（纯新增键，跨级升上来的库也要补）
