@@ -88,6 +88,39 @@ export async function syncProviderLedger(
   // 真实案例：pojia 同账号还有别的客户端在用（站点 839 次 vs 我们 337 条），
   // 不按 key 过滤就会把别人的消费算进我们的单价。
   const usageKeys = Array.isArray(provider.usageKeyIds) ? provider.usageKeyIds.map(String) : []
+  // 首轮**不能**把当天出现的全部 api_key_id 当自家：同账号常有别的客户端（真实案例
+  // pojia 站点 839 次 vs 我们 337 条）。先从站点令牌列表反查本 provider credential
+  // 对应的 token id：
+  //   - 查得到 → 只用这批 id 过滤 + 学习（顺手清掉以前首轮误学的外部 id）
+  //   - 查不到/没有管理令牌 → null：**一条都不学**，也不清空旧名单（清空等于不过滤）
+  let ownUsageKeyIds = null
+  if (adminToken) {
+    try {
+      const listed = await providers.fetchTokenList({
+        baseUrl: provider.baseUrl,
+        adminToken,
+        userId: provider.adminUserId,
+      })
+      const dbNow = await store.readDb()
+      const creds = (dbNow.credentials || []).filter((c) => c.providerId === provider.id)
+      const plain = []
+      for (const cred of creds) {
+        let secretPlain = ''
+        try {
+          secretPlain = await store.decryptSecret(cred.secret)
+        } catch {
+          secretPlain = ''
+        }
+        plain.push({ secretPlain, tail: cred.tail })
+      }
+      const ids = providers.ownUsageKeyIdsFromTokens(listed.items, plain)
+      if (ids.length > 0) ownUsageKeyIds = ids
+    } catch (error) {
+      logger.warn?.(`[账单] ${provider.name} 读令牌列表失败，本轮不学习 api_key_id 白名单：${error.message}`)
+    }
+  }
+  // 过滤用：优先权威自家属 id；否则退回历史白名单（空 = 不过滤，与改造前一致）
+  const filterKeys = ownUsageKeyIds || usageKeys
   const today = new Date()
   const targets = []
   // 今天总是重拉（累计值在长）
@@ -108,7 +141,14 @@ export async function syncProviderLedger(
       try {
         const fetched = await fetchLedgerItems(io, { day })
         // 先按白名单过滤再聚合：白名单为空（首轮）时不过滤，那天学到的 id 之后一直生效
-        const items = filterByUsageKeys(fetched.items, usageKeys)
+        const items = filterByUsageKeys(fetched.items, filterKeys)
+        // 安全阀：白名单非空、当天明细也带 api_key_id，却被过滤到一个不剩 ——
+        // 说明「站点令牌 id」与账单 api_key_id 对不上（不同版本站的语义差异）。
+        // 这时**不写这一天**（避免把已有账单覆盖成空），也**不学习**这批 id。
+        const hadKeyed = (fetched.items || []).some((it) => it && it.api_key_id !== undefined && it.api_key_id !== null)
+        if (filterKeys.length > 0 && hadKeyed && items.length === 0) {
+          return { day, rows: [], fetched, force: f, mismatch: true }
+        }
         const rows = aggregateLedgerItems(items, groupIndex)
         return { day, rows, fetched, force: f }
       } catch (error) {
@@ -126,7 +166,9 @@ export async function syncProviderLedger(
       for (const item of settled) {
         if (item && item.fetched && Array.isArray(item.fetched.items)) seen.push(...item.fetched.items)
       }
-      const learned = learnUsageKeyIds(seen, live.usageKeyIds || [])
+      // 出现「白名单与账单 id 对不上」时不学：那说明 id 语义没对齐，学了只会固化错误
+      const learnAllowed = settled.some((it) => it && it.mismatch) ? null : ownUsageKeyIds
+      const learned = learnUsageKeyIds(seen, live.usageKeyIds || [], learnAllowed)
       if (learned.length !== (Array.isArray(live.usageKeyIds) ? live.usageKeyIds.length : 0)) {
         live.usageKeyIds = learned
       }
@@ -134,6 +176,11 @@ export async function syncProviderLedger(
     for (const item of settled) {
       if (item.error) {
         errors.push(`${item.day}: ${item.error}`)
+        continue
+      }
+      if (item.mismatch) {
+        synced[item.day] = { rows: 0, skipped: 'key-whitelist-mismatch' }
+        errors.push(`${item.day}: 白名单与账单 api_key_id 对不上，已跳过（未覆盖、未学习）`)
         continue
       }
       const res = applyLedgerDay(db, provider.id, item.day, item.rows, { force: item.force })

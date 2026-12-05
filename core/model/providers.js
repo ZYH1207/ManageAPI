@@ -801,11 +801,41 @@ function normalizeToken(token) {
   const group = typeof g === 'string' ? g : String(g?.name || '')
   const rate = typeof g === 'object' && g ? Number(g.rate_multiplier) : NaN
   return {
+    // 站点令牌 id：账单明细里的 api_key_id 就是它。**必须留着**——白名单只认
+    // 「与我们 credential 关联的 token 的 id」，丢了 id 就没法把外部 key 挡在外面。
+    id: token?.id !== undefined && token?.id !== null ? String(token.id) : (token?.key_id !== undefined && token?.key_id !== null ? String(token.key_id) : ''),
     name: String(token?.name || ''),
     key: String(token?.key || ''),
     group,
     rate: Number.isFinite(rate) ? rate : null,
   }
+}
+
+/**
+ * 只从「与我们 credential 关联的站点令牌」里取 api_key_id 白名单。
+ *
+ * 为什么不能拿当天全部 api_key_id 当自家：真实案例 pojia 同账号还有别的客户端
+ * （站点 839 次 vs 我们 337 条），首轮把全部 id 学进白名单就等于把外部消费固化进来。
+ *
+ * 匹配顺序：明文 Key 精确 → 明文尾号 → 掩码列表尾号（站点只回 `CJLw****GPFj` 时）。
+ * 认不出对应令牌的 credential 直接跳过；一条都认不出 → 返回空数组（调用方据此「不学」）。
+ *
+ * @param {Array} tokens fetchTokenList 的 items（含 id / key / 掩码）
+ * @param {Array<{secretPlain?:string, tail?:string}>} credentials
+ * @returns {string[]} 站点令牌 id（字符串，去重）
+ */
+export function ownUsageKeyIdsFromTokens(tokens, credentials = []) {
+  const list = Array.isArray(tokens) ? tokens : []
+  const ids = new Set()
+  for (const cred of Array.isArray(credentials) ? credentials : []) {
+    const secret = String(cred?.secretPlain || '').trim()
+    const tail = String(cred?.tail || '').trim()
+    const hit = (secret && matchTokenBySecret(list, secret)) || (tail && matchTokenByTail(list, tail)) || null
+    if (!hit) continue
+    const id = hit.id !== undefined && hit.id !== null ? String(hit.id) : ''
+    if (id) ids.add(id)
+  }
+  return [...ids]
 }
 
 /**

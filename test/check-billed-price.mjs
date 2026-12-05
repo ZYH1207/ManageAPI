@@ -15,6 +15,7 @@ import {
   dayKeyOf,
 } from '../core/ledger/billed-price.js'
 import { applyLedgerDay } from '../core/ledger/site-ledger.js'
+import { ownUsageKeyIdsFromTokens } from '../core/model/providers.js'
 
 let fails = 0
 const ok = (cond, name, extra) => {
@@ -128,6 +129,31 @@ console.log('\n[4] 防污染：不属于我们的 api_key_id 不进来')
   ok(filterByUsageKeys(items, []).length === 3, '白名单为空（首轮）不过滤')
   const noKey = filterByUsageKeys([{ model: 'x' }], ['7'])
   ok(noKey.length === 1, '没有 api_key_id 的站（老版本）照收，不被误杀')
+
+  // 首轮防污染：只学「与本 provider credential 关联的令牌 id」
+  const allowedOnly = learnUsageKeyIds(items, ['7'], ['7'])
+  ok(JSON.stringify(allowedOnly) === '["7"]', '权威名单非空时只留这批（清掉误学的外部 id）', JSON.stringify(allowedOnly))
+  const unresolved = learnUsageKeyIds(items, ['7', '8'], null)
+  ok(JSON.stringify(unresolved) === '["7","8"]', '认不出自家 key（null）时一条都不学、也不擦旧名单', JSON.stringify(unresolved))
+  const emptyAllowed = learnUsageKeyIds(items, ['7'], [])
+  ok(JSON.stringify(emptyAllowed) === '["7"]', '认了但一把没匹配（[]）时同样不学不擦', JSON.stringify(emptyAllowed))
+
+  // 从站点令牌列表反查自家属 id
+  const tokens = [
+    { id: 11, key: 'sk-own-aaaa', name: 'ours' },
+    { id: 22, key: 'sk-other-bbbb', name: 'theirs' },
+  ]
+  const own = ownUsageKeyIdsFromTokens(tokens, [{ secretPlain: 'sk-own-aaaa', tail: 'aaaa' }])
+  ok(JSON.stringify(own) === '["11"]', '按明文 Key 精确匹配只得到自家令牌 id', JSON.stringify(own))
+  const masked = ownUsageKeyIdsFromTokens([{ id: 33, key: 'CJLw****aaaa' }], [{ tail: 'aaaa' }])
+  ok(JSON.stringify(masked) === '["33"]', '掩码令牌列表按尾号匹配也认得出', JSON.stringify(masked)
+  )
+  const ambiguous = ownUsageKeyIdsFromTokens([
+    { id: 1, key: 'CJLw****aaaa' },
+    { id: 2, key: 'zzzz****aaaa' },
+  ], [{ tail: 'aaaa' }])
+  ok(ambiguous.length === 0, '尾号撞车时不猜（返回空 = 不学）', JSON.stringify(ambiguous))
+
 }
 
 console.log('\n[5] 别名归并：三种写法落同一个 identityKey')
