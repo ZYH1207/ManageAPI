@@ -10,6 +10,9 @@ import { join, extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import * as store from '../core/store/store.js'
+import { appendAudit, auditEntryFromRequest, readAudit, pruneAudit, AUDIT_KEEP_DAYS } from '../core/store/audit.js'
+import { recordAttempt, metricsSnapshot } from '../core/store/metrics.js'
+import * as circuit from '../core/gateway/circuit-breaker.js'
 import * as fxLib from '../core/pricing/fx.js'
 import * as inv from '../core/model/inventory.js'
 import * as pricing from '../core/pricing/pricing.js'
@@ -1201,11 +1204,75 @@ async function buildState({ light = false } = {}) {
 }
 
 const routes = []
+
+/** 审计目录：与 db.json 同层（~/.manage-api/audit），不塞进 db */
+function auditDirPath() {
+  return join(store.dataDir(), 'audit')
+}
+
+/**
+ * 落一条审计。**同步返回、异步写盘**：审计丢一条比请求变慢可接受得多。
+ * 只在写操作上调用（GET 由 auditEntryFromRequest 直接回 null）。
+ */
+// 超期审计（>90 天）清理：启动时一次、之后每天一次；定时器 unref，不挡退出
+void pruneAudit({ dir: auditDirPath() })
+{
+  const timer = setInterval(() => void pruneAudit({ dir: auditDirPath() }), 24 * 60 * 60 * 1000)
+  if (timer && typeof timer.unref === 'function') timer.unref()
+}
+
+function recordAuditFromRequest({ req, method, pathname, body, error = null, ms = null }) {
+  try {
+    const entry = auditEntryFromRequest({
+      method,
+      pathname,
+      body,
+      ok: !error,
+      error: error ? (error && error.message ? error.message : String(error)) : '',
+      ms,
+      source: String(req?.headers?.['x-manageapi-source'] || ''),
+    })
+    if (!entry) return
+    void appendAudit(entry, { dir: auditDirPath() })
+  } catch (hookError) {
+    // 审计自身的 bug 绝不许影响业务请求
+    console.error('[audit] 记录失败（不影响主流程）：', hookError && hookError.message ? hookError.message : hookError)
+  }
+}
+
 function route(method, pattern, handler) {
   routes.push({ method, pattern, handler })
 }
 
 // ------------------------------------------------------------------ 基础
+
+/**
+ * 审计查询：谁在什么时候改了什么。只读。
+ *
+ * 默认查最近 7 天、最新在前、最多 200 条。支持按站与动作过滤——
+ * 排查「这个站的价格怎么变了」时，先按 providerId 一筛就够了。
+ */
+/**
+ * 可观测性快照：QPS、状态码分布、延迟分位数、每站失败与连续失败。
+ *
+ * 进程内数据、重启清零（不是台账）。字段名固定，只加不改。
+ * 熔断器状态等第三项做完再填，现在给一个 enabled:false 的占位。
+ */
+route('GET', /^\/api\/metrics$/, async () => {
+  const db = await store.readDbCached().catch(() => null)
+  return metricsSnapshot({ circuit: circuit.circuitSnapshot(db?.providers || []) })
+})
+
+route('GET', /^\/api\/audit$/, async (ctx) => {
+  const entries = await readAudit({
+    dir: auditDirPath(),
+    days: Number(ctx.query.get('days') || 7),
+    providerId: String(ctx.query.get('providerId') || ''),
+    action: String(ctx.query.get('action') || ''),
+    limit: Number(ctx.query.get('limit') || 200),
+  })
+  return { entries, keepDays: AUDIT_KEEP_DAYS, dir: auditDirPath() }
+})
 
 route('GET', /^\/api\/health$/, async () => ({ ok: true, at: new Date().toISOString() }))
 route('GET', /^\/api\/instance$/, async (ctx) => instanceInfo({
@@ -5433,8 +5500,18 @@ const RECENT_TRAFFIC_FAILURE_WINDOW_MS = 10 * 60 * 1000
  */
 const TRAFFIC_BATCH_WINDOW_MS = 15 * 1000
 
-function bufferTraffic(offerId, ok, error, quality, providerId = null) {
+function bufferTraffic(offerId, ok, error, quality, providerId = null, meta = null) {
   if (!offerId) return
+  // 可观测性计数：定长环形缓冲，O(1)，内部已吞掉所有异常。
+  // 放最前面是因为它和「记不记流量账」无关——网关自己的 bug 也要能看到。
+  recordAttempt({
+    providerId,
+    modelKey: meta?.modelKey || '',
+    ok,
+    status: meta?.status,
+    latencyMs: meta?.latencyMs,
+    error,
+  })
   const entry = trafficBuffer.get(offerId) || { ok: 0, fail: 0, kinds: {}, quality: { samples: 0, bad: 0 } }
   // 「哪类失败算站点的账」只有一份口径：core/fault/failure.js#trafficDelta。
   // 网关自己的 bug / 本机网络既不计 fail 也不给冷却（见该函数注释与事故记录）。
@@ -7127,6 +7204,12 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     // 客户端已断开就别再换站：后面的候选会立刻因 aborted 失败，
     // 把「根本没发出去的请求」记成它们的失败，污染可用率评分
     if (clientAbort.signal.aborted) return
+    // 熔断优先于失败作用域：这一站在熔断期时，一个请求都不发（连作用域判断都省了）。
+    // 作用域管「这一单跳过谁」，熔断管「这段时间这个站整体不参与」。
+    if (!circuit.circuitDecision(candidate.provider.id).allowed) {
+      cursor += 1
+      continue
+    }
     // 前面那次失败已经指名「这家不行」或「这把钥匙不行」：别再撞同一处
     if (skippedProviders.has(candidate.provider.id)) { cursor += 1; continue }
     if (candidate.offer.credentialId && skippedCredentials.has(candidate.offer.credentialId)) { cursor += 1; continue }
@@ -7481,6 +7564,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         // 客户端自己断开的：不进流量统计。它既不是站的成功，也不是站的失败，
         // 拿它去算可用率等于让用户的手动中断拖累站点评分
         if (outcome !== OUTCOME.CLIENT_ABORTED) {
+          // 成功即复位：熔断器只认「连续失败」，一次成功就把计数清零
+          if (!result.streamError) circuit.recordSuccess(candidate.provider.id)
           bufferTraffic(
             candidate.offer.id,
             !result.streamError,
@@ -7491,6 +7576,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
               : checkRealResponse({ ...result.realCheck, requestTokens }),
             // providerId：跨站同簇判定要知道这条失败属于哪个站
             candidate.provider.id,
+            // 可观测性：模型维度与本次耗时（成功也算延迟，失败只看卡了多久）
+            { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted },
           )
         }
         // 计费核对样本：本地估算的请求 token vs 上游上报的 prompt_tokens。
@@ -7538,7 +7625,9 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         error: result.error,
         ms: Date.now() - attemptStarted,
       })
-      bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id)
+      bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id, { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      // 熔断计数：只有「这家自己的问题」才算（request / transient / model 不拉黑整站）
+      circuit.recordFailure(candidate.provider.id, { scope: classifyFailure(result.error).scope })
       noteFailureScope(result.error, candidate)
       if (requestScopedError) break
     } catch (error) {
@@ -7549,7 +7638,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         error: error.message || String(error),
         ms: Date.now() - attemptStarted,
       })
-      bufferTraffic(candidate.offer.id, false, error.message || String(error), null, candidate.provider.id)
+      bufferTraffic(candidate.offer.id, false, error.message || String(error), null, candidate.provider.id, { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      circuit.recordFailure(candidate.provider.id, { scope: classifyFailure(error.message || String(error)).scope })
       noteFailureScope(error.message || String(error), candidate)
       if (requestScopedError) break
     }
@@ -7632,7 +7722,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           })
           return
         }
-        bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id)
+        bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id, { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted })
+        circuit.recordFailure(candidate.provider.id, { scope: classifyFailure(result.error).scope })
       } catch {
         /* 第二轮失败不再扩写失败名单：诊断页已经有第一轮的完整原因 */
       }
@@ -8313,13 +8404,23 @@ export function createAppServer(options = {}) {
         const match = r.pattern.exec(pathname)
         if (!match) continue
         const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req)
-        const result = await r.handler({
-          body,
-          params: match.slice(1),
-          query: url.searchParams,
-          req,
-          res,
-        })
+        // 审计：所有写操作都记一条。挂在这里而不是每个路由各写一份——
+        // 路由几十条，逐个挂必然漏，以后新增的写操作还会静默不记账。
+        const auditStarted = Date.now()
+        let result
+        try {
+          result = await r.handler({
+            body,
+            params: match.slice(1),
+            query: url.searchParams,
+            req,
+            res,
+          })
+        } catch (error) {
+          recordAuditFromRequest({ req, method, pathname, body, error, ms: Date.now() - auditStarted })
+          throw error
+        }
+        recordAuditFromRequest({ req, method, pathname, body, ms: Date.now() - auditStarted })
         // 两条都可能：普通 handler 已经 json 完（writableEnded），
         // 或者它自己写了一个**长连接**（SSE：headers 已发但连接还在，
         // 此时再 json 就是 ERR_HTTP_HEADERS_SENT，会把整个守护进程拖崩）。
