@@ -23,6 +23,7 @@
  */
 
 import { normalizeGroup } from '../store/store.js'
+import { identityKey } from '../model/model-name.js'
 
 /** 单次拉取最多翻多少页。秋一天 4600+ 条、单页上限 1000，6 页足够；防止站点异常时死循环 */
 const MAX_PAGES = 20
@@ -321,28 +322,33 @@ export function listLedgerDays(db, providerId, limit = 7) {
  * @param {Array} rows 账单聚合行
  * @returns {Array<{offerId, modelKey, group, kind, ledger, site, note}>}
  */
-export function diffLedgerAgainstOffers(offers, rows, { tolerance = 0.01 } = {}) {
+export function diffLedgerAgainstOffers(offers, rows, { tolerance = 0.01, aliases = null } = {}) {
+  // 账单里的模型名与台账里的 upstreamName 常常差一个字（v4.1 vs 4.1、带不带日期尾巴）。
+  // 精确匹配实测只覆盖 36/644 条供给，改用身份键（与比价/决策同一口径）。
+  const ident = (name) => identityKey(String(name || ''), aliases || {}) || String(name || '')
   const byGroupModel = new Map()
   for (const r of rows || []) {
     // 账单里的分组名可能为空（group_id 没查到名字）：这种行只按模型索引，
     // 不参与分组精确比对，否则会把「查不到名字」误判成「分组不存在」
-    if (r.group) byGroupModel.set(`${normalizeGroup(r.group)}::${r.model}`, r)
+    if (r.group) byGroupModel.set(`${normalizeGroup(r.group)}::${ident(r.model)}`, r)
   }
   const byModel = new Map()
   for (const r of rows || []) {
-    if (!byModel.has(r.model)) byModel.set(r.model, [])
-    byModel.get(r.model).push(r)
+    const id = ident(r.model)
+    if (!byModel.has(id)) byModel.set(id, [])
+    byModel.get(id).push(r)
   }
 
   const out = []
   for (const offer of offers || []) {
     const name = String(offer.upstreamName || offer.modelKey || '').trim()
     if (!name) continue
+    const nameKey = ident(name)
     const group = normalizeGroup(offer.group)
-    const hit = byGroupModel.get(`${group}::${name}`)
+    const hit = byGroupModel.get(`${group}::${nameKey}`)
     if (!hit) {
       // 分组精确匹配不到：先看这个模型在账单里有没有任何行
-      const sameModel = byModel.get(name)
+      const sameModel = byModel.get(nameKey)
       if (!sameModel || sameModel.length === 0) {
         // 整个模型这天都没流量，无从判断——不能算「分组消失」
         continue
