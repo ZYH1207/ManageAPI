@@ -2520,6 +2520,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <div class="prov-id">
             ${loginLightDot(p)}
             <b>${esc(p.name)}</b>
+            <span class="price-drift-dot" data-drift="${esc(p.id)}" hidden title="${esc(t('近 7 天有调价'))}"></span>
             ${(p.siteUrl || siteOrigin(p.baseUrl)) ? `<a class="icon-btn prov-open" href="${esc(p.siteUrl || siteOrigin(p.baseUrl))}" target="_blank" rel="noreferrer" title="${t('打开站点后台')}">${icon('external')}</a>` : ''}
             ${kindText ? `<span class="badge ${kindMeta.cls}" title="${esc(p.kindSource === 'manual' ? t('系别由用户手动设置') : t('系别由添加站点/登录时自动探测得出'))}">${esc(kindText)}</span>` : ''}
             <button class="ghost tiny" data-act="detect-kind" data-provider="${esc(p.id)}" title="${t('识别系别：用站点令牌探测这个站是哪一系（one-api / new-api / Sub2API）。匿名探测不出的站，带令牌再试一次往往就能识别')}" aria-label="${t('识别系别')}" style="padding:4px 6px">${icon('search')}</button>
@@ -2595,6 +2596,10 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         </div>
 
         <div class="prov-detail" hidden>
+        <div class="prov-changes" data-changes="${esc(p.id)}">
+          <span class="k">最近调价</span>
+          <div class="prov-changes-list"><span class="hint">展开时加载…</span></div>
+        </div>
         <div data-pane="keys">
         <div class="keylist">
           ${keys.length === 0 ? '<div class="hint">还没有 Key，加一个才能拉模型。</div>' : keys.map((k) => {
@@ -2912,10 +2917,59 @@ function openProvPanel(button, pane) {
   }
   body.innerHTML = ''
   body.appendChild(fragment)
+  // 「最近调价」按需拉：展开某个站时才请求这个站，不塞进 /api/state、不一次拉全部站
+  const changesBox = fragment.querySelector('[data-changes]')
+  if (changesBox && changesBox.dataset.loaded !== '1') loadPriceChanges(changesBox)
   const paneTitle = { keys: '密钥', rates: '分组倍率', usage: '用量核对' }[pane] || '详情'
   if (title) title.textContent = `${name} · ${paneTitle}`
   modal.hidden = false
   translateDom(modal)
+}
+
+/**
+ * 拉一个站的最近调价并渲染进展开区。
+ * 只展示，不改任何价格；空态明说「近 30 天无调价」，不给空白。
+ */
+async function loadPriceChanges(box) {
+  const providerId = box.dataset.changes
+  if (!providerId) return
+  box.dataset.loaded = '1'
+  const list = box.querySelector('.prov-changes-list')
+  try {
+    const res = await api('GET', `/api/price-changes?providerId=${encodeURIComponent(providerId)}&days=30&limit=30`)
+    const rows = (res && res.changes) || []
+    if (rows.length === 0) {
+      list.innerHTML = '<span class="hint">近 30 天无调价</span>'
+      return
+    }
+    const fmt = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(v >= 1 ? 2 : 3))
+    const head = rows.slice(0, 5).map((r) =>
+      `<div class="hint">${esc(r.modelKey)}${r.group ? ' · ' + esc(r.group) : ''} · ${esc(r.field)} ${fmt(r.from)} → ${fmt(r.to)} · ${String(r.at).slice(5, 10)}</div>`,
+    ).join('')
+    list.innerHTML = head + (rows.length > 5 ? `<div class="hint">还有 ${rows.length - 5} 条</div>` : '')
+  } catch (error) {
+    box.dataset.loaded = ''
+    list.innerHTML = `<span class="hint">读取失败：${esc(error.message || '')}</span>`
+  }
+}
+
+/**
+ * 行头小标记：近 7 天有调价的站点点一下亮一个点。
+ * 一次请求（days=7），30 秒节流；不参与轮询数据。
+ */
+let driftMarkAt = 0
+async function refreshDriftMarks() {
+  if (Date.now() - driftMarkAt < 30000) return
+  driftMarkAt = Date.now()
+  try {
+    const res = await api('GET', '/api/price-changes?days=7&limit=500')
+    const ids = new Set(((res && res.changes) || []).map((r) => r.providerId))
+    document.querySelectorAll('[data-drift]').forEach((dot) => {
+      dot.hidden = !ids.has(dot.dataset.drift)
+    })
+  } catch {
+    /* 标价变更标记拿不到不影响页面 */
+  }
 }
 
 function closeProvPanel() {
@@ -8637,6 +8691,8 @@ function injectFeedCards(host) {
 }
 
 function renderMonitor() {
+  // 行头「近 7 天有调价」小点：一次请求 + 30 秒节流，不参与轮询数据
+  setTimeout(() => { refreshDriftMarks() }, 0)
   const view = $('#view-monitor')
   if (!view) return
 
