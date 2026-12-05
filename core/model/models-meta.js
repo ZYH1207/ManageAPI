@@ -115,10 +115,22 @@ export function modelMetaFor(modelKey, ctx) {
  * 新字段（name / input_modalities）只在有依据时出现。付费与免费两个入口共用同一份，
  * 免得两边各拼一份、久了又漂。
  *
- * @param {{id:string, providers:number, healthy:number}} model
+ * @param {{id:string, providers:number, healthy:number, providerIds?:string[], providerNames?:string[]}} model
  * @param {{ownedBy:string, prefix?:string, metaCtx:object, now?:number}} options
  */
 export function shapeModelEntry(model, { ownedBy, prefix = '', metaCtx, now = Date.now() } = {}) {
+  // 「模型 × 站点」展开用：每个模型背后是哪几家（只有 id 与站名，没有 Key/凭据）。
+  // 没有这个字段时**不写空数组**——老客户端看到的仍是原样的条目。
+  const sites =
+    Array.isArray(model.providerIds) && model.providerIds.length > 0
+      ? {
+          providerIds: model.providerIds,
+          providerNames:
+            Array.isArray(model.providerNames) && model.providerNames.length === model.providerIds.length
+              ? model.providerNames
+              : model.providerIds,
+        }
+      : {}
   return {
     id: `${prefix}${model.id}`,
     object: 'model',
@@ -126,6 +138,7 @@ export function shapeModelEntry(model, { ownedBy, prefix = '', metaCtx, now = Da
     owned_by: ownedBy,
     providers: model.providers,
     healthy: model.healthy,
+    ...sites,
     ...modelMetaFor(model.id, metaCtx),
   }
 }

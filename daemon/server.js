@@ -5526,6 +5526,27 @@ function openaiError(res, status, message, type = 'invalid_request_error') {
   res.end(body)
 }
 
+/**
+ * 「钉住的站点这一单用不了」——只此一处写法，三种情形（站点没这条供给 / 站内供给全部
+ * 准入不过 / 钉住的供给被冷却或余额硬踢出链）共用，免得三处文案各长各的。
+ *
+ * 语义固定：**不回退到别的站**。用户点的是「模型 · 站点」，偷偷换站等于让他以为在
+ * 用A站、实际跑的是B站——用量、质感和账单全都对不上，而且没人会想到去查这件事。
+ *
+ * 503 而不是 400：请求本身没问题，是上游这家此刻不能用，客户端可以原样重试。
+ */
+function pinUnavailable(res, pinProvider, detail = '') {
+  const suffix = detail ? `：${detail}` : ''
+  return openaiError(
+    res,
+    503,
+    `被钉住的站点当前不可用（pin_provider=${pinProvider}）${suffix}。` +
+      '这一单只走这家，不会自动换到别的站；换站等于让你以为在用这家，实际跑的是别家。' +
+      '可选：稍后重试、去面板「智能决策」看这家为什么不能用，或改用裸模型名走智能决策。',
+    'pin_unavailable',
+  )
+}
+
 function authorizeGateway(req, db) {
   const gateway = db.settings.gateway
   if (!Array.isArray(gateway?.keys)) return { ok: false, status: 503, message: '网关尚未初始化' }
@@ -6553,6 +6574,27 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       emitThinking: wantsThinking,
     })
   }
+  // 钉住站点：客户端（DSH 插件）在「模型 × 站点」条目上带这个头，表示这一单只走该站。
+  // 用请求头不用模型名后缀：名字要留给用户可读，也不能和真实模型名撞。
+  // 严格语义：钉住之后**绝不回退到别的站**——那会让你以为在用A站，实际跑的是B站。
+  const pinProvider = String(req.headers['x-manageapi-pin-provider'] || '').trim()
+  if (pinProvider && !/^[A-Za-z0-9_-]{1,64}$/.test(pinProvider)) {
+    return openaiError(res, 400, `x-manageapi-pin-provider 不合法：${pinProvider.slice(0, 40)}`, 'invalid_request_error')
+  }
+  // 未知 providerId 是**客户端拼错了**，不是站点不可用：回 400，别让它看起来像一次真实的
+  // 「钉住的站挂了」——那会把人引去充值/查网络，方向一开始就错。
+  if (pinProvider) {
+    const known = (db.providers || []).some((p) => p && String(p.id) === pinProvider)
+    if (!known) {
+      return openaiError(
+        res,
+        400,
+        `x-manageapi-pin-provider 指向的站点不存在：${pinProvider}。请用 /v1/models 里 providerIds 给出的 id，不要自己拼站名`,
+        'invalid_request_error',
+      )
+    }
+  }
+
   // 客户端关闭连接时立刻取消上游请求：否则上游会继续生成，白烧额度还占着连接。
   // res 随请求销毁，监听器跟着回收，不需要手动摘。
   const clientAbort = new AbortController()
@@ -6891,6 +6933,15 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     })
   }
   if (decision.chain.length === 0) {
+    // 钉住站点时，报错必须点名「是这一家不能用」，而不是笼统的「没有可用供给」——
+    // 后者会让人以为整组都挂了，跑去别处找原因。语义仍是**不回退**：这一单就失败。
+    if (pinProvider) {
+      const pinnedRows = candidates.filter((c) => c && c.provider && String(c.provider.id) === pinProvider)
+      const detail = pinnedRows.length
+        ? admissionFailure(pinnedRows, { model, maxTtftMs: Number(db.settings.maxTtftMs) || 0 }).detail
+        : '这家没有该模型的可路由供给（未同步 / 被忽略 / 站点已停用）'
+      return pinUnavailable(res, pinProvider, detail)
+    }
     // 报错文案在 core/gateway/router.js：决策页要能显示同一句话，两处各写一遍必然漂移
     const failure = admissionFailure(candidates, {
       model,
@@ -6931,6 +6982,20 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     settings: db.settings,
   })
   candidates = lockFailover.chain
+
+  // 钉住站点：只保留这一家的供给；一条都没有就报错，**不回退**
+  if (pinProvider) {
+    const pinned = candidates.filter((c) => c && c.provider && String(c.provider.id) === pinProvider)
+    if (pinned.length === 0) {
+      const detail = admissionFailure(
+        candidates.filter((c) => c && c.offer && String(c.offer.providerId) === pinProvider),
+        { model, maxTtftMs: Number(db.settings.maxTtftMs) || 0 },
+      ).detail
+      return pinUnavailable(res, pinProvider, detail)
+    }
+    candidates = pinned
+  }
+
   if (lockFailover.applied) {
     // 只在真的改了链的时候记一行：排查「为什么这单没换站」时，
     // 日志里必须能直接看到是哪个档位把它锁住的。
@@ -7673,7 +7738,7 @@ async function handleProxy(req, res, url) {
     if (isFreeEntry) {
       const models = auth.keyRecord.modelAccess?.enabled
         ? []
-        : listPublicModels({ offers: split.free, scores, settings: db.settings })
+        : listPublicModels({ offers: split.free, scores, settings: db.settings, providers: db.providers })
       return json(res, 200, {
         object: 'list',
         data: models.map((m) => shape(m, 'manage-api-free')),
@@ -7698,10 +7763,10 @@ async function handleProxy(req, res, url) {
       decisionModelIds,
       db.settings.modelAliases,
     )
-    const paidModels = listPublicModels({ offers: paidOffers, scores, settings: db.settings })
+    const paidModels = listPublicModels({ offers: paidOffers, scores, settings: db.settings, providers: db.providers })
     const freeModels = auth.keyRecord.modelAccess?.enabled
       ? []
-      : listPublicModels({ offers: split.free, scores, settings: db.settings })
+      : listPublicModels({ offers: split.free, scores, settings: db.settings, providers: db.providers })
     const record = normalizeAutoRoute(db.settings.autoRoute)
     // AutoThink 背后的规模：接管中直接报现役那条，没接管时报全场合计，
     // 客户端下拉里就能看出这个虚拟模型背后有多少家能接
