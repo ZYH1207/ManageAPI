@@ -728,20 +728,33 @@ export function selectCandidates({
  * 是同一个模型，在 /v1/models 里应该是**一项**（providers 计 2）。
  * 两串都出现在下拉里，用户会以为有两个模型可选，选错了还以为换了个模型。
  */
-export function listPublicModels({ offers, scores, settings }) {
+export function listPublicModels({ offers, scores, settings, providers = null }) {
   const aliases = settings?.modelAliases || null
+  // 站名不是请求参数，只能从 provider 上取；不传就退回 id（调用方不想暴露名字时也不至于崩）。
+  const nameOf = Array.isArray(providers)
+    ? new Map(providers.filter(Boolean).map((p) => [p.id, p.name]))
+    : null
   const seen = new Map()
   for (const offer of offers) {
     const id = modelIdentityKey(offer.upstreamName, aliases) || offer.modelKey || normalizeModelKey(offer.upstreamName)
     if (!id) continue
-    const entry = seen.get(id)
+    let entry = seen.get(id)
     const score = getScore(scores, offer.id)
     const healthy = isRoutable(score)
     if (!entry) {
-      seen.set(id, { id, providers: 1, healthy: healthy ? 1 : 0 })
-    } else {
-      entry.providers += 1
-      if (healthy) entry.healthy += 1
+      // providerIds / providerNames 是**平行数组**（同下标同一家），供客户端把
+      // 「模型 × 站点」展开成多条并回填 x-manageapi-pin-provider。只给 id 与站名，
+      // 不含 Key、不含凭据——这一点是硬约束，别往里加别的东西。
+      entry = { id, providers: 0, healthy: 0, providerIds: [], providerNames: [] }
+      seen.set(id, entry)
+    }
+    entry.providers += 1
+    if (healthy) entry.healthy += 1
+    const pid = offer.providerId ? String(offer.providerId) : ''
+    if (pid && !entry.providerIds.includes(pid)) {
+      entry.providerIds.push(pid)
+      const name = nameOf?.get(pid)
+      entry.providerNames.push(name ? String(name) : pid)
     }
   }
   return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id))
