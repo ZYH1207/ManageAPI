@@ -16,6 +16,7 @@ import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
+import { displayNamesOf, collectVisionModels, shapeModelEntry } from '../core/model/models-meta.js'
 import {
   classifyFailure,
   trafficDelta,
@@ -7567,14 +7568,14 @@ async function handleProxy(req, res, url) {
     const scores = scoresFor(db)
     const benchmarks = await bench.readBenchmarks()
     const split = splitOffers(inv.routeableOffers(db), benchmarks)
-    const shape = (m, ownedBy, prefix = '') => ({
-      id: `${prefix}${m.id}`,
-      object: 'model',
-      created: Math.floor(Date.now() / 1000),
-      owned_by: ownedBy,
-      providers: m.providers,
-      healthy: m.healthy,
-    })
+    // 模型元数据（显示名 / 图片能力）：DS Bot 的「发现模型」会读 name 与
+    // input_modalities 回填模型列表。上下文窗口与 max_tokens 库里没有可信来源，
+    // 刻意不写——编一个数字比不写更糟（客户端会照着它发超长请求）。
+    const metaCtx = {
+      displayNames: displayNamesOf([...split.paid, ...split.free]),
+      visionModels: collectVisionModels(db),
+    }
+    const shape = (m, ownedBy, prefix = '') => shapeModelEntry(m, { ownedBy, prefix, metaCtx })
 
     if (isFreeEntry) {
       const models = auth.keyRecord.modelAccess?.enabled
