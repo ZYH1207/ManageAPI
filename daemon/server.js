@@ -51,6 +51,10 @@ import {
   anthropicMessageToChat, anthropicUpstreamToChatStream, chatToAnthropicRequest,
   looksLikeAnthropicMessage,
 } from '../core/gateway/anthropic-upstream.js'
+// 原生 Responses 上游：客户端是 chat、站只认 /responses 时在出入口各翻一次
+import {
+  chatToResponsesRequest, looksLikeResponsesOutput, responsesMessageToChat, responsesUpstreamToChatStream,
+} from '../core/gateway/responses-upstream.js'
 import {
   forgetUpstreamProtocol, learnUpstreamProtocol, resolveUpstreamProtocol,
   shouldLearnNativeAnthropic, upstreamPathFor,
@@ -1137,6 +1141,8 @@ async function buildState({ light = false } = {}) {
         note: k.note || '',
         createdAt: k.createdAt,
       })),
+      // 全局「对外输出」：面板按这个形状回显（缺省 = 全部）
+      expose: inv.normalizeGatewayExpose(db.settings.gateway?.expose),
       modelOptions: (() => {
         const providers = new Map(db.providers.map((p) => [p.id, p.name]))
         const sites = new Map()
@@ -4757,6 +4763,12 @@ route('PATCH', /^\/api\/gateway$/, async (ctx) => {
   return buildState()
 })
 
+// 「对外输出」范围：全局一份，只影响 /v1/models 展示
+route('PUT', /^\/api\/gateway\/expose$/, async (ctx) => {
+  await inv.setGatewayExpose(ctx.body)
+  return buildState()
+})
+
 route('GET', /^\/api\/gateway\/routing$/, async (ctx) => {
   const limit = Math.min(Number(ctx.query.get('limit')) || 50, 200)
   return { routing: await inv.listRouting(limit) }
@@ -5774,14 +5786,19 @@ async function streamAttempt({
   // 两者相等是常态（chat→chat），但 anthropic 客户端可能打的是只有原生 /messages 的站。
   const upstreamProtocol = upstream && upstream.protocol ? upstream.protocol : 'chat'
   const useNativeAnthropic = upstreamProtocol === 'anthropic'
+  // 站只认 /responses，而客户端是 chat/anthropic：请求要翻成 Responses 形状。
+  // 客户端本身就是 responses 时不翻（直通，改造前行为不变）。
+  const useNativeResponses = upstreamProtocol === 'responses' && protocol !== 'responses'
 
   const upstreamBody = useNativeAnthropic
     // 原生 /messages：形状完全是 Anthropic 的，不能带 stream_options / max_tokens 这些 Chat 字段
     ? chatToAnthropicRequest(body, { model: candidate.offer.upstreamName })
-    : { ...body, model: candidate.offer.upstreamName }
+    : useNativeResponses
+      ? chatToResponsesRequest(body, { model: candidate.offer.upstreamName })
+      : { ...body, model: candidate.offer.upstreamName }
   // 客户端没要求 usage 时也让它返回——网关自己统计用，转发时再把那个 chunk 滤掉。
   // 原生 Anthropic 不需要这一步：它的 usage 固定在 message_start / message_delta 里。
-  if (!useNativeAnthropic && isStream && !isResponses && !clientWantsUsage) {
+  if (!useNativeAnthropic && !useNativeResponses && isStream && !isResponses && !clientWantsUsage) {
     upstreamBody.stream_options = { ...(body.stream_options || {}), include_usage: true }
   }
 
@@ -5935,6 +5952,10 @@ async function streamAttempt({
     if (useNativeAnthropic && looksLikeAnthropicMessage(payload)) {
       payload = anthropicMessageToChat(payload, { model: candidate.offer.upstreamName })
     }
+    // Responses 上游 → chat 客户端：非流式响应翻成 chat.completion，后面全部照旧
+    if (useNativeResponses && looksLikeResponsesOutput(payload)) {
+      payload = responsesMessageToChat(payload, { model: candidate.offer.upstreamName })
+    }
     // 协议差异收在 wire.js 里：Responses 的 error / status:"failed" /
     // usage 字段改名都在那边处理，这里只消费归一化结果
     const extracted = extractNonStream(protocol, payload)
@@ -5972,7 +5993,9 @@ async function streamAttempt({
   // 别改到 readUpstreamText 那个独立函数里——那里拿不到 useNativeAnthropic。
   const upstreamStream = useNativeAnthropic
     ? anthropicUpstreamToChatStream(upstreamRes.body, { model: candidate.offer.upstreamName })
-    : upstreamRes.body
+    : useNativeResponses
+      ? responsesUpstreamToChatStream(upstreamRes.body, { model: candidate.offer.upstreamName })
+      : upstreamRes.body
   const reader = upstreamStream.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -6691,6 +6714,57 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     anthropicSink = attachAnthropicSink(res)
   }
   let body = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+
+  // 「模型 × 站点」的模型名后缀：静态配置块里的条目是 `<真实模型名>:<站点短码>`。
+  // 那条 provider 由宿主官方路由直连网关、不经过插件，所以**网关自己认后缀**：
+  //   - 末尾 `:<slug>` 命中已知 provider.slug → 剥离并按该站钉住（等价 pin 头，绝不换站）
+  //   - 冒号前 base 是已知模型、尾巴却不是任何短码 → 400（不许静默当普通名透传）
+  //   - 整串本身就是合法上游模型名（冒号属于名字）→ 原样透传
+  //   - 头与后缀矛盾 → 400（不猜）；不带后缀 → 与改动前逐字节一致
+  //   - 交给上游的 model 必须是剥掉后缀的真实名字，后缀绝不外传
+  const headerPin = String(req.headers['x-manageapi-pin-provider'] || '').trim()
+  let suffixPin = ''
+  const requestedModelName = String(body?.model || '')
+  if (requestedModelName.includes(':')) {
+    const aliases = db?.settings?.modelAliases
+    const identityOf = (name) => inv.modelIdentityKey(name, aliases)
+    const isKnownModelName = (name) => {
+      const key = identityOf(name)
+      const rows = Array.isArray(db?.offers) ? db.offers : []
+      return rows.some(
+        (o) => o && (String(o.upstreamName) === name || identityOf(o.modelKey || o.upstreamName) === key),
+      )
+    }
+    if (!isKnownModelName(requestedModelName)) {
+      const cut = requestedModelName.lastIndexOf(':')
+      if (cut > 0) {
+        const base = requestedModelName.slice(0, cut)
+        const token = requestedModelName.slice(cut + 1).trim().toLowerCase()
+        const knownProviders = Array.isArray(db?.providers) ? db.providers : []
+        const hit = knownProviders.find((p) => p && inv.providerSlugOf(p) === token)
+        if (hit) {
+          suffixPin = String(hit.id)
+          if (headerPin && headerPin !== suffixPin) {
+            return openaiError(
+              res,
+              400,
+              `x-manageapi-pin-provider=${headerPin} 与模型名后缀「:${token}」指向的站点 ${suffixPin} 不一致，已拒绝（不猜）`,
+              'invalid_request_error',
+            )
+          }
+          body = { ...body, model: base }
+        } else if (isKnownModelName(base)) {
+          return openaiError(
+            res,
+            400,
+            `模型名后缀「:${token}」对应的站点短码不存在（model=${requestedModelName}）。请用 /v1/models 里 id 给出的后缀；已拒绝静默退化为不钉住`,
+            'invalid_request_error',
+          )
+        }
+        // base 也不是已知模型：当作普通的未知模型名原样透传（与改动前一致）
+      }
+    }
+  }
   if (isAnthropic) {
     const wantsThinking = Boolean(body?.thinking)
     try {
@@ -6706,10 +6780,10 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       emitThinking: wantsThinking,
     })
   }
-  // 钉住站点：客户端（DSH 插件）在「模型 × 站点」条目上带这个头，表示这一单只走该站。
-  // 用请求头不用模型名后缀：名字要留给用户可读，也不能和真实模型名撞。
+  // 钉住站点：客户端（DSH 插件 / 静态块模型名后缀）表示这一单只走该站。
+  // 后缀已在读 body 时解析成 suffixPin；头优先、后缀次之，两者矛盾已在上面拒掉。
   // 严格语义：钉住之后**绝不回退到别的站**——那会让你以为在用A站，实际跑的是B站。
-  const pinProvider = String(req.headers['x-manageapi-pin-provider'] || '').trim()
+  const pinProvider = headerPin || suffixPin
   if (pinProvider && !/^[A-Za-z0-9_-]{1,64}$/.test(pinProvider)) {
     return openaiError(res, 400, `x-manageapi-pin-provider 不合法：${pinProvider.slice(0, 40)}`, 'invalid_request_error')
   }
@@ -7891,7 +7965,15 @@ async function handleProxy(req, res, url) {
     if (isFreeEntry) {
       const models = auth.keyRecord.modelAccess?.enabled
         ? []
-        : listPublicModels({ offers: split.free, scores, settings: db.settings, providers: db.providers })
+        : listPublicModels({
+            offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, {
+              aliases: db.settings.modelAliases,
+              gatewayKeys: db.settings.gateway?.keys || [],
+            }),
+            scores,
+            settings: db.settings,
+            providers: db.providers,
+          })
       return json(res, 200, {
         object: 'list',
         data: models.map((m) => shape(m, 'manage-api-free')),
@@ -7916,10 +7998,19 @@ async function handleProxy(req, res, url) {
       decisionModelIds,
       db.settings.modelAliases,
     )
-    const paidModels = listPublicModels({ offers: paidOffers, scores, settings: db.settings, providers: db.providers })
+    // 全局「对外输出」范围：只过滤 /v1/models 展示，不改路由/鉴权/计费/上游。
+    // mode:'all' 时 filterOffersByExpose 原样返回，行为与改动前逐字节一致。
+    const exposeCtx = { aliases: db.settings.modelAliases, gatewayKeys: db.settings.gateway?.keys || [] }
+    const exposePaidOffers = inv.filterOffersByExpose(paidOffers, db.settings.gateway?.expose, exposeCtx)
+    const paidModels = listPublicModels({ offers: exposePaidOffers, scores, settings: db.settings, providers: db.providers })
     const freeModels = auth.keyRecord.modelAccess?.enabled
       ? []
-      : listPublicModels({ offers: split.free, scores, settings: db.settings, providers: db.providers })
+      : listPublicModels({
+          offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, exposeCtx),
+          scores,
+          settings: db.settings,
+          providers: db.providers,
+        })
     const record = normalizeAutoRoute(db.settings.autoRoute)
     // AutoThink 背后的规模：接管中直接报现役那条，没接管时报全场合计，
     // 客户端下拉里就能看出这个虚拟模型背后有多少家能接

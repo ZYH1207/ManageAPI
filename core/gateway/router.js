@@ -734,6 +734,11 @@ export function listPublicModels({ offers, scores, settings, providers = null })
   const nameOf = Array.isArray(providers)
     ? new Map(providers.filter(Boolean).map((p) => [p.id, p.name]))
     : null
+  // 「模型 × 站点」条目 id 的后缀用站点短码（qiu / lvluo…），不再是 providerId 后 8 位。
+  // 与 providerIds 同序的平行数组发给客户端，插件直接拿它拼 id，两边不会漂。
+  const slugOf = Array.isArray(providers)
+    ? new Map(providers.filter(Boolean).map((p) => [p.id, String(p.slug || '')]))
+    : null
   const seen = new Map()
   for (const offer of offers) {
     const id = modelIdentityKey(offer.upstreamName, aliases) || offer.modelKey || normalizeModelKey(offer.upstreamName)
@@ -745,7 +750,7 @@ export function listPublicModels({ offers, scores, settings, providers = null })
       // providerIds / providerNames 是**平行数组**（同下标同一家），供客户端把
       // 「模型 × 站点」展开成多条并回填 x-manageapi-pin-provider。只给 id 与站名，
       // 不含 Key、不含凭据——这一点是硬约束，别往里加别的东西。
-      entry = { id, providers: 0, healthy: 0, providerIds: [], providerNames: [] }
+      entry = { id, providers: 0, healthy: 0, providerIds: [], providerNames: [], providerSlugs: [] }
       seen.set(id, entry)
     }
     entry.providers += 1
@@ -755,6 +760,8 @@ export function listPublicModels({ offers, scores, settings, providers = null })
       entry.providerIds.push(pid)
       const name = nameOf?.get(pid)
       entry.providerNames.push(name ? String(name) : pid)
+      // 与 providerIds 同序：拿不到 slug 时给空串（插件侧会回退 slice(-8)），不放别的东西
+      entry.providerSlugs.push(String(slugOf?.get(pid) || ''))
     }
   }
   return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id))

@@ -16,6 +16,9 @@ import {
 import { normalizeQuota, resetIfDue, consumeQuota } from '../pricing/quota.js'
 // 登录态编排：凭据解密后调 providers 的登录协议（providers 不回头 import 本文件，无循环）
 import * as providers from './providers.js'
+// 站点短码：与 store.js 的迁移共用同一份实现（独立文件避免 import 成环）
+import { slugifyProviderName, providerSlugOf, ensureProviderSlugs, SLUG_RE } from './provider-slug.js'
+export { slugifyProviderName, providerSlugOf, ensureProviderSlugs } from './provider-slug.js'
 import { parseProviderSession, validateProviderSession } from './provider-session.js'
 import {
   ensureEmptyEvents,
@@ -76,6 +79,7 @@ export function normalizeModelKey(name) {
 export function modelIdentityKey(name, aliases) {
   return identityKey(name, aliases)
 }
+
 
 /**
  * 归一化分组名。实现放在 store.js（零依赖），这里只做转发，保证：
@@ -141,6 +145,15 @@ export async function createProvider({ name, baseUrl, siteUrl, apiBase, kind = '
     const provider = {
       id: newId('p'),
       name: String(name).trim(),
+      // 站点短码：「模型 × 站点」条目 id 用它做后缀，必须唯一、可读
+      slug: (() => {
+        const base = slugifyProviderName(String(name).trim()) || 'site'
+        const used = new Set(db.providers.map((p) => String(p.slug || '').trim()).filter(Boolean))
+        let candidate = base
+        let n = 2
+        while (used.has(candidate)) candidate = `${base}-${n++}`
+        return SLUG_RE.test(candidate) ? candidate : `site-${String(newId('s')).slice(-6)}`
+      })(),
       // baseUrl 继续写：还没改到 apiBase 的调用方读它依然正确（读时兼容）
       baseUrl: normalized,
       apiBase: normalized,
@@ -1230,6 +1243,99 @@ export async function setGatewayEnabled(enabled) {
     if (!db.settings.gateway) throw new Error('网关还没初始化')
     db.settings.gateway.enabled = Boolean(enabled)
     return db.settings.gateway
+  })
+}
+
+/**
+ * 「对外输出」范围：全局一份，**只影响 `/v1/models` 展示**，不改路由/鉴权/计费/上游。
+ *
+ * 规则四种，**并集**语义：
+ *   {type:'site',  providerId}             整站
+ *   {type:'group', providerId, group}      整分组
+ *   {type:'model', modelKey}               单模型（跨站全部变体）
+ *   {type:'key',   keyId}                  整把 Key（该 Key 自己 modelAccess 允许的模型并集）
+ *
+ * mode 缺省 = 'all'（现状）。归一化只保留合法规则、去重、丢弃非法类型，不抛——
+ * 面板勾选可能带着空节点传上来，报错只会让人没法保存。
+ */
+const EXPOSE_RULE_TYPES = new Set(['site', 'group', 'model', 'key'])
+
+export function normalizeGatewayExpose(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const mode = raw.mode === 'custom' ? 'custom' : 'all'
+  const rules = []
+  const seen = new Set()
+  for (const rule of Array.isArray(raw.rules) ? raw.rules.slice(0, 500) : []) {
+    if (!rule || typeof rule !== 'object') continue
+    const type = String(rule.type || '').trim()
+    if (!EXPOSE_RULE_TYPES.has(type)) continue
+    const providerId = String(rule.providerId || '').trim()
+    const group = String(rule.group ?? '').trim()
+    const modelKey = String(rule.modelKey || '').trim()
+    const keyId = String(rule.keyId || '').trim()
+    let normalized = null
+    if (type === 'site' && providerId) normalized = { type, providerId }
+    else if (type === 'group' && providerId && group) normalized = { type, providerId, group }
+    else if (type === 'model' && modelKey) normalized = { type, modelKey }
+    else if (type === 'key' && keyId) normalized = { type, keyId }
+    if (!normalized) continue
+    const dedupe = JSON.stringify(normalized)
+    if (seen.has(dedupe)) continue
+    seen.add(dedupe)
+    rules.push(normalized)
+  }
+  return { mode, rules: mode === 'all' ? [] : rules }
+}
+
+export async function setGatewayExpose(value) {
+  return mutate((db) => {
+    if (!db.settings.gateway) throw new Error('网关还没初始化')
+    db.settings.gateway.expose = normalizeGatewayExpose(value)
+    return db.settings.gateway.expose
+  })
+}
+
+/**
+ * 按 expose 规则过滤供给（并集）。mode:'all' 原样返回。
+ *
+ * key 规则的语义：**那把自己 modelAccess 允许的模型**并入（null/未启用 = 全部），
+ * 所以某把 Key 是「全输出」时，勾它等于把全部模型都纳入——这是用户明确要的自由度。
+ *
+ * @param {Array} offers 已可路由的供给
+ * @param {any} expose
+ * @param {{aliases?:any, gatewayKeys?:Array}} [context]
+ */
+export function filterOffersByExpose(offers, expose, { aliases = null, gatewayKeys = [] } = {}) {
+  const normalized = normalizeGatewayExpose(expose)
+  if (normalized.mode !== 'custom' || normalized.rules.length === 0) return offers || []
+  const identity = (name) => modelIdentityKey(name, aliases)
+  const sites = new Set()
+  const groups = new Set()
+  const models = new Set()
+  let keyAll = false
+  const keyModels = new Set()
+  const keyById = new Map((Array.isArray(gatewayKeys) ? gatewayKeys : []).map((k) => [k && k.id, k]))
+  for (const rule of normalized.rules) {
+    if (rule.type === 'site') sites.add(rule.providerId)
+    else if (rule.type === 'group') groups.add(`${rule.providerId}::${rule.group}`)
+    else if (rule.type === 'model') models.add(identity(rule.modelKey))
+    else if (rule.type === 'key') {
+      const key = keyById.get(rule.keyId)
+      if (!key) continue
+      const access = key.modelAccess
+      if (!access || access.enabled !== true) keyAll = true
+      else for (const model of Array.isArray(access.models) ? access.models : []) keyModels.add(identity(model))
+    }
+  }
+  return (offers || []).filter((offer) => {
+    if (!offer) return false
+    if (keyAll) return true
+    const pid = String(offer.providerId || '')
+    if (sites.has(pid)) return true
+    if (groups.has(`${pid}::${String(offer.group ?? '')}`)) return true
+    const id = identity(offer.modelKey || offer.upstreamName)
+    if (models.has(id) || keyModels.has(id)) return true
+    return false
   })
 }
 

@@ -129,6 +129,12 @@ export function shapeModelEntry(model, { ownedBy, prefix = '', metaCtx, now = Da
             Array.isArray(model.providerNames) && model.providerNames.length === model.providerIds.length
               ? model.providerNames
               : model.providerIds,
+          // 站点短码（qiu / lvluo…）：客户端拿它拼「模型 × 站点」条目 id，与网关同后缀。
+          // 与 providerIds 同序；拿不到的位置给空串，绝不拿别的东西顶替。
+          providerSlugs:
+            Array.isArray(model.providerSlugs) && model.providerSlugs.length === model.providerIds.length
+              ? model.providerSlugs
+              : model.providerIds.map(() => ''),
         }
       : {}
   return {
