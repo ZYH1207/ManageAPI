@@ -26,6 +26,7 @@ import {
   cheapestByPaid,
   healResidualPricesFromLedger,
 } from '../core/ledger/site-ledger.js'
+import { filterByUsageKeys, learnUsageKeyIds } from '../core/ledger/billed-price.js'
 
 /** 回填最近几天（今天之外）。7 天够覆盖「本周」口径，再多只是徒增往返 */
 export const BACKFILL_DAYS = 6
@@ -83,6 +84,10 @@ export async function syncProviderLedger(
   }
 
   const known = (await store.readDb()).ledger?.[provider.id] || {}
+  // 属于我们的 api_key_id 白名单：站点明细每条都带它，以前从没用过。
+  // 真实案例：pojia 同账号还有别的客户端在用（站点 839 次 vs 我们 337 条），
+  // 不按 key 过滤就会把别人的消费算进我们的单价。
+  const usageKeys = Array.isArray(provider.usageKeyIds) ? provider.usageKeyIds.map(String) : []
   const today = new Date()
   const targets = []
   // 今天总是重拉（累计值在长）
@@ -102,7 +107,9 @@ export async function syncProviderLedger(
     targets.map(async ({ day, force: f }) => {
       try {
         const fetched = await fetchLedgerItems(io, { day })
-        const rows = aggregateLedgerItems(fetched.items, groupIndex)
+        // 先按白名单过滤再聚合：白名单为空（首轮）时不过滤，那天学到的 id 之后一直生效
+        const items = filterByUsageKeys(fetched.items, usageKeys)
+        const rows = aggregateLedgerItems(items, groupIndex)
         return { day, rows, fetched, force: f }
       } catch (error) {
         return { day, error: error.message || String(error) }
@@ -112,6 +119,18 @@ export async function syncProviderLedger(
 
   const written = await store.mutate((db) => {
     let count = 0
+    // 学习 api_key_id：只增不删（换 key 时旧 id 仍要能读历史），空名单时把当天见到的都收下
+    const live = db.providers.find((p) => p.id === provider.id)
+    if (live) {
+      const seen = []
+      for (const item of settled) {
+        if (item && item.fetched && Array.isArray(item.fetched.items)) seen.push(...item.fetched.items)
+      }
+      const learned = learnUsageKeyIds(seen, live.usageKeyIds || [])
+      if (learned.length !== (Array.isArray(live.usageKeyIds) ? live.usageKeyIds.length : 0)) {
+        live.usageKeyIds = learned
+      }
+    }
     for (const item of settled) {
       if (item.error) {
         errors.push(`${item.day}: ${item.error}`)
