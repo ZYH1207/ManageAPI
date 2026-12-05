@@ -148,6 +148,7 @@ import { aggregateLongTerm } from '../core/ledger/offer-stats.js'
 import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/probe/probe-spend.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
 import { syncProviderLedger, syncAllLedgers, buildLedgerView, BACKFILL_DAYS } from './ledger-runner.js'
+import { diffOffer, recordPriceChanges, listPriceChanges } from '../core/pricing/price-drift.js'
 import { buildStamp, injectBuildStamp } from './build-stamp.js'
 import { instanceInfo } from './instance-info.js'
 import { runProbes } from './probe-runner.js'
@@ -1185,6 +1186,16 @@ route('GET', /^\/api\/instance$/, async (ctx) => instanceInfo({
   build: buildStamp(WEB_DIR),
 }))
 route('GET', /^\/api\/state$/, async (ctx) => buildState({ light: ctx.query.get('light') === '1' }))
+
+/** 标价变更记录（只读）：同步时发现站点改价就会记一条。 */
+route('GET', /^\/api\/price-changes$/, async (ctx) => {
+  const db = await store.readDbCached()
+  const days = Math.max(1, Math.min(365, Number(ctx.query.get('days')) || 30))
+  const limit = Math.max(1, Math.min(500, Number(ctx.query.get('limit')) || 200))
+  const providerId = String(ctx.query.get('providerId') || '')
+  const rows = listPriceChanges(db, { days, limit, providerId })
+  return { ok: true, days, count: rows.length, changes: rows }
+})
 
 // 最近的活动（首屏用）：不订阅，拿一次快照就够画「刚才发生了什么」
 // ------------------------------------------------------------ 数据导出
@@ -2423,6 +2434,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
       const key = offer.benchmarkKey || offer.modelKey || offer.upstreamName
       // 落价三分支（免费优先 / 倍率模式 / 广场价×倍率）与 detect-groups 共用
       // inv.applySitePricing——exact 只认本分组精确命中，全站回落价用它判免费会误伤
+      // 标价变更检测：站点这次给的价与库里存量不同就记一条（值没变不写）
+      const priceBefore = { inPrice: offer.inPrice, outPrice: offer.outPrice, ratio: offer.ratio }
       const via = inv.applySitePricing(offer, {
         exact: byGroupModel.get(`${group}::${offer.modelKey}`) || null,
         rate,
@@ -2432,6 +2445,21 @@ route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
         hasBench: Boolean(bench.benchmarkEntry(benchTable, key)),
         groupKnown,
       })
+      const priceChanges = diffOffer(priceBefore, {
+        inPrice: offer.inPrice,
+        outPrice: offer.outPrice,
+        ratio: offer.ratio,
+      })
+      if (priceChanges.length > 0) {
+        const prov = db.providers.find((p) => p.id === offer.providerId)
+        recordPriceChanges(db, {
+          providerId: offer.providerId,
+          providerName: prov ? prov.name : '',
+          offer,
+          changes: priceChanges,
+          source: 'sync',
+        })
+      }
       if (via === 'ratio') viaRatio += 1
       if (via === 'percall') viaPercall += 1
       if (via === 'manual' && !bench.benchmarkEntry(benchTable, key)) missingBench.push(offer.upstreamName)
@@ -2602,6 +2630,7 @@ async function detectGroupsFor(providerId) {
         // 分组名先写上——这一步不依赖价格表，读不到广场也该记住「你属于哪个分组」
         offer.group = inv.normalizeGroup(row.group)
 
+        const priceBefore = { inPrice: offer.inPrice, outPrice: offer.outPrice, ratio: offer.ratio }
         const via = inv.applySitePricing(offer, {
           exact: byGroupModel.get(`${inv.normalizeGroup(row.group)}::${offer.modelKey}`) || null,
           rate: row.rate,
@@ -2609,6 +2638,21 @@ async function detectGroupsFor(providerId) {
           hasBench: Boolean(benchTable[key]),
           groupKnown: !row.groupUnknown,
         })
+        // 第二处同步落价点（detect-groups / 应用分组）：同样记录站点改价
+        const priceChanges = diffOffer(priceBefore, {
+          inPrice: offer.inPrice,
+          outPrice: offer.outPrice,
+          ratio: offer.ratio,
+        })
+        if (priceChanges.length > 0) {
+          recordPriceChanges(db, {
+            providerId: offer.providerId,
+            providerName: provider.name || '',
+            offer,
+            changes: priceChanges,
+            source: 'sync',
+          })
+        }
         if (via === 'skip') {
           // 既没有基准价、也没有广场价：只记分组，价格留给用户自己填
           offer.updatedAt = new Date().toISOString()

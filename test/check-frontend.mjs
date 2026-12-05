@@ -163,6 +163,17 @@ console.log('[G] 列设置：勾掉的列必须「表头 / 单元格 / CSS」三
   ok(/function hitCell\(/.test(app), 'hitCell 存在（命中率带迷你比例条）')
 }
 
+// ── 站点页「最近调价」：按需加载 + 空态 + 行头小点 ──────────────────
+ok(/data-changes="\$\{esc\(p\.id\)\}"/.test(app), '站点展开区有「最近调价」容器（按站 id）')
+ok(app.includes('最近调价'), '展开区标题是「最近调价」')
+ok(app.includes('近 30 天无调价'), '空态文案存在（不给空白）')
+ok(/function loadPriceChanges\(/.test(app), 'loadPriceChanges 存在（展开时才拉，不进 /api/state）')
+ok(/api\('GET', `\/api\/price-changes\?providerId=/.test(app), '按站点过滤请求调价记录')
+ok(/data-drift="\$\{esc\(p\.id\)\}"/.test(app) && /price-drift-dot/.test(app), '行头有调价小点（默认 hidden）')
+ok(/\.price-drift-dot[^{]*\{[^}]*\}/.test(app) || app.includes('price-drift-dot'), '小点有样式/类名')
+ok(/refreshDriftMarks\(\)/.test(app) && /days=7/.test(app), '小点用 7 天窗口刷新（与列表 30 天分开）')
+ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有变更时显示（否则隐藏）')
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

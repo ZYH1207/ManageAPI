@@ -3,6 +3,7 @@
  * 所有写操作走 mutate()，保证读-改-写原子性。
  */
 import { randomUUID, randomBytes } from 'node:crypto'
+import { diffOffer, recordPriceChanges } from '../pricing/price-drift.js'
 import {
   readDb,
   mutate,
@@ -996,12 +997,14 @@ export async function duplicateOffer(id, { group }) {
 
 export async function updateOfferPrice(
   id,
-  { inPrice, outPrice, currency, priceUnit, ratio, benchmarkKey, pricingMode, group },
+  { inPrice, outPrice, currency, priceUnit, ratio, benchmarkKey, pricingMode, group, source = 'manual' },
 ) {
   return mutate((db) => {
     const offer = db.offers.find((o) => o.id === id)
     if (!offer) throw new Error(`模型记录不存在：${id}`)
     const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v))
+    // 改价前留一份快照：改完与它比，变了才记一条（值没变不留噪音）
+    const before = { inPrice: offer.inPrice, outPrice: offer.outPrice, ratio: offer.ratio }
     // 单价手改要留标记：同步时「站点给了原价」就覆盖，会把这笔手输抹掉。
     // 只有真的改了值才算表态（点一下输入框又填回原值不该把行冻住）。
     if (inPrice !== undefined && num(inPrice) !== offer.inPrice) offer.priceSource = 'custom'
@@ -1032,6 +1035,23 @@ export async function updateOfferPrice(
       offer.group = name
     }
     offer.updatedAt = nowIso()
+    // 标价变更检测：只有真的变了才记（值没变返回空数组，不写库）
+    const changes = diffOffer(before, {
+      inPrice: offer.inPrice,
+      outPrice: offer.outPrice,
+      ratio: offer.ratio,
+    })
+    if (changes.length > 0) {
+      const provider = db.providers.find((p) => p.id === offer.providerId)
+      recordPriceChanges(db, {
+        providerId: offer.providerId,
+        providerName: provider ? provider.name : '',
+        offer,
+        changes,
+        source,
+        at: offer.updatedAt,
+      })
+    }
     return offer
   })
 }
