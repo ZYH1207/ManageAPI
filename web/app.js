@@ -7956,6 +7956,24 @@ function renderBenchmark() {
 
   view.innerHTML = `
     <p class="hint">基准价是「倍率」的换算参照。三条路：从站点导入中转站基准价、以此站已填价为准、或载入内置的厂商官方参考价。</p>
+    <div class="card" id="price-calibrate-card">
+      <div class="card-head">
+        <b>从账单校准（只读）</b>
+        <span class="hint" style="margin:0">标价 = 站点承诺收多少；实付 = 它账单里实际扣了多少。两者不是一回事，有差异不代表标价错。</span>
+      </div>
+      <div class="inline-form" style="border-top:none;margin-top:0;padding-top:0">
+        <select id="calib-provider" style="max-width:210px">
+          ${(state.providers || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('') || '<option value="">还没有站点</option>'}
+        </select>
+        <select id="calib-days" style="width:110px">
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+        </select>
+        <button id="btn-calibrate" ${(state.providers || []).length ? '' : 'disabled'}>开始比对</button>
+        <span class="hint" style="margin:0">只展示差异，不改任何价格；差异在 10% 以内就不必管</span>
+      </div>
+      <div id="calib-result"></div>
+    </div>
     <div class="card">
       <div class="inline-form" style="border-top:none;margin-top:0;padding-top:0">
         <select id="import-provider" style="max-width:210px">${providerOptions || '<option value="">还没有站点</option>'}</select>
@@ -9089,6 +9107,65 @@ document.addEventListener('click', (event) => {
   if (!menu || menu.hidden) return
   if (event.target.closest('.top-spend-wrap')) return
   closeSpendMenu()
+})
+
+// 一键校准：只读比对，不写库
+document.addEventListener('click', async (event) => {
+  const btn = event.target.closest && event.target.closest('#btn-calibrate')
+  if (!btn) return
+  const providerId = ($('#calib-provider') || {}).value || ''
+  const days = ($('#calib-days') || {}).value || '7'
+  const box = $('#calib-result')
+  if (!box) return
+  if (!providerId) {
+    box.innerHTML = '<p class="hint">先选一个站点。</p>'
+    return
+  }
+  btn.disabled = true
+  box.innerHTML = '<p class="hint">正在比对…</p>'
+  try {
+    const res = await api('GET', `/api/price-calibrate?providerId=${encodeURIComponent(providerId)}&days=${encodeURIComponent(days)}`)
+    if (!res.ok) {
+      box.innerHTML = `<p class="hint">${esc(res.reason || '比对失败')}</p>`
+      return
+    }
+    const staleNote = res.stale
+      ? `<p class="hint" style="color:var(--warn-strong)">证据已过期：最后一天 ${esc(res.lastDay || '未知')}，这些数字不是现状</p>`
+      : `<p class="hint">证据最后一天：${esc(res.lastDay || '未知')}</p>`
+    const verdict = res.needsCalibration
+      ? `<p class="hint" style="color:var(--danger-strong)">有 ${res.models.filter((m) => Math.abs(m.inPct ?? 0) > res.thresholdPct || Math.abs(m.outPct ?? 0) > res.thresholdPct).length} 条差异超过 ${res.thresholdPct}%，列出如下（只提示，不改价）</p>`
+      : `<p class="hint" style="color:var(--success-strong)">差异都在 ${res.thresholdPct}% 以内，无需校准。</p>`
+    const rows = (res.models || [])
+      .slice(0, 60)
+      .map((m) => {
+        const bad = Math.abs(m.inPct ?? 0) > res.thresholdPct || Math.abs(m.outPct ?? 0) > res.thresholdPct
+        // 单位不可换算时：只给两列原始数字，不给百分比、不给折扣
+        return `<tr${bad ? ' style="color:var(--danger-strong)"' : ''}><td class="mono">${esc(m.modelKey)}</td><td>${esc(m.group || '默认')}</td>
+          <td class="num">${m.listedIn ?? '—'}<span class="hint" style="margin:0"> ${esc(m.listedUnit || 'CNY')}</span></td>
+          <td class="num">${m.billedIn ?? '—'}<span class="hint" style="margin:0"> ${esc(m.billedUnit || 'unknown')}</span></td>
+          <td class="num">${m.billedInCny === null || m.billedInCny === undefined ? '—' : m.billedInCny}</td>
+          <td class="num">${m.inPct === null || m.inPct === undefined ? '—' : m.inPct + '%'}</td>
+          <td class="num">${m.discount === null || m.discount === undefined ? '—' : m.discount}</td>
+          <td class="num">${m.requests ?? '—'}</td></tr>`
+      })
+      .join('')
+    const unitNote = res.unitBlocked
+      ? `<p class="hint" style="color:var(--warn-strong)">${esc(res.unitReason || '账单单位无法换算')}</p>`
+      : ''
+    const rateNote = (() => {
+      const withRate = (res.models || []).find((m) => m.rateSource)
+      return withRate
+        ? `<p class="hint">换算入口：${esc(withRate.rateSource)}（rate=${withRate.rate}）；标价 CNY/Mtok × 汇率＝实付人民币</p>`
+        : ''
+    })()
+    box.innerHTML = `${verdict}${staleNote}${unitNote}${rateNote}
+      <table class="mini-table"><thead><tr><th>模型</th><th>分组</th><th class="num">标价 in</th><th class="num">实付 in</th><th class="num">实付≈CNY</th><th class="num">差异</th><th class="num">折扣</th><th class="num">请求数</th></tr></thead>
+      <tbody>${rows}</tbody></table>`
+  } catch (error) {
+    box.innerHTML = `<p class="hint">${esc(error.message || '比对失败')}</p>`
+  } finally {
+    btn.disabled = false
+  }
 })
 
 // 点语言菜单以外的地方收起它

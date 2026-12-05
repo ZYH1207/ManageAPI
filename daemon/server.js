@@ -14,6 +14,7 @@ import * as fxLib from '../core/pricing/fx.js'
 import * as inv from '../core/model/inventory.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
+import { buildCalibration } from '../core/pricing/price-calibrate.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
 import { displayNamesOf, collectVisionModels, shapeModelEntry } from '../core/model/models-meta.js'
@@ -1186,6 +1187,54 @@ route('GET', /^\/api\/instance$/, async (ctx) => instanceInfo({
   build: buildStamp(WEB_DIR),
 }))
 route('GET', /^\/api\/state$/, async (ctx) => buildState({ light: ctx.query.get('light') === '1' }))
+
+/**
+ * 一键校准（账单实测价）：只读，单站按需。
+ *
+ * 为什么不塞进 /api/state：每个站可能有几十个模型 × 每行六七个数，
+ * 而这一页是按需看的。塞进 state 等于让每次轮询都背这份数据。
+ */
+route('GET', /^\/api\/price-calibrate$/, async (ctx) => {
+  const db = await store.readDbCached()
+  const providerId = String(ctx.query.get('providerId') || '')
+  const days = Math.max(1, Math.min(60, Number(ctx.query.get('days')) || 7))
+  const report = buildCalibration(db, { providerId, days })
+  // 精简：界面只用到这些字段；不带 token、不带账单原文
+  return {
+    ok: report.ok,
+    reason: report.reason || null,
+    providerId: report.providerId,
+    providerName: report.providerName,
+    days: report.days,
+    lastDay: report.lastDay,
+    stale: report.stale,
+    thresholdPct: report.thresholdPct,
+    needsCalibration: report.needsCalibration,
+    // 单位信息必须一起回：标价是人民币/Mtok，实付是站点记账单位，
+    // 不换算就相除会把汇率混进差异里
+    unitBlocked: Boolean(report.unitBlocked),
+    unitReason: report.unitReason || null,
+    models: (report.models || []).map((m) => ({
+      modelKey: m.modelKey,
+      group: m.group,
+      listedIn: m.listedIn,
+      listedOut: m.listedOut,
+      listedUnit: m.listedUnit,
+      billedIn: m.billedIn,
+      billedOut: m.billedOut,
+      billedUnit: m.billedUnit,
+      billedInCny: m.billedInCny,
+      billedOutCny: m.billedOutCny,
+      rate: m.rate,
+      rateSource: m.rateSource,
+      unitReason: m.unitReason,
+      inPct: m.inPct,
+      outPct: m.outPct,
+      discount: m.discount,
+      requests: m.requests,
+    })),
+  }
+})
 
 // 最近的活动（首屏用）：不订阅，拿一次快照就够画「刚才发生了什么」
 // ------------------------------------------------------------ 数据导出
