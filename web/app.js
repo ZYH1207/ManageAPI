@@ -3610,6 +3610,84 @@ function officialChipHtml(official) {
   return `<span class="official-chip" title="${esc(title)}">${t('原厂')} ${cur}${official.in ?? '—'}/${cur}${official.out ?? '—'} /M → ${t('站内口径')} ${eff}/M</span>`
 }
 
+/**
+ * 基准价口径角标：**这个站的原价是按官方峰价标的，还是按谷价标的**。
+ *
+ * 为什么必须标：中转站玩文字游戏——拿峰价当基准的站（峰价 2 × 0.07 = 0.14）倍率只有
+ * 0.07，拿谷价当基准的站（谷价 1 × 0.14 = 0.14）倍率 0.14。**实际同一个价，倍率看着
+ * 差一半**。角标把「基准是谁」摆在价格右上角，倍率就骗不了人了。
+ *
+ * 判定在服务端（core/pricing/peak-basis.js）：账单优先 → 标价兜底 → 模型没有官方
+ * 峰谷价则不标。自定价（custom）**不标**——那是「跟峰谷无关」，标出来只是噪音。
+ * 纯展示：不参与排序、有效成本、准入；offerCost 乘完倍率的价格一个字都不受影响。
+ */
+function baseBasisTitle(basis) {
+  const o = basis?.official || null
+  const fmt = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : String(v))
+  const l = basis?.listed || {}
+  const src = basis?.source === 'ledger'
+    ? t('判据：账单原价 {a}/{b}', { a: fmt(basis?.ledger?.baseIn), b: fmt(basis?.ledger?.baseOut) })
+    : t('判据：站上标价 {a}/{b}（未乘倍率）', { a: fmt(l.in), b: fmt(l.out) })
+  const cmp = basis?.kind === 'peak'
+    ? t('与官方峰价 {a}/{b} 一致', { a: fmt(o?.in), b: fmt(o?.out) })
+    : t('与官方谷价 {a}/{b} 一致', { a: fmt(o?.offPeakIn), b: fmt(o?.offPeakOut) })
+  const warn = basis?.conflict ? t('（标价与账单结论不同，以账单为准）') : ''
+  return t('基准价口径：{cmp}{warn} · {src} · 倍率不可直接横向比较——同样实际单价，拿峰价当基准的站倍率天然只有拿谷价的一半', { cmp, warn, src })
+}
+
+/** 角标本体：只有 peak / offpeak 画（custom、none 一律不画） */
+function baseBasisChipHtml(basis) {
+  if (!basis || (basis.kind !== 'peak' && basis.kind !== 'offpeak')) return ''
+  const label = basis.kind === 'peak' ? t('峰') : t('谷')
+  return `<sup class="base-chip ${basis.kind}" title="${esc(baseBasisTitle(basis))}">${label}</sup>`
+}
+
+/**
+ * DeepSeek V4.1 Flash 版本徽章（1017 / 0910 / 未标注）。
+ *
+ * 两代能力完全不同，用户要求**绝不能混**：1017 用中性色，0910 用警示色，
+ * 组内出现两个版本（conflict）直接红旗报出来——那是别名把两代合并了，必须立刻看见。
+ * 判定在服务端 core/pricing/flash-version.js，只看模型名。
+ */
+function flashVersionChipHtml(info, target = null) {
+  if (!info || !info.version) return ''
+  const v = info.version
+  if (v === 'conflict') {
+    const parts = Object.entries(info.parts || {}).map(([k, names]) => `${k}:${names.join('/')}`).join(' · ')
+    return `<span class="ver-chip conflict" title="${esc(t('这一组里混了两个版本（{parts}）——1017 与 0910 不能混，得分开', { parts }))}">${t('版本混了')}</span>`
+  }
+  const label = v === 'v1017' ? '1017' : v === 'v0910' ? '0910' : t('未标注')
+  // 依据来源要写明：同一个「1017」可能是名字里带的、站点描述里写的，或人工指定的
+  const srcLabel =
+    info.source === 'manual'
+      ? t('人工指定')
+      : info.source === 'group'
+        ? t('分组名')
+        : info.source === 'site'
+        ? t('站点描述')
+        : info.source === 'name'
+          ? t('模型名')
+          : t('无依据')
+  const manualMark = `${info.manual ? '*' : ''}${info.partial ? '?' : ''}`
+  const clickable = target?.providerId
+    ? ` data-act="set-flash-version" data-provider="${esc(target.providerId)}" data-model="${esc(target.modelKey || '')}" data-group="${esc(target.group || '')}" role="button" tabindex="0"`
+    : ''
+  const title =
+    v === 'v1017'
+      ? t('官方版本 1017（2026-10-17 升级版）{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
+      : v === 'v0910'
+        ? t('官方版本 0910（2026-09-10 的快照，能力与 1017 不同）{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
+        : t('站点未声明版本（裸名 / -hc 这类）。官方 API 的 deepseek-flash 指向最新(1017)，但中转站常不跟随更新，**这条实际可能仍是 0910**，无法从名称判定{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
+  const conflictNote = info.nameGroupConflict
+    ? t(' · 分组名标注 {g} 与模型名 {n} 冲突，以模型名为准', { g: info.nameGroupConflict.group, n: info.nameGroupConflict.name })
+    : ''
+  const partialNote = info.partial
+    ? t(' · 另有 {n} 条供给站点没写版本（未标注），这一行不是全都确定', { n: info.unknownCount ?? 0 })
+    : ''
+  const hint = `${conflictNote}${partialNote}${target?.providerId ? t(' · 点一下可人工指定 1017 / 0910（站上不标日期时用）') : ''}`
+  return `<span class="ver-chip ${v}"${clickable} title="${esc(`${title} · 依据：${srcLabel}${hint}`)}">${label}${manualMark}</span>`
+}
+
 // --------------------------------------------------------------- 刷新
 
 function paintAutoRefresh() {
@@ -4425,7 +4503,7 @@ function renderDecision() {
               : ''
           }</td>
           <td data-col="group">${candidate.group ? `<span class="badge ${groupChipOf(candidate.providerId, candidate.group)}">${esc(candidate.group)}</span>` : '<span style="color:var(--faint)">默认</span>'}</td>
-          <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}</span>${
+          <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}${baseBasisChipHtml(candidate.baseBasis)}</span>${
             priceCheckBadge ? ` ${priceCheckBadge}` : ''
           }${
             priceSub ? `<div class="cell-subline">${esc(priceSub)}</div>` : ''
@@ -4529,11 +4607,11 @@ function renderDecision() {
           title="${esc(t('点一下展开这个模型的全部候选（质量与样本数 / 首字 / 排序分与依据 / 官方折扣都在展开后的表里）'))}">
           <span class="simple-caret">${isCollapsed ? '▸' : '▾'}</span>
           <span class="simple-main">
-            <span class="simple-model mono">${esc(shownName)}</span>
+            <span class="simple-model mono">${esc(shownName)}</span>${flashVersionChipHtml(decision.flashVersion, { providerId: chosen?.providerId, modelKey: decision.modelKey, group: chosen?.group })}
             ${variants.length > 1 ? `<span class="simple-merged" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
             <span class="simple-where">${where}</span>
           </span>
-          <span class="simple-metric"><i>${t('价格')}</i><b class="num">${listPrice}</b></span>
+          <span class="simple-metric"><i>${t('价格')}</i><b class="num">${listPrice}${baseBasisChipHtml(chosen?.baseBasis)}</b></span>
           <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b>${saveHtml}</span>
           <span class="simple-status"><span class="simple-badges">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
             <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonFull)}</span>
@@ -4558,7 +4636,7 @@ function renderDecision() {
       <div class="table-wrap ${colHideClass('decision')}" data-model="${esc(decision.modelKey)}">
         <div class="group-head">
           <button class="ghost tiny" data-act="toggle-panel" data-panel="${esc(panelKey)}">${isCollapsed ? '▸' : '▾'}</button>
-          <span class="model mono">${esc(shownName)}</span>
+          <span class="model mono">${esc(shownName)}</span>${flashVersionChipHtml(decision.flashVersion, { providerId: decision.chosenProviderId, modelKey: decision.modelKey, group: decision.chosenGroup })}
           ${variants.length > 1 ? `<span class="badge" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
           <span class="spread">${decision.chosenProviderName
             ? `当前选 ${esc(decision.chosenProviderName)}${
@@ -11054,6 +11132,36 @@ document.addEventListener('click', async (event) => {
         toast(error.message, true)
       }
     })
+    return
+  }
+
+  if (action === 'set-flash-version') {
+    // 人工指定 V4.1 Flash 版本：站点不标日期、又知道它实际是哪个版本时用。
+    // 键到「站 × 模型 × 分组」——北辰同一个裸名由 3 个分组提供，版本各不相同。
+    const providerId = actionButton.dataset.provider
+    const modelKey = actionButton.dataset.model
+    const group = actionButton.dataset.group || ''
+    if (!providerId || !modelKey) {
+      toast(t('这条供给没有站点信息，无法指定版本'), true)
+      return
+    }
+    const value = prompt(
+      '这条供给实际是哪个版本的 DeepSeek V4.1 Flash？\n\n输入 1017 或 0910；留空 = 清除人工指定，回到按名字/分组名自动判定。',
+      '',
+    )
+    if (value === null) return
+    const version = value.trim()
+    if (version && version !== '1017' && version !== '0910') {
+      toast(t('只能填 1017 或 0910'), true)
+      return
+    }
+    try {
+      state = await api('PUT', '/api/flash-version', { providerId, modelKey, group, version: version || null })
+      render()
+      toast(version ? t('已标记 {v}（人工指定）', { v: version }) : t('已清除人工指定'))
+    } catch (error) {
+      toast(error.message, true)
+    }
     return
   }
 

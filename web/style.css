@@ -4815,6 +4815,43 @@ body.prov-dragging .drop-zone { display: flex; }
   white-space: nowrap;
   flex: none;
 }
+/* 基准价口径角标：价格右上角标「峰 / 谷」，治「拿峰价当基准的站倍率看着低一半」那种文字游戏。
+   判定见 core/pricing/peak-basis.js。纯展示，不参与排序/有效成本/准入。
+   用 sup 而不是绝对定位：它天然贴在数字右上角，行高不变、不会把结论优先档的一行撑成两行。 */
+.base-chip {
+  font-size: 9.5px;
+  line-height: 1;
+  font-weight: 600;
+  margin-left: 1px;
+  padding: 0 2px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  vertical-align: super;
+  white-space: nowrap;
+  cursor: help;
+}
+/* 峰：这站拿官方峰价当基准 → 倍率数字会显得更低，用醒目色提醒「不是真的便宜」 */
+.base-chip.peak { color: var(--danger); }
+/* 谷：这站拿官方谷价当基准 */
+.base-chip.offpeak { color: var(--success); }
+/* V4.1 Flash 版本徽章：1017 / 0910 / 未标注。两代能力完全不同，用户明确说不能混，
+   所以 0910 用警示色、1017 用中性色，一眼能分开；版本混了（conflict）标红旗。 */
+.ver-chip {
+  font-size: 10px;
+  line-height: 1.3;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+  flex: none;
+  cursor: help;
+  vertical-align: middle;
+}
+.ver-chip.v1017 { color: var(--muted); }
+.ver-chip.v0910 { color: var(--danger); }
+.ver-chip.unknown { color: var(--faint); font-style: italic; }
+.ver-chip.conflict { color: #fff; background: var(--danger); border-color: var(--danger); }
 .simple-where {
   font-size: 12px;
   color: var(--muted);

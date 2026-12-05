@@ -15,6 +15,9 @@ import * as inv from '../core/model/inventory.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
+import { baseBasisOf } from '../core/pricing/peak-basis.js'
+import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
+import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
 import { displayNamesOf, collectVisionModels, shapeModelEntry } from '../core/model/models-meta.js'
@@ -689,6 +692,21 @@ async function buildState({ light = false } = {}) {
       }
     }
     const rankedCandidates = explain(candidates).map((c) => {
+      // 峰谷判定**逐供给**做（同一模型在不同站可能一个取峰价、一个取谷价）：
+      // 站点声明 → 账单实测 → 未知。纯展示，不参与排序与准入。
+      const offerRecord = db.offers.find((o) => o && o.id === c.offerId) || null
+      // 基准价口径（峰价 / 谷价 / 自定 / 无）：只在价格角标上标出来，
+      // 证明「倍率看着低一半」可能只是拿谷价当基准。纯展示，不参与任何计算。
+      const baseBasis = offerRecord ? baseBasisOf(db, offerRecord, benchmarks) : null
+      // V4.1 Flash 版本（1017 / 0910 / 未标注）：人工覆盖优先，其次看名字。
+      // 两代能力不同，逐供给判完再往上合（见 decision.flashVersion）。
+      const flashVersion = resolveFlashVersion(db, {
+        providerId: c.providerId,
+        modelKey: offerRecord?.modelKey || c.upstreamName,
+        upstreamName: c.upstreamName,
+        // 分组名也是版本线索：实测有站把 1017 写在分组名里（模型名是裸名）
+        groupName: offerRecord?.group || c.group || '',
+      })
       // 比价页已并入决策页：候选行上的「官方 xx%」要和比价页同口径，
       // 所以把 rank 算好的综合成本（含峰谷）按 offerId 搬到候选上，
       // 块头官方参照直接用同一份 group.official（officialCost，唯一口径）
@@ -697,6 +715,9 @@ async function buildState({ light = false } = {}) {
       const base = row
         ? {
             ...c,
+            // 基准价口径（逐供给）：账单优先 → 标价兜底 → 无。纯展示字段
+            baseBasis,
+            flashVersion,
             blendedCnyPerMtok: row.blendedCnyPerMtok ?? null,
             offPeakBlendedCnyPerMtok: row.offPeakBlendedCnyPerMtok ?? null,
             hasOffPeak: Boolean(row.hasOffPeak),
@@ -719,7 +740,7 @@ async function buildState({ light = false } = {}) {
             ledgerDays: row.ledgerDays ?? null,
             ledgerThin: row.ledgerThin ?? null,
           }
-        : c
+        : { ...c, baseBasis, flashVersion }
       return rs
         ? {
             ...base,
@@ -796,6 +817,11 @@ async function buildState({ light = false } = {}) {
       modelKey: group.modelKey,
       display: group.display || group.modelKey,
       variants: group.variants || [],
+      // 行级版本汇总：全部候选同一版本才标那一个；混了两个版本（含未标注与已知版本并存）
+      // 就返回 conflict，页面报警——用户明确要求 1017 与 0910 绝对不能混。
+      flashVersion: summarizeFlashVersion(
+        rankedCandidates.map((c) => ({ site: c.providerName, ...(c.flashVersion || {}) })),
+      ),
       // 官方价参照（原厂价 + 官方有效成本）：比价页并进来后由决策页展示，
       // 计算源仍是 benchmarks × officialCost，不在决策里另算一遍
       official: group.official || null,
@@ -3154,6 +3180,33 @@ route('PUT', /^\/api\/decisions\/([^/]+)\/order$/, async (ctx) => {
   return buildState()
 })
 
+// 决策页人工指定 V4.1 Flash 版本：站点没标日期、又知道它实际是 1017/0910 时用。
+// 键是「站 × 模型」：同一个模型在不同站可以是不同版本。传 version=null 清除回自动判定。
+route('PUT', /^\/api\/flash-version$/, async (ctx) => {
+  const providerId = String(ctx.body?.providerId || '').trim()
+  const modelKey = String(ctx.body?.modelKey || '').trim()
+  const group = String(ctx.body?.group || '')
+  const raw = ctx.body?.version
+  if (!providerId || !modelKey) return { error: 'providerId 与 modelKey 必填' }
+  const value = raw === null || raw === undefined || raw === '' ? null : String(raw).trim().toLowerCase()
+  if (value !== null && value !== '1017' && value !== '0910') {
+    return { error: 'version 只能是 1017 / 0910 / null（清除）' }
+  }
+  await store.mutate((db) => {
+    const table = db.settings.flashVersionOverrides && typeof db.settings.flashVersionOverrides === 'object'
+      ? db.settings.flashVersionOverrides
+      : {}
+    // 键到分组：同站同模型的不同分组可以是不同版本（北辰：3 个分组，2 个 1017、1 个未标注）
+    const key = `${providerId}::${modelKey}::${group}`
+    if (value === null) delete table[key]
+    else table[key] = value
+    // 空表就清掉整个字段，别在 db 里留一个没用的 {}
+    db.settings.flashVersionOverrides = Object.keys(table).length > 0 ? table : undefined
+    if (db.settings.flashVersionOverrides === undefined) delete db.settings.flashVersionOverrides
+  })
+  return buildState()
+})
+
 // 决策页点选：勾哪条供给为「当前使用」（传空 = 取消勾选）；顺序不动
 route('POST', /^\/api\/decisions\/([^/]+)\/pick$/, async (ctx) => {
   const modelKey = decodeURIComponent(ctx.params[0])
@@ -5508,7 +5561,7 @@ export async function flushGatewayBuffers() {
   }
 }
 
-function openaiError(res, status, message, type = 'invalid_request_error') {
+function openaiError(res, status, message, type = 'invalid_request_error', extra = null) {
   if (res.writableEnded) return
   // 头已经发出去了（流式已提交、吐过字节）就不能再改状态码：writeHead 会抛
   // ERR_HTTP_HEADERS_SENT。以前只判 writableEnded，靠「上游路径恰好都 res.end() 了」
@@ -5521,7 +5574,9 @@ function openaiError(res, status, message, type = 'invalid_request_error') {
     }
     return
   }
-  const body = JSON.stringify({ error: { message, type, code: status } })
+  // extra：结构化补充（例如上游原文 upstream）。放在 error 内、与 message 同级，
+  // 客户端不认也无害；认的可以取到「哪个站、什么状态码、原文是什么」。
+  const body = JSON.stringify({ error: { message, type, code: status, ...(extra && typeof extra === 'object' ? extra : {}) } })
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(body)
 }
@@ -5731,7 +5786,7 @@ async function streamAttempt({
   if (!upstreamRes.ok) {
     const text = await upstreamRes.text().catch(() => '')
     cleanup()
-    return { committed: resume, error: `HTTP ${upstreamRes.status} ${text.slice(0, 160).replace(/\s+/g, ' ')}` }
+    return { committed: resume, error: `HTTP ${upstreamRes.status} ${text.slice(0, 500).replace(/\s+/g, ' ')}` }
   }
 
   if (!isStream) {
@@ -7578,22 +7633,29 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // 这类失败换一家同凭证的供给也没用，客户端该看到的是「站点侧凭据问题」。
   const allCredential =
     failures.length > 0 && failures.every((f) => classifyFailure(f.error).kind === 'credential')
+  // 上游原文：人话判断保留，末尾附一条最有代表性的站点原话 + 结构化字段。
+  // 余额不足那种 402 里带着「当前 0.02 / 需 0.03」，那才是用户要的信息。
+  const digest = upstreamDigest(failures, { isLocal: (text) => isLocalDefect(text) })
+  const suffix = digestSuffix(digest)
+  const upstreamExtra = digest ? { upstream: digest } : null
   if (allCredential) {
     return openaiError(
       res,
       502,
       `[网关→中转站] 上游全部拒绝了这个站点侧的凭据（共试了 ${failures.length} 个供给）。` +
         '这是站点那边 Key 失效/被禁用，不是你客户端的 Key 有问题；到 面板 → 站点 页换一把 Key。' +
-        '明细见 面板 → 智能决策 页与错误账本。',
+        `明细见 面板 → 智能决策 页与错误账本。${suffix}`,
       'upstream_auth_failed',
+      upstreamExtra,
     )
   }
   return openaiError(
     res,
     502,
     `[网关→中转站] 上游全部失败（共试了 ${failures.length} 个供给）。${classifyFailures(failures)}` +
-      '这一段的故障在中转站侧，改客户端 Key 没用。明细见 面板 → 智能决策 页与错误账本。',
+      `这一段的故障在中转站侧，改客户端 Key 没用。明细见 面板 → 智能决策 页与错误账本。${suffix}`,
     'upstream_error',
+    upstreamExtra,
   )
 }
 
