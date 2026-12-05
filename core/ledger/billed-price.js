@@ -60,8 +60,19 @@ export function dayKeyOf(date = new Date()) {
  * @param {string[]} known 已知白名单
  * @returns {string[]} 合并后的白名单（只增不删：换 key 时旧 id 还要能读历史）
  */
-export function learnUsageKeyIds(items, known = []) {
+export function learnUsageKeyIds(items, known = [], allowedIds = undefined) {
   const out = Array.isArray(known) ? known.map(String) : []
+  // allowedIds 是调用方「从本 provider credential 反查出来的站点令牌 id」。
+  //   undefined → 老调用/测试：按历史行为合并（daemon 生产路径不会用它）
+  //   null      → 认不出自家 key（无管理令牌 / 令牌列表读不到）：**一条都不学**，
+  //               也不能清空旧名单（清空＝不过滤，反而把外部用量全收进来）
+  //   []        → 认了但一把都没匹配上：同样不学、不擦
+  //   非空数组  → 权威名单：只保留这批（顺手清掉以前首轮误学进来的外部 id）
+  if (allowedIds === null) return out
+  if (Array.isArray(allowedIds)) {
+    if (allowedIds.length === 0) return out
+    return [...new Set(allowedIds.map(String))]
+  }
   for (const it of items || []) {
     const id = it && it.api_key_id !== undefined && it.api_key_id !== null ? String(it.api_key_id) : ''
     if (id && !out.includes(id)) out.push(id)
