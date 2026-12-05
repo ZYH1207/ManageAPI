@@ -6737,31 +6737,47 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     }
     if (!isKnownModelName(requestedModelName)) {
       const cut = requestedModelName.lastIndexOf(':')
-      if (cut > 0) {
-        const base = requestedModelName.slice(0, cut)
-        const token = requestedModelName.slice(cut + 1).trim().toLowerCase()
-        const knownProviders = Array.isArray(db?.providers) ? db.providers : []
-        const hit = knownProviders.find((p) => p && inv.providerSlugOf(p) === token)
-        if (hit) {
-          suffixPin = String(hit.id)
-          if (headerPin && headerPin !== suffixPin) {
-            return openaiError(
-              res,
-              400,
-              `x-manageapi-pin-provider=${headerPin} 与模型名后缀「:${token}」指向的站点 ${suffixPin} 不一致，已拒绝（不猜）`,
-              'invalid_request_error',
-            )
-          }
-          body = { ...body, model: base }
-        } else if (isKnownModelName(base)) {
+      const base = requestedModelName.slice(0, cut)
+      const token = requestedModelName.slice(cut + 1).trim().toLowerCase()
+      const knownProviders = Array.isArray(db?.providers) ? db.providers : []
+      const slugHit = token ? knownProviders.find((p) => p && inv.providerSlugOf(p) === token) : null
+      if (!base) {
+        // 空 base：`:qiu` 这种。它是协议层的形状错误，不该落成「网关里没有可用模型」的 404。
+        return openaiError(res, 400, `模型名无效：后缀「:${token}」前面缺少真实模型名（model=${requestedModelName}）`, 'invalid_request_error')
+      }
+      if (slugHit) {
+        suffixPin = String(slugHit.id)
+        if (headerPin && headerPin !== suffixPin) {
           return openaiError(
             res,
             400,
-            `模型名后缀「:${token}」对应的站点短码不存在（model=${requestedModelName}）。请用 /v1/models 里 id 给出的后缀；已拒绝静默退化为不钉住`,
+            `x-manageapi-pin-provider=${headerPin} 与模型名后缀「:${token}」指向的站点 ${suffixPin} 不一致，已拒绝（不猜）`,
             'invalid_request_error',
           )
         }
-        // base 也不是已知模型：当作普通的未知模型名原样透传（与改动前一致）
+        body = { ...body, model: base }
+      } else if (isKnownModelName(base)) {
+        return openaiError(
+          res,
+          400,
+          `模型名后缀「:${token}」对应的站点短码不存在（model=${requestedModelName}）。请用 /v1/models 里 id 给出的后缀；已拒绝静默退化为不钉住`,
+          'invalid_request_error',
+        )
+      } else {
+        // 多冒号：`已知模型:已知短码:多余内容` —— 明显是拼错了，给 400 比让上游 404 清楚
+        const firstColon = requestedModelName.indexOf(':')
+        const head = requestedModelName.slice(0, firstColon)
+        const middle = requestedModelName.slice(firstColon + 1, cut).trim().toLowerCase()
+        const middleIsSlug = middle && knownProviders.some((p) => p && inv.providerSlugOf(p) === middle)
+        if (firstColon > 0 && head && isKnownModelName(head) && middleIsSlug) {
+          return openaiError(
+            res,
+            400,
+            `模型名无效：短码「:${middle}」后面还有多余内容（model=${requestedModelName}）`,
+            'invalid_request_error',
+          )
+        }
+        // 其余：当作普通的未知模型名原样透传（与改动前一致，不误伤真实模型名）
       }
     }
   }
@@ -7969,6 +7985,9 @@ async function handleProxy(req, res, url) {
             offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, {
               aliases: db.settings.modelAliases,
               gatewayKeys: db.settings.gateway?.keys || [],
+              knownProviderIds: (db.providers || []).map((p2) => p2.id),
+              knownGroups: (db.offers || []).map((o) => `${o.providerId}::${o.group ?? ''}`),
+              knownModelKeys: (db.offers || []).map((o) => inv.modelIdentityKey(o.modelKey || o.upstreamName, db.settings.modelAliases)),
             }),
             scores,
             settings: db.settings,
@@ -8000,7 +8019,13 @@ async function handleProxy(req, res, url) {
     )
     // 全局「对外输出」范围：只过滤 /v1/models 展示，不改路由/鉴权/计费/上游。
     // mode:'all' 时 filterOffersByExpose 原样返回，行为与改动前逐字节一致。
-    const exposeCtx = { aliases: db.settings.modelAliases, gatewayKeys: db.settings.gateway?.keys || [] }
+    const exposeCtx = {
+      aliases: db.settings.modelAliases,
+      gatewayKeys: db.settings.gateway?.keys || [],
+      knownProviderIds: (db.providers || []).map((p2) => p2.id),
+      knownGroups: (db.offers || []).map((o) => `${o.providerId}::${o.group ?? ''}`),
+      knownModelKeys: (db.offers || []).map((o) => inv.modelIdentityKey(o.modelKey || o.upstreamName, db.settings.modelAliases)),
+    }
     const exposePaidOffers = inv.filterOffersByExpose(paidOffers, db.settings.gateway?.expose, exposeCtx)
     const paidModels = listPublicModels({ offers: exposePaidOffers, scores, settings: db.settings, providers: db.providers })
     const freeModels = auth.keyRecord.modelAccess?.enabled
