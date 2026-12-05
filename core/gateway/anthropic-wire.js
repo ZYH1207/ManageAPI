@@ -621,10 +621,17 @@ function anthropicErrorType(status, fallback) {
 }
 
 /** 网关的错误文案 → Anthropic 的 error 信封 */
-export function anthropicErrorBody(status, message, type = 'invalid_request_error') {
+export function anthropicErrorBody(status, message, type = 'invalid_request_error', extra = null) {
+  // extra 里可能带 upstream（哪个站、什么状态码、站点原话）：Anthropic 客户端不认
+  // 这些字段也无害，但排查的人能直接看到「上游到底说了什么」，不用去翻面板。
+  const merged = extra && typeof extra === 'object' ? extra : null
   return JSON.stringify({
     type: 'error',
-    error: { type: anthropicErrorType(status, type), message: String(message || '请求失败') },
+    error: {
+      type: anthropicErrorType(status, type),
+      message: String(message || '请求失败'),
+      ...(merged ? { ...merged } : {}),
+    },
   })
 }
 
@@ -760,14 +767,17 @@ export function attachAnthropicSink(res, options = {}) {
     if (mode === 'error') {
       let message = ''
       let type = ''
+      let upstream = null
       try {
         const payload = JSON.parse(buffered)
         message = payload?.error?.message || payload?.message || ''
         type = payload?.error?.type || ''
+        // 上游原文（daemon 写在 error.upstream）要跟着信封一起过去
+        upstream = payload?.error?.upstream || null
       } catch {
         message = buffered.slice(0, 500)
       }
-      return rawEnd(anthropicErrorBody(errorStatus, message || '请求失败', type), cb)
+      return rawEnd(anthropicErrorBody(errorStatus, message || '请求失败', type, upstream ? { upstream } : null), cb)
     }
     // json（或没写头就直接 end）：把 Chat 响应翻成 Anthropic Message
     try {
@@ -775,7 +785,12 @@ export function attachAnthropicSink(res, options = {}) {
       if (payload?.error) {
         const status = res.statusCode && res.statusCode >= 400 ? res.statusCode : 502
         return rawEnd(
-          anthropicErrorBody(status, payload.error.message || '上游返回 error', payload.error.type),
+          anthropicErrorBody(
+            status,
+            payload.error.message || '上游返回 error',
+            payload.error.type,
+            payload.error.upstream ? { upstream: payload.error.upstream } : null,
+          ),
           cb,
         )
       }
