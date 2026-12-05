@@ -98,6 +98,28 @@ function makeResponsesUpstream(tag) {
       hits.bodies.push(raw)
       hits.paths.push(req.url)
       const body = (() => { try { return JSON.parse(raw || '{}') } catch { return {} } })()
+      // 兼容层典型坑：一个 delta 都不发，只在终态给完整 output
+      if (body.model === 'terminal-model' && body.stream === true) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ type: 'response.created', response: { id: 'r2', object: 'response' } })}\n\n`)
+        res.write(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'r2', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '终态兜底' }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+      // 视觉模型：输入要收到 input_image，输出要带 output_image 供还原
+      if (body.model === 'image-model') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          id: 'resp-img', object: 'response', status: 'completed', model: body.model,
+          output: [{ type: 'message', role: 'assistant', content: [
+            { type: 'output_text', text: '看到了图' },
+            { type: 'output_image', image_url: 'http://x/render.png' },
+          ] }],
+          usage: { input_tokens: 5, output_tokens: 3 },
+        }))
+        return
+      }
       const text = `来自${tag}`
       if (body.stream === true) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -190,6 +212,16 @@ try {
       group: 'g', priceUnit: 'per_mtok', inPrice: 2, outPrice: 6, currency: 'CNY', ratio: 1,
       upstreamProtocol: 'responses',
     },
+    {
+      id: 'o_t', providerId: pR.id, credentialId: credOf(pR.id), upstreamName: 'terminal-model', modelKey: 'terminal-model',
+      group: 'g', priceUnit: 'per_mtok', inPrice: 2, outPrice: 6, currency: 'CNY', ratio: 1,
+      upstreamProtocol: 'responses',
+    },
+    {
+      id: 'o_i', providerId: pR.id, credentialId: credOf(pR.id), upstreamName: 'image-model', modelKey: 'image-model',
+      group: 'g', priceUnit: 'per_mtok', inPrice: 2, outPrice: 6, currency: 'CNY', ratio: 1,
+      upstreamProtocol: 'responses',
+    },
   ]
   // 丙站暂停：它是最便宜的一条，正好用来验「钉住的站不可用时报错、不偷换到甲乙」
   const paused = db.providers.find((p) => p.id === pC.id)
@@ -227,11 +259,11 @@ try {
     await sleep(250)
   }
 
-  const chat = (headers = {}, model = 'test-model') =>
+  const chat = (headers = {}, model = 'test-model', messages = [{ role: 'user', content: 'hi' }], extra = {}) =>
     fetch(`http://127.0.0.1:${APP_PORT}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${KEY}`, ...headers },
-      body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+      body: JSON.stringify({ model, stream: false, messages, ...extra }),
     })
   const totalHits = () => upA.hits.count + upB.hits.count + upDead.hits.count
 
@@ -459,6 +491,84 @@ try {
     const ids = await listIds()
     ok(ids.includes('weird:name'), 'gk_limited 允许的 weird:name 可见')
     ok(!ids.includes('test-model'), 'gk_limited 未允许的 test-model 被隐藏')
+  }
+
+  // ---------------------------------------------------------------- [17] expose 失效 key
+  console.log('[17] expose 只引用不存在的 Key：不返回空列表（按全部）')
+  {
+    await setExpose({ mode: 'custom', rules: [{ type: 'key', keyId: 'gk_deleted' }] })
+    const ids = await listIds()
+    ok(ids.length > 0, `失效 key 规则不把列表清空（实际 ${ids.length} 条）`)
+    await setExpose({ mode: 'custom', rules: [{ type: 'site', providerId: 'p_deleted_site' }] })
+    const siteIds = await listIds()
+    ok(siteIds.length > 0, `已删除站点的规则也不把列表清空（实际 ${siteIds.length} 条）`)
+  }
+
+  // ---------------------------------------------------------------- [18] Responses 终态兜底
+  console.log('[18] Responses 上游只发终态 output（无 delta）：chat 客户端仍拿到正文')
+  {
+    const res = await fetch(`http://127.0.0.1:${APP_PORT}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${KEY}`, 'x-manageapi-pin-provider': ID_R },
+      body: JSON.stringify({ model: 'terminal-model', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    const raw = await res.text()
+    ok(res.status === 200, '状态码 200')
+    ok(raw.includes('终态兜底'), '从 response.completed.output 兜底出正文')
+  }
+
+  // ---------------------------------------------------------------- [19] assistant 输入类型
+  console.log('[19] chat→Responses：assistant 历史文本用 input_text')
+  {
+    await chat({ 'x-manageapi-pin-provider': ID_R }, 'test-model', [
+      { role: 'system', content: 'S' },
+      { role: 'user', content: 'U' },
+      { role: 'assistant', content: 'A' },
+    ])
+    const sent = JSON.parse(upR.hits.bodies[upR.hits.bodies.length - 1] || '{}')
+    const assistant = (sent.input || []).find((item) => item.role === 'assistant')
+    eq(assistant?.content?.[0]?.type, 'input_text', 'assistant 历史 content 类型是 input_text')
+  }
+
+  // ---------------------------------------------------------------- [20] 图片往返
+  console.log('[20] chat→Responses：image_url 转 input_image，回包还原 image_url')
+  {
+    const res = await chat({ 'x-manageapi-pin-provider': ID_R }, 'image-model', [
+      { role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'http://x/i.png' } }] },
+    ])
+    const body = await res.json().catch(() => ({}))
+    const sent = JSON.parse(upR.hits.bodies[upR.hits.bodies.length - 1] || '{}')
+    const parts = (sent.input || []).find((i) => i.role === 'user')?.content || []
+    ok(parts.some((p) => p.type === 'input_image' && p.image_url === 'http://x/i.png'), '输入侧 image_url → input_image')
+    const content = body?.choices?.[0]?.message?.content
+    ok(Array.isArray(content) && content.some((p) => p.type === 'image_url' && p.image_url?.url === 'http://x/render.png'), '回包 image 还原成 chat 的 image_url')
+  }
+
+  // ---------------------------------------------------------------- [21] 透传与不塞 4096
+  console.log('[21] tool_choice/parallel_tool_calls 透传；没给 max_tokens 不塞 4096')
+  {
+    await chat({ 'x-manageapi-pin-provider': ID_R }, 'test-model', [{ role: 'user', content: 'hi' }], {
+      tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object', properties: {} } } }],
+      tool_choice: 'auto',
+      parallel_tool_calls: false,
+    })
+    const sent = JSON.parse(upR.hits.bodies[upR.hits.bodies.length - 1] || '{}')
+    eq(sent.tool_choice, 'auto', 'tool_choice 透传')
+    eq(sent.parallel_tool_calls, false, 'parallel_tool_calls 透传')
+    ok(!('max_output_tokens' in sent), '没给 max_tokens 时不硬塞 max_output_tokens')
+  }
+
+  // ---------------------------------------------------------------- [22] 后缀 400 文案
+  console.log('[22] 空 base / 多冒号：400 且文案精确')
+  {
+    for (const [model, want] of [[':jia', '缺少真实模型名'], ['test-model:jia:extra', '多余内容']]) {
+      const before = totalHits()
+      const res = await chat({}, model)
+      const body = await res.json().catch(() => ({}))
+      eq(res.status, 400, `${model} → 400`)
+      ok(String(body?.error?.message || '').includes(want), `${model} 文案含「${want}」`)
+      eq(totalHits(), before, `${model} 没打上游`)
+    }
   }
 
   // 恢复全部，避免影响后续（本测试最后了，仍保守）

@@ -1305,28 +1305,54 @@ export async function setGatewayExpose(value) {
  * @param {any} expose
  * @param {{aliases?:any, gatewayKeys?:Array}} [context]
  */
-export function filterOffersByExpose(offers, expose, { aliases = null, gatewayKeys = [] } = {}) {
+export function filterOffersByExpose(offers, expose, {
+  aliases = null,
+  gatewayKeys = [],
+  knownProviderIds = null,
+  knownGroups = null,
+  knownModelKeys = null,
+} = {}) {
   const normalized = normalizeGatewayExpose(expose)
   if (normalized.mode !== 'custom' || normalized.rules.length === 0) return offers || []
   const identity = (name) => modelIdentityKey(name, aliases)
   const sites = new Set()
   const groups = new Set()
   const models = new Set()
+  // 「有效」= 归一化后还能在当前数据里解析到（站还在 / 分组还在 / 模型还在）。
+  // 传 null 表示调用方不做存在性校验（纯函数测试/老调用兼容）。
+  const knownSites = knownProviderIds ? new Set(knownProviderIds.map(String)) : null
+  const knownGroupSet = knownGroups ? new Set(knownGroups.map(String)) : null
+  const knownModelSet = knownModelKeys ? new Set(knownModelKeys.map(String)) : null
+  let validMatcher = false
   let keyAll = false
   const keyModels = new Set()
   const keyById = new Map((Array.isArray(gatewayKeys) ? gatewayKeys : []).map((k) => [k && k.id, k]))
   for (const rule of normalized.rules) {
-    if (rule.type === 'site') sites.add(rule.providerId)
-    else if (rule.type === 'group') groups.add(`${rule.providerId}::${rule.group}`)
-    else if (rule.type === 'model') models.add(identity(rule.modelKey))
+    if (rule.type === 'site') {
+      sites.add(rule.providerId)
+      if (!knownSites || knownSites.has(rule.providerId)) validMatcher = true
+    } else if (rule.type === 'group') {
+      const key = `${rule.providerId}::${rule.group}`
+      groups.add(key)
+      if (!knownGroupSet || knownGroupSet.has(key)) validMatcher = true
+    } else if (rule.type === 'model') {
+      const key = identity(rule.modelKey)
+      models.add(key)
+      if (!knownModelSet || knownModelSet.has(key)) validMatcher = true
+    }
     else if (rule.type === 'key') {
       const key = keyById.get(rule.keyId)
       if (!key) continue
       const access = key.modelAccess
-      if (!access || access.enabled !== true) keyAll = true
+      if (!access || access.enabled !== true) { keyAll = true; validMatcher = true }
       else for (const model of Array.isArray(access.models) ? access.models : []) keyModels.add(identity(model))
+      if (keyModels.size > 0) validMatcher = true
     }
   }
+  // 一条有效匹配项都解析不出来（例如规则里只勾了已删掉的 Key / 已失效站组）：
+  // 按「空规则=全部」处理，绝不返回空列表——否则用户只是删了一把 Key，
+  // 模型商列表会整个消失，看起来像插件坏了。
+  if (!validMatcher) return offers || []
   return (offers || []).filter((offer) => {
     if (!offer) return false
     if (keyAll) return true

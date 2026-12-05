@@ -18,7 +18,6 @@
  * Responses 客户端 → Responses 上游仍然原样直通，行为零变化。
  */
 
-const DEFAULT_MAX_OUTPUT = 4096
 
 function textOfContent(content) {
   if (typeof content === 'string') return content
@@ -26,6 +25,34 @@ function textOfContent(content) {
   return content
     .map((block) => (block && typeof block === 'object' ? String(block.text ?? block.content ?? '') : String(block ?? '')))
     .join('')
+}
+
+/**
+ * Chat 的 content 块 → Responses 的 input 块。
+ * 丢图是静默错误：`image_url` 必须转成 `input_image`，否则视觉请求到 responses 上游
+ * 就变成「只有文字」，用户看到模型答非所问还以为模型不行。
+ */
+function inputBlocksOf(content) {
+  if (typeof content === 'string') return content ? [{ type: 'input_text', text: content }] : []
+  if (!Array.isArray(content)) return []
+  const blocks = []
+  for (const block of content) {
+    if (!block || typeof block !== 'object') {
+      const text = String(block ?? '')
+      if (text) blocks.push({ type: 'input_text', text })
+      continue
+    }
+    if (block.type === 'image_url' || block.image_url) {
+      const url = typeof block.image_url === 'string'
+        ? block.image_url
+        : String(block?.image_url?.url || '')
+      if (url) blocks.push({ type: 'input_image', image_url: url })
+      continue
+    }
+    const text = String(block.text ?? block.content ?? '')
+    if (text) blocks.push({ type: 'input_text', text })
+  }
+  return blocks
 }
 
 function parseArguments(raw) {
@@ -70,8 +97,8 @@ export function chatToResponsesRequest(chatBody, { model } = {}) {
       continue
     }
     if (role === 'assistant') {
-      const text = textOfContent(message.content)
-      if (text) input.push({ role: 'assistant', content: [{ type: 'output_text', text }] })
+      const blocks = inputBlocksOf(message.content)
+      if (blocks.length) input.push({ role: 'assistant', content: blocks })
       for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
         input.push({
           type: 'function_call',
@@ -84,8 +111,8 @@ export function chatToResponsesRequest(chatBody, { model } = {}) {
       }
       continue
     }
-    const text = textOfContent(message?.content)
-    if (text) input.push({ role: 'user', content: [{ type: 'input_text', text }] })
+    const blocks = inputBlocksOf(message?.content)
+    if (blocks.length) input.push({ role: 'user', content: blocks })
   }
 
   const maxOut = Number(body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens)
@@ -94,10 +121,15 @@ export function chatToResponsesRequest(chatBody, { model } = {}) {
     input,
     ...(systemParts.length ? { instructions: systemParts.join('\n\n') } : {}),
     ...(body.stream === true ? { stream: true } : {}),
-    ...(Number.isFinite(maxOut) && maxOut > 0 ? { max_output_tokens: Math.trunc(maxOut) } : { max_output_tokens: DEFAULT_MAX_OUTPUT }),
+    // 没给就不写：硬塞一个 4096 会把长输出静默截断。省略时由上游用自己的默认。
+    ...(Number.isFinite(maxOut) && maxOut > 0 ? { max_output_tokens: Math.trunc(maxOut) } : {}),
     ...(Number.isFinite(body.temperature) ? { temperature: body.temperature } : {}),
     ...(Number.isFinite(body.top_p) ? { top_p: body.top_p } : {}),
   }
+  // Responses 没有 `stop` 字段：Chat 的 stop 在这里只能丢弃（宁可少一个不生效的参数，
+  // 也不要塞一个上游不认识的键被 400）。tool_choice / parallel_tool_calls 是两边共有的，透传。
+  if (body.tool_choice !== undefined) out.tool_choice = body.tool_choice
+  if (body.parallel_tool_calls !== undefined) out.parallel_tool_calls = body.parallel_tool_calls
   const tools = Array.isArray(body.tools) ? body.tools : []
   if (tools.length > 0) {
     out.tools = tools.map((tool) => ({
@@ -129,12 +161,22 @@ function normalizeUsage(usage) {
 export function responsesMessageToChat(payload, { model } = {}) {
   const output = Array.isArray(payload?.output) ? payload.output : []
   let text = ''
+  const contentParts = []
   const toolCalls = []
   for (const item of output) {
     if (!item || typeof item !== 'object') continue
     if (item.type === 'message') {
       for (const part of Array.isArray(item.content) ? item.content : []) {
-        if (part && (part.type === 'output_text' || part.type === 'text') && part.text) text += String(part.text)
+        if (!part || typeof part !== 'object') continue
+        if ((part.type === 'output_text' || part.type === 'text') && part.text) {
+          text += String(part.text)
+          contentParts.push({ type: 'text', text: String(part.text) })
+        } else if (part.type === 'output_image' || part.image_url) {
+          const url = typeof part.image_url === 'string'
+            ? part.image_url
+            : String(part?.image_url?.url || part?.url || '')
+          if (url) contentParts.push({ type: 'image_url', image_url: { url } })
+        }
       }
     } else if (item.type === 'function_call') {
       toolCalls.push({
@@ -159,7 +201,10 @@ export function responsesMessageToChat(payload, { model } = {}) {
         index: 0,
         message: {
           role: 'assistant',
-          content: text || (toolCalls.length > 0 ? null : ''),
+          // 有图时按 Chat 的多模态形状给数组；纯文字仍给字符串（老客户端兼容）
+          content: contentParts.some((part) => part.type === 'image_url')
+            ? contentParts
+            : (text || (toolCalls.length > 0 ? null : '')),
           ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         },
         finish_reason: finishReason,
@@ -186,6 +231,10 @@ export function responsesUpstreamToChatStream(upstreamBody, { model } = {}) {
   let usage = null
   let finishReason = null
   let finished = false
+  // 上游有没有发过任何「内容」增量。有些兼容层一个 delta 都不发，只在
+  // response.completed 里给完整 output —— 那时必须用终态兜底吐一次正文，
+  // 否则 chat 客户端拿到的是一个空回答（比报错更难查）。
+  let emitted = false
 
   return new ReadableStream({
     async start(controller) {
@@ -219,6 +268,7 @@ export function responsesUpstreamToChatStream(upstreamBody, { model } = {}) {
           const delta = String(event.delta || '')
           if (!delta) return
           ensureRole()
+          emitted = true
           chunk({ content: delta })
           return
         }
@@ -226,11 +276,13 @@ export function responsesUpstreamToChatStream(upstreamBody, { model } = {}) {
           const delta = String(event.delta || '')
           if (!delta) return
           ensureRole()
+          emitted = true
           chunk({ reasoning_content: delta })
           return
         }
         if (type === 'response.output_item.added' && event.item?.type === 'function_call') {
           ensureRole()
+          emitted = true
           toolIndex += 1
           sawTool = true
           chunk({
@@ -249,7 +301,38 @@ export function responsesUpstreamToChatStream(upstreamBody, { model } = {}) {
           return
         }
         if (type === 'response.completed' || type === 'response.incomplete') {
-          usage = event.response?.usage || usage
+          const response = event.response || {}
+          usage = response.usage || usage
+          // 终态兜底：整轮一个增量都没发过时，从完整 output 里补一次正文/工具调用。
+          // 只补一次（emitted 标记），不会把已经流出去的正文数两遍。
+          if (!emitted && Array.isArray(response.output)) {
+            for (const item of response.output) {
+              if (!item || typeof item !== 'object') continue
+              if (item.type === 'message') {
+                for (const part of Array.isArray(item.content) ? item.content : []) {
+                  const text = part && (part.type === 'output_text' || part.type === 'text') ? String(part.text || '') : ''
+                  if (text) {
+                    ensureRole()
+                    emitted = true
+                    chunk({ content: text })
+                  }
+                }
+              } else if (item.type === 'function_call') {
+                ensureRole()
+                emitted = true
+                sawTool = true
+                toolIndex += 1
+                chunk({
+                  tool_calls: [{
+                    index: toolIndex,
+                    id: String(item.call_id || item.id || ''),
+                    type: 'function',
+                    function: { name: String(item.name || 'tool'), arguments: String(item.arguments || '') },
+                  }],
+                })
+              }
+            }
+          }
           finishReason = type === 'response.incomplete'
             ? 'length'
             : sawTool
