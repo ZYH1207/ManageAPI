@@ -228,6 +228,28 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
+// ── 令牌到期语义与通知（原版 web）──────────────────────────────────
+{
+  ok(app.includes('function tokenDeadlineLine'), 'web 有到期语义函数 tokenDeadlineLine')
+  ok(app.includes('function tokenDeadlineHtml'), '站点卡挂载了到期文案')
+  ok(/token:\$\{p\.id\}|`token:\$\{p\.id\}/.test(app) || app.includes('token:${p.id}'), '通知中心有令牌到期条目')
+  ok(app.includes('系统会自动续期'), '可自动续的文案在')
+  ok(app.includes('前到 Chrome 重新登录该站'), '通知中心写明必须重登（Chrome）')
+
+  const vm = await import('node:vm')
+  const m = /function tokenDeadlineLine\(p\) \{[\s\S]*?\n\}/.exec(app)
+  if (!m) { failed += 1; console.log('  ✗ 没找到 tokenDeadlineLine') } else {
+    const sandbox = { fmtDateTime: (v) => '@' + v }
+    vm.createContext(sandbox)
+    vm.runInContext(m[0], sandbox)
+    const auto = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-09T12:00:00Z', autoRenewable: true, level: 'warn' } })
+    ok(auto && auto.danger === false && auto.text.includes('会自动续期') && auto.text.includes('@2026-12-09T12:00:00Z'), '可自动续：普通色 + 具体日期', auto && auto.text)
+    const manual = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false, level: 'urgent' } })
+    ok(manual && manual.danger === true && manual.text.includes('必须在') && manual.text.includes('重新登录'), '必须重登：红字 + 具体日期', manual && manual.text)
+    ok(sandbox.tokenDeadlineLine({}) === null, '没有到期信息时不出这一行')
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
