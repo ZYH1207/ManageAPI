@@ -2037,6 +2037,97 @@ export function modelMergeView(db, official = null) {
   }
 }
 
+// ------------------------------------------------------ 插件 provider 用哪把 Key
+
+/**
+ * 规范化「插件自动注册的那条 provider 用哪些 Key」。
+ *
+ * 存的是 Key 的 **id**（不是明文）：一把 Key 能当普通 OpenAI 兼容 provider 用，
+ * 每把 Key 自己又有模型范围（modelAccess），所以「选哪几把」同时决定了
+ * 插件那条 provider 会输出哪些模型。多选时每把各写一条 provider。
+ *
+ * 兼容旧单值字段 `nativeProviderKeyId`（读时并入数组）。
+ */
+export function normalizeNativeProviderKeyIds(raw, legacySingle) {
+  const list = []
+  const push = (value) => {
+    const id = value === null || value === undefined ? '' : String(value).trim()
+    if (!id) return
+    if (!list.includes(id)) list.push(id)   // 去重保序
+  }
+  if (Array.isArray(raw)) for (const item of raw) push(item)
+  else push(raw)
+  push(legacySingle)
+  return list
+}
+
+/**
+ * 实际生效的 Key id 列表。
+ * 设置里的 id 若已被删/禁用就跳过；一个都不剩 → 自动挑第一把可用 Key（与旧行为一致）。
+ */
+export function resolveNativeProviderKeyIds(settings) {
+  const keys = Array.isArray(settings?.gateway?.keys) ? settings.gateway.keys : []
+  const wanted = normalizeNativeProviderKeyIds(settings?.nativeProviderKeyIds, settings?.nativeProviderKeyId)
+  const picked = []
+  for (const id of wanted) {
+    const hit = keys.find((k) => k && String(k.id) === id && k.enabled !== false)
+    if (hit) picked.push(String(hit.id))
+  }
+  if (picked.length) return picked
+  const first = keys.find((k) => k && k.enabled !== false)
+  return first ? [String(first.id)] : []
+}
+
+/**
+ * 原生 provider 的两种模式：
+ *   per-key  每把 Key 各写一条 provider（模型范围天然按各自权限隔离）
+ *   merged   多把 Key 合并成一条：模型清单取**并集**，但发请求只用「主 Key」
+ *
+ * 硬约束（写在这里免得以后有人以为能绕过）：DSH 一条 provider 只有一个 apiKey，
+ * 所以 merged 也只能是「并集 + 主 Key 发请求」——并集里超出主 Key 权限的模型，
+ * 请求会被网关拒（403/404）。UI 必须把这一点说清。
+ */
+export const NATIVE_PROVIDER_MODES = Object.freeze(['per-key', 'merged'])
+
+export function normalizeNativeProviderMode(value) {
+  const mode = value === null || value === undefined ? '' : String(value).trim()
+  return NATIVE_PROVIDER_MODES.includes(mode) ? mode : 'per-key'
+}
+
+/** merged 模式下真正用来发请求的那把主 Key；未指定/已禁用 → 自动第一把可用。 */
+export function resolveMergedPrimaryKeyId(settings) {
+  const keys = Array.isArray(settings?.gateway?.keys) ? settings.gateway.keys : []
+  const wanted = settings?.nativeProviderMergedKeyId ? String(settings.nativeProviderMergedKeyId) : ''
+  if (wanted) {
+    const hit = keys.find((k) => k && String(k.id) === wanted && k.enabled !== false)
+    if (hit) return String(hit.id)
+  }
+  const first = keys.find((k) => k && k.enabled !== false)
+  return first ? String(first.id) : null
+}
+
+// ------------------------------------------------ 原生 provider 的名字（键名 / 显示名）
+
+/** profile 里 provider 的键名（`llm-pi-ai.providers[<id>]`），默认 manage-api */
+export const NATIVE_PROVIDER_ID_DEFAULT = 'manage-api'
+/** DSH 里看到的名字 */
+export const NATIVE_PROVIDER_NAME_DEFAULT = 'ManageAPI'
+/** 键名只允许小写字母/数字/连字符，1~40 字符（宿主那边按字符串键用） */
+export const NATIVE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
+export const NATIVE_PROVIDER_NAME_MAX = 40
+
+/** 生效的键名：没设置就用默认（永远回生效值，不回 null） */
+export function resolveNativeProviderId(settings) {
+  const value = settings?.nativeProviderId ? String(settings.nativeProviderId).trim() : ''
+  return NATIVE_PROVIDER_ID_RE.test(value) ? value : NATIVE_PROVIDER_ID_DEFAULT
+}
+
+/** 生效的显示名 */
+export function resolveNativeProviderName(settings) {
+  const value = settings?.nativeProviderName ? String(settings.nativeProviderName).trim() : ''
+  return value && value.length <= NATIVE_PROVIDER_NAME_MAX ? value : NATIVE_PROVIDER_NAME_DEFAULT
+}
+
 // ---------------------------------------------------------- 分组本地别名
 
 /**

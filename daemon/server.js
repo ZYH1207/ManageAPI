@@ -1143,18 +1143,51 @@ async function buildState({ light = false } = {}) {
       }
     })(),
     probeTotal: db.probes.length,
-    gateway: {
+    gateway: (() => {
+      const nativeKeyIds = inv.normalizeNativeProviderKeyIds(db.settings.nativeProviderKeyIds, db.settings.nativeProviderKeyId)
+      const nativeEffectiveIds = inv.resolveNativeProviderKeyIds(db.settings)
+      const nativeMode = inv.normalizeNativeProviderMode(db.settings.nativeProviderMode)
+      // per-key 模式下主 Key 整个概念不生效：不解析、不标记（避免 UI 误显示「已选主 Key」）
+      const mergedPrimaryId = nativeMode === 'merged' ? inv.resolveMergedPrimaryKeyId(db.settings) : null
+      return {
       enabled: Boolean(db.settings.gateway?.enabled),
-      keys: (db.settings.gateway?.keys || []).map((k) => ({
-        id: k.id,
-        name: k.name,
-        key: k.key,
-        enabled: k.enabled,
-        monthlyTokenLimit: k.monthlyTokenLimit ?? null,
-        modelAccess: k.modelAccess || null,
-        note: k.note || '',
-        createdAt: k.createdAt,
-      })),
+      keys: (db.settings.gateway?.keys || []).map((k) => {
+        const access = k.modelAccess || null
+        return {
+          id: k.id,
+          name: k.name,
+          // 明文：面板要能一键复制（这是既有行为，不是本次新增的出口）
+          key: k.key,
+          enabled: k.enabled,
+          monthlyTokenLimit: k.monthlyTokenLimit ?? null,
+          modelAccess: access,
+          // 概要：插件那条 provider 会被这把 Key 的模型范围限制成什么样
+          modelAccessSummary: access && access.enabled
+            ? { enabled: true, models: Array.isArray(access.models) ? access.models.length : 0 }
+            : { enabled: false, models: null },
+          note: k.note || '',
+          createdAt: k.createdAt,
+          // 用户有没有明确勾它（严格：只认设置里的数组）
+          nativeSelected: nativeKeyIds.includes(String(k.id)),
+          // 实际会不会用它（含「空数组时自动挑第一把」的回落）
+          nativeEffective: nativeEffectiveIds.includes(String(k.id)),
+          // merged 模式下，是不是那把负责发请求的主 Key
+          mergedPrimary: Boolean(mergedPrimaryId) && String(k.id) === mergedPrimaryId,
+        }
+      }),
+      // 插件自动注册的 provider 用哪些 Key（只有 id，没有明文）
+      nativeProviderKeyIds: nativeKeyIds,
+      nativeProviderKeyEffectiveIds: nativeEffectiveIds,
+      // 兼容旧的单值口径（老插件读这个）
+      nativeProviderKeyId: nativeKeyIds[0] || null,
+      nativeProviderKeyEffectiveId: nativeEffectiveIds[0] || null,
+      // 输出到 DSH 的那条 provider 叫什么（生效值；没设置就是默认，绝不回 null）
+      nativeProviderId: inv.resolveNativeProviderId(db.settings),
+      nativeProviderName: inv.resolveNativeProviderName(db.settings),
+      // per-key：每把 Key 一条 provider；merged：合并成一条，只有主 Key 发请求
+      nativeProviderMode: nativeMode,
+      nativeProviderMergedKeyId: db.settings.nativeProviderMergedKeyId || null,
+      nativeProviderMergedKeyEffectiveId: mergedPrimaryId,
       // 全局「对外输出」：面板按这个形状回显（缺省 = 全部）
       expose: inv.normalizeGatewayExpose(db.settings.gateway?.expose),
       modelOptions: (() => {
@@ -1195,7 +1228,8 @@ async function buildState({ light = false } = {}) {
             .sort((a, b) => a.name.localeCompare(b.name)),
         }
       })(),
-    },
+      }
+    })(),
     usage,
     // 局域网访问面板：开关在 settings.lanPanel，实际绑没绑在 daemon 侧（lanHook）
     lan: (() => {
@@ -1757,6 +1791,57 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
       fx.manual = false
       db.settings.fx = fx
       db.settings.fxUsdCny = fx.rates.CNY
+    }
+    // 输出到 DSH 的 provider 名字（用户可改）：键名进 profile 的 providers[<id>]，显示名进 DSH 界面。
+    // 键名冲突检测只能在插件侧做（后端看不到 profile 里别人的 provider），这里只管格式。
+    if (ctx.body.nativeProviderId !== undefined) {
+      const value = String(ctx.body.nativeProviderId || '').trim()
+      if (!inv.NATIVE_PROVIDER_ID_RE.test(value)) {
+        throw new HttpError(400, 'provider 键名只能用小写字母/数字/连字符（1~40 个字符，不能以连字符开头）')
+      }
+      db.settings.nativeProviderId = value
+    }
+    if (ctx.body.nativeProviderName !== undefined) {
+      const value = String(ctx.body.nativeProviderName || '').trim()
+      if (!value) throw new HttpError(400, 'provider 显示名不能为空')
+      if (value.length > inv.NATIVE_PROVIDER_NAME_MAX) {
+        throw new HttpError(400, `provider 显示名最多 ${inv.NATIVE_PROVIDER_NAME_MAX} 个字符`)
+      }
+      db.settings.nativeProviderName = value
+    }
+    // 原生 provider 模式：per-key（每把 Key 一条）| merged（合并成一条，用主 Key 发请求）
+    if (ctx.body.nativeProviderMode !== undefined) {
+      const mode = String(ctx.body.nativeProviderMode || '').trim()
+      if (!inv.NATIVE_PROVIDER_MODES.includes(mode)) {
+        throw new HttpError(400, `未知的原生 provider 模式：${ctx.body.nativeProviderMode}（只支持 per-key / merged）`)
+      }
+      db.settings.nativeProviderMode = mode
+    }
+    // 插件自动注册的那条 provider 用哪些 Key（存 id，绝不存明文）。
+    // 多选：每把 Key 各写一条 provider；空数组 = 自动挑第一把可用。
+    if (ctx.body.nativeProviderKeyIds !== undefined || ctx.body.nativeProviderKeyId !== undefined) {
+      const wanted = inv.normalizeNativeProviderKeyIds(ctx.body.nativeProviderKeyIds, ctx.body.nativeProviderKeyId)
+      const keys = Array.isArray(db.settings.gateway?.keys) ? db.settings.gateway.keys : []
+      const missing = wanted.filter((id) => !keys.some((k) => k && String(k.id) === id))
+      if (missing.length) throw new HttpError(400, `没有这把 Key：${missing.join(', ')}`)
+      db.settings.nativeProviderKeyIds = wanted
+      // 旧单值字段一起维护，老客户端/老插件读它也能对
+      db.settings.nativeProviderKeyId = wanted[0] || null
+    }
+    // merged 模式的主 Key：只有该模式下才校验与落库；per-key 下按约定忽略，不报错
+    if (ctx.body.nativeProviderMergedKeyId !== undefined) {
+      const mode = inv.normalizeNativeProviderMode(db.settings.nativeProviderMode)
+      if (mode === 'merged') {
+        const raw = ctx.body.nativeProviderMergedKeyId
+        const wanted = raw === null || raw === undefined ? '' : String(raw).trim()
+        if (wanted) {
+          const keys = Array.isArray(db.settings.gateway?.keys) ? db.settings.gateway.keys : []
+          if (!keys.some((k) => k && String(k.id) === wanted)) throw new HttpError(400, `没有这把 Key：${wanted}`)
+          db.settings.nativeProviderMergedKeyId = wanted
+        } else {
+          db.settings.nativeProviderMergedKeyId = null
+        }
+      }
     }
     // 分组别名（整体替换）：只影响展示，不写回 offer.group
     if (ctx.body.groupAliases !== undefined) {
