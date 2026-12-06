@@ -15,6 +15,7 @@ import { recordAttempt, metricsSnapshot } from '../core/store/metrics.js'
 import * as circuit from '../core/gateway/circuit-breaker.js'
 import * as fxLib from '../core/pricing/fx.js'
 import * as inv from '../core/model/inventory.js'
+import * as browserSync from '../core/browser/browser-sync.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -1989,6 +1990,13 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
     }
     throw error
   }
+})
+
+/** 从本机浏览器（Chrome 系 Local Storage）静默同步该站登录态；无登录态时不动现有令牌。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => {
+  const result = await browserSync.syncProviderFromBrowser(ctx.params[0])
+  invalidatePricing(ctx.params[0])
+  return { ...result, state: buildState() }
 })
 
 /** User completes the site's browser login, then explicitly imports its session. */

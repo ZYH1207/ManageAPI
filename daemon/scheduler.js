@@ -85,6 +85,7 @@ export function startProbeScheduler({
   // 账单同步正在跑：翻页慢站一轮要几秒到十几秒，不加锁会被下一分钟的 tick 重入
   let ledgerSyncing = false
   let tokenHealthRunning = false
+  let browserSyncing = false
   // 出口自检正在跑：三个对照目标并发，通常 < 2 秒，但断网时可能卡满超时
   let egressProbing = false
   // 暂停状态只在「翻转」时打一条日志：每分钟刷一条会把日志淹掉
@@ -218,6 +219,53 @@ export function startProbeScheduler({
           }
           ledgerSyncing = false
         }
+
+    // ── 浏览器登录态静默同步 ────────────────────────────────────────
+    // 用户只要在浏览器里登录过该站，令牌就躺在 Chrome 的 Local Storage 里。
+    // 这里只在「本站没有可用令牌 / 24h 内到期 / 上次同步失败」时才真去导入，
+    // 避免每 30 分钟把一个好好的令牌重写一遍。0 = 关闭。
+    if (!browserSyncing) {
+      const rawBrowser = db.settings.browserTokenSyncIntervalMinutes
+      const browserMinutes =
+        rawBrowser === null || rawBrowser === undefined || rawBrowser === ''
+          ? 30
+          : Number(rawBrowser)
+      const lastBrowser = db.browserTokenSyncedAt ? new Date(db.browserTokenSyncedAt).getTime() : 0
+      const browserDue =
+        Number.isFinite(browserMinutes) &&
+        browserMinutes > 0 &&
+        db.providers.length > 0 &&
+        (!lastBrowser || Date.now() - lastBrowser >= browserMinutes * 60000)
+      if (browserDue) {
+        browserSyncing = true
+        try {
+          const { syncProviderFromBrowser } = await import('../core/browser/browser-sync.js')
+          for (const provider of db.providers) {
+            // 已有且还不快过期的令牌不动它：导入会重写一次凭据，没必要
+            const expiresAt = provider.adminTokenExpiresAt ? new Date(provider.adminTokenExpiresAt).getTime() : 0
+            const stale = !provider.adminToken || !expiresAt || expiresAt - Date.now() < 24 * 3600_000
+            const lastFailed = provider.browserSync && provider.browserSync.phase === 'failed'
+            if (!stale && !lastFailed) continue
+            const result = await syncProviderFromBrowser(provider.id)
+            if (result && result.found) {
+              logger.info?.(`[浏览器] ${provider.name || provider.id}：${result.ok ? '已同步' : '同步失败：' + (result.error || '')}`)
+            }
+          }
+        } catch (error) {
+          logger.warn?.(`[浏览器] 同步失败：${error.message}`)
+        } finally {
+          try {
+            await store.mutate((d) => {
+              d.browserTokenSyncedAt = new Date().toISOString()
+              return d
+            })
+          } catch (error) {
+            logger.warn?.(`[浏览器] 记录同步时间失败：${error.message}`)
+          }
+          browserSyncing = false
+        }
+      }
+    }
       }
     }
 

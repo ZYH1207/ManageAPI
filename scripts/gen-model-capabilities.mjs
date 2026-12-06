@@ -27,7 +27,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isOfficialEntry, normalizeModelName } from '../core/model/capability-names.js'
+import { isOfficialEntry, normalizeModelName, MODEL_ALIASES } from '../core/model/capability-names.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const OUT = join(root, 'core', 'model', 'model-capabilities.json')
@@ -75,7 +75,15 @@ async function main() {
       const maxTokens = posInt(entry?.limit?.output)
       const inputs = Array.isArray(entry?.modalities?.input) ? entry.modalities.input.map((x) => String(x).toLowerCase()) : []
       const hasImage = inputs.includes('image')
-      if (contextWindow === null && maxTokens === null && !hasImage) {
+      // 推理能力也是能力：有些模型目录里没给上下文/输出数字，但明确标了 reasoning。
+      const reasoning = entry?.reasoning === true
+      const effortOption = Array.isArray(entry?.reasoning_options)
+        ? entry.reasoning_options.find((opt) => opt && opt.type === 'effort')
+        : null
+      const reasoningEfforts = effortOption && Array.isArray(effortOption.values)
+        ? effortOption.values.map((v) => String(v).trim()).filter(Boolean)
+        : []
+      if (contextWindow === null && maxTokens === null && !hasImage && !reasoning) {
         rejected.noCapability += 1
         continue
       }
@@ -84,17 +92,35 @@ async function main() {
       const key = normalizeModelName(modelId)
       if (!key) continue
       // 同一归一化键可能有多条（不同版本/尾部修饰）：保留信息最全的一条，稳定可复现
-      const score = (contextWindow ? 2 : 0) + (maxTokens ? 1 : 0) + (hasImage ? 4 : 0)
+      const score = (contextWindow ? 2 : 0) + (maxTokens ? 1 : 0) + (hasImage ? 4 : 0) + (reasoning ? 8 : 0)
       const prev = models[key]
-      const prevScore = prev ? (prev.contextWindow ? 2 : 0) + (prev.maxTokens ? 1 : 0) + (prev.inputModalities ? 4 : 0) : -1
+      const prevScore = prev
+        ? (prev.contextWindow ? 2 : 0) + (prev.maxTokens ? 1 : 0) + (prev.inputModalities ? 4 : 0) + (prev.reasoning ? 8 : 0)
+        : -1
       if (prev && prevScore >= score) continue
       const record = { provider: providerId, modelId, source: 'models.dev' }
       if (contextWindow) record.contextWindow = contextWindow
       if (maxTokens) record.maxTokens = maxTokens
       if (hasImage) record.inputModalities = ['text', 'image']
+      // 推理：true 表示目录明确声明支持；efforts 只在目录给了可选项时才写，
+      // 没有可选项（只有 toggle）就不写 —— 宿主声明档位必须有确切的 id。
+      if (reasoning) record.reasoning = true
+      if (reasoningEfforts.length) record.reasoningEfforts = reasoningEfforts
       if (lastUpdated) record.lastUpdated = lastUpdated
       models[key] = record
     }
+  }
+
+  // 显式别名（k3 → kimi-k3）：把官方条目原样复制一份、键换成站点写法。
+  // 只在目标确实存在时才写，绝不凭别名去猜一条不存在的官方条目；
+  // `aliasOf` / `aliasSource` 让 JSON 自己说清这份数字是从哪来的。
+  for (const [alias, spec] of Object.entries(MODEL_ALIASES)) {
+    const targetKey = normalizeModelName(spec.target)
+    const target = models[targetKey]
+    if (!target) continue
+    const aliasKey = normalizeModelName(alias)
+    if (!aliasKey || models[aliasKey]) continue
+    models[aliasKey] = { ...target, aliasOf: targetKey, aliasSource: String(spec.source || 'alias') }
   }
 
   // 键排序后写出，保证逐字可复现

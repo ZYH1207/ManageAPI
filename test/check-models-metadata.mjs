@@ -267,9 +267,46 @@ console.log('\n[H3] 「厂名前缀 + 数字」之间差一个分隔符也算同
     'qwen-3.8-max（站写法）命中官方 qwen3-8-max', JSON.stringify(siteStyle))
   const officialStyle = shapeModelEntry({ id: 'qwen3.8-max', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
   ok(officialStyle.context_window === 1000000, 'qwen3.8-max（官方写法）仍命中')
-  // 只差分隔符才兼容：缩写 k3 不能因为归一化被认成 kimi-k3
-  const abbrev = shapeModelEntry({ id: 'k3', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
-  ok(abbrev.context_window === undefined && abbrev.capability_source === undefined, '缩写 k3 不会被误配成 kimi-k3', JSON.stringify(abbrev))
+  // 只差分隔符才兼容：k3.1 是另一个模型，不能被 k3 的别名吃掉
+  const k31 = shapeModelEntry({ id: 'k3.1', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(k31.context_window === undefined && k31.capability_source === undefined, 'k3.1 不会被当成 k3', JSON.stringify(k31))
+}
+
+console.log('\n[H4] 显式别名：只认整名精确匹配')
+{
+  const emptyFacts = new Map()
+  const metaCtx = { displayNames: new Map(), visionModels: new Set(), modelFacts: emptyFacts }
+  const k3 = shapeModelEntry({ id: 'k3', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(k3.context_window === 1048576 && k3.max_tokens === 1048576 && k3.capability_source === 'catalog',
+    'k3 精确命中 kimi-k3 的能力（1048576）', JSON.stringify(k3))
+  ok(Array.isArray(k3.input_modalities) && k3.input_modalities.includes('image'), 'k3 继承 kimi-k3 的图片能力')
+  const upper = shapeModelEntry({ id: 'K3', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(upper.context_window === 1048576, 'K3（大写）同样命中（归一化后整名相等）')
+  // deepseek-4.1-flash：官方只有 v4 系，没有 4.1。版本不同不许套用，必须仍是未知。
+  const ds = shapeModelEntry({ id: 'deepseek-4.1-flash', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(ds.context_window === undefined && ds.max_tokens === undefined && ds.capability_source === undefined,
+    'deepseek-4.1-flash 仍未命中（不拿 v4 的数字冒充 4.1）', JSON.stringify(ds))
+}
+
+console.log('\n[H5] 推理能力：目录写明才写，档位只写确切的 id')
+{
+  const emptyFacts = new Map()
+  const metaCtx = { displayNames: new Map(), visionModels: new Set(), modelFacts: emptyFacts }
+  const ds = shapeModelEntry({ id: 'deepseek-v4-flash', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(ds.reasoning === true, 'deepseek-v4-flash 行带 reasoning:true', JSON.stringify(ds))
+  ok(Array.isArray(ds.reasoning_efforts) && ds.reasoning_efforts.join(',') === 'low,high,max',
+    'deepseek-v4-flash 行带 reasoning_efforts=low,high,max', JSON.stringify(ds.reasoning_efforts))
+  // 目录里 reasoning:true 但没给档位选项的模型：只写能力事实，不写档位
+  const noEff = shapeModelEntry({ id: 'qwen3.6-35b-a3b', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(noEff.reasoning === true && noEff.reasoning_efforts === undefined,
+    '没有档位 id 的模型只写 reasoning:true，不写档位（宿主据此不声明档位）', JSON.stringify(noEff))
+  // 目录明确没有 reasoning 的模型：两个字段都不该出现
+  const plain = shapeModelEntry({ id: 'gpt-4o', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(plain.reasoning === undefined && plain.reasoning_efforts === undefined,
+    '目录没写 reasoning 的模型不写这两个字段（不标假能力）', JSON.stringify(plain))
+  // 目录里完全没有的模型：同样不写
+  const unknown = shapeModelEntry({ id: 'deepseek-4.1-flash', providers: 1, healthy: 1 }, { ownedBy: 'manage-api', metaCtx })
+  ok(unknown.reasoning === undefined, '目录里没有的模型不写 reasoning', JSON.stringify(unknown))
 }
 
 console.log(`\n${fails === 0 ? '全部通过 ✓' : `失败 ${fails} 项 ✗`}`)
