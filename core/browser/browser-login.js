@@ -30,6 +30,61 @@ const inflight = new Set()
 const nowIso = () => new Date().toISOString()
 
 /**
+ * 可中止记录：providerId → { cancelled, close }。
+ *
+ * 用户实测（2026-12-06）：空密码误点「后台登录」，它转起来之后**没有任何取消方式**
+ * （未标注的站要等 Turnstile 最多 60 秒 + 15 秒兜底，交人接管最长 5 分钟）。
+ * 这里记住每一轮的「关闭」能力：取消时置 cancelled 并立刻关掉那个 Chrome，
+ * 阻塞中的 CDP 调用随之抛错，长流程在下一个检查点收尾。
+ */
+const aborts = new Map()
+
+/** 取消标记：命中就抛 BROWSER_LOGIN_CANCELLED（所有等待循环每轮调一次） */
+function throwIfCancelled(providerId) {
+  if (aborts.get(providerId)?.cancelled) {
+    const error = new Error('你点了取消')
+    error.code = 'BROWSER_LOGIN_CANCELLED'
+    throw error
+  }
+}
+
+function cancelledError() {
+  const error = new Error('你点了取消')
+  error.code = 'BROWSER_LOGIN_CANCELLED'
+  return error
+}
+
+/**
+ * 让一次「可能永远不返回」的驱动调用也认得取消。
+ *
+ * 只关浏览器不够：真实 CDP 会跟着抛错，但假驱动/卡在页面里的等待不会。
+ * 所以哪个 promise 先到就算哪个——取消信号一到，立刻抛 BROWSER_LOGIN_CANCELLED。
+ */
+function raceCancel(providerId, promise) {
+  const rec = aborts.get(providerId)
+  if (!rec || !rec.signal) return promise
+  return Promise.race([promise, rec.signal.then(() => { throw cancelledError() })])
+}
+
+/**
+ * 取消这个站正在跑的后台登录（立刻关掉它的 Chrome）。
+ * @returns {Promise<boolean>} 没有在跑 → false，路由据此回 404
+ */
+export async function cancelBrowserLogin(providerId) {
+  const rec = aborts.get(providerId)
+  if (!rec) return false
+  rec.cancelled = true
+  // 先放行「取消信号」：卡在等表单 / 等 Turnstile / 接管轮询里的那次 await 会立刻抛错收尾，
+  // 不用等它自己超时（真实 Chrome 关掉也会抛错，两条路任一条先到都算取消）
+  try { rec.release?.() } catch { /* 信号放不出去也要继续关浏览器 */ }
+  // 从交接集合里摘掉：否则 finally 会把这次当成「窗口留给人」，不回收也不写 cancelled
+  handoffs.delete(providerId)
+  // 再关浏览器：真机上这是「窗口立刻消失」的那一下
+  try { await rec.close?.() } catch { /* 关不掉也要让流程继续收尾 */ }
+  return true
+}
+
+/**
  * 只能由人过的验证码。库里已标注过这类（provider.captchaKind）就别再探一遍：
  * 用户实测 2026-12-06，codexpert 明明标着 image，运行时却探测成 none，于是它去等
  * Turnstile 等了 60 秒（面板一直转），窗口还被我 park 在屏幕外——用户原话
@@ -55,6 +110,7 @@ async function detectCaptchaKind(driver, options = {}) {
   const deadline = Date.now() + budget
   let last = { type: 'none', challenge: '' }
   for (;;) {
+    throwIfCancelled(options.providerId)
     last = (await driver.captchaType?.().catch(() => null)) || last
     if (last && last.type && last.type !== 'none') return last
     if (Date.now() >= deadline) return last || { type: 'none', challenge: '' }
@@ -374,27 +430,60 @@ async function realDriver(context) {
     onPhase?.('navigating')
     await cdp.navigate(loginUrl)
     onPhase?.('waiting-form')
-    let form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
-    if (!form.ok) {
-      // SPA 站可能没有 /login 路由（404/空白）：退回站点根，再点页面里的登录入口
-      await cdp.navigate(`${new URL(loginUrl).origin}/`)
-      form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+    // 已知要人过验证的站：窗口反正是给他的，只花很少时间等表单（默认 8 秒），
+    // 拿不到也照样交人——用户实测 codexpert 标着 image，却在这里等 30+30 秒，
+    // 面板一直转、窗口还藏在屏幕外（原话「既然标了需人工辅助，那还磨蹭啥」）。
+    const knownCaptcha = String(options.__knownCaptcha || '')
+    const knownFormTimeout = (() => {
+      const env = Number(process.env.MANAGE_API_KNOWN_FORM_TIMEOUT_MS)
+      const wanted = Number(options.knownFormTimeoutMs) > 0
+        ? Number(options.knownFormTimeoutMs)
+        : (Number.isFinite(env) && env > 0 ? env : 8000)
+      return wanted
+    })()
+    // 从启动到交人的硬上限（默认 15 秒）：表单预算永远不超过它
+    const budgetLeftMs = () => {
+      const budget = Number(options.preHandoffBudgetMs) > 0 ? Number(options.preHandoffBudgetMs) : 15000
+      const startedAt = Number(options.__startedAt) > 0 ? Number(options.__startedAt) : Date.now()
+      return Math.max(1500, budget - (Date.now() - startedAt))
     }
-    if (!form.ok) {
+    let form
+    if (knownCaptcha) {
+      const startedFormAt = Date.now()
+      form = await ensureLoginForm(cdp, { timeoutMs: Math.min(knownFormTimeout, budgetLeftMs()) })
+      if (!form.ok) {
+        // 只给一次「退回站点根再找」的机会，而且必须还在总预算内
+        const left = Math.min(knownFormTimeout + 2000 - (Date.now() - startedFormAt), budgetLeftMs())
+        if (left > 500) {
+          try { await cdp.navigate(`${new URL(loginUrl).origin}/`) } catch { /* 根页打不开就算了 */ }
+          form = await ensureLoginForm(cdp, { timeoutMs: Math.min(left, 5000) })
+        }
+      }
+    } else {
+      form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+      if (!form.ok) {
+        // SPA 站可能没有 /login 路由（404/空白）：退回站点根，再点页面里的登录入口
+        await cdp.navigate(`${new URL(loginUrl).origin}/`)
+        form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+      }
+    }
+    const guard = startTitleGuard(cdp, provider.name || provider.id)
+    if (!form.ok && !knownCaptcha) {
       return {
         async readTokens() { return null },
         async fillAndSubmit() { return { ok: false, reason: form.reason } },
         async waitTurnstile() { return { ok: false, reason: '未找到登录表单，未进入验证码阶段' } },
-        async close() { cdp?.close(); await launched.close() },
+        async formState() { return { ok: false, reason: form.reason || null } },
+        async close() { try { guard.stop() } catch { /* 已停 */ } cdp?.close(); await launched.close() },
       }
     }
-    const guard = startTitleGuard(cdp, provider.name || provider.id)
     // 只有显式要求「一开始就可见」才把窗口挪出来。默认静默：
     // 能自动过的站（Turnstile 等）全程不该有窗口闪一下，需要人时才由 takeOver 的 reveal 弹出。
     if (showWindow) {
       try { await cdp.revealWindow({ pid: launched.pid || null }) } catch { /* 挪不动就留在屏幕外 */ }
     }
     return {
+      async formState() { return { ok: Boolean(form.ok), reason: form.reason || null } },
       async captchaType() {
         try {
           const raw = await cdp.evaluate(CAPTCHA_TYPE_SCRIPT)
@@ -573,8 +662,12 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     // 抓到令牌后要标记：finally 里不许再写失败现场（截图/URL/文本），
     // 否则记录会变成 phase=captured 却挂着「请先完成人机检验」的旧页面文本（实测踩过）
     let captured = false
+    let cancelled = false
     try {
       while (Date.now() < deadline) {
+        // 用户点「取消」：立刻停轮询，不再写任何令牌/成功记录
+        if (aborts.get(providerId)?.cancelled) { cancelled = true; break }
+        throwIfCancelled(providerId)
         // 验证码通过后自动补点提交（人工只负责过验证，不必再自己点登录）
         if (submitTries < maxRetries && Date.now() - lastCheck >= retryMs) {
           lastCheck = Date.now()
@@ -587,7 +680,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           } catch { /* 补点失败不影响主循环 */ }
         }
         let found = null
-        try { found = await driver.readTokens() } catch { found = null }
+        try { found = await raceCancel(providerId, driver.readTokens()) } catch { found = null }
         // 页面里可能还留着登录前的旧令牌：与库里相同就不算「登录成功」，继续等
         if (found && found.tokens && found.tokens.accessToken
           && existing && existing.tokens && existing.tokens.accessToken
@@ -632,7 +725,34 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
         try { options.logger?.info?.('[后台登录] 接管轮询', { leftMs: deadline - Date.now() }) } catch { /* ignore */ }
         await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
       }
-    } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
+    } catch (error) {
+      // 取消会关掉 Chrome，正在跑的 CDP 调用随之抛错——那也是取消，不是失败
+      if (aborts.get(providerId)?.cancelled || (error && error.code === 'BROWSER_LOGIN_CANCELLED')) cancelled = true
+      /* 后台捡不到就算了，用户还能点「去验证」 */
+    } finally {
+      // 取消：不抓失败现场，只把记录落成 cancelled（令牌一个字节没动）
+      if (cancelled) {
+        try {
+          await mutate((live) => {
+            const p = (live.providers || []).find((x) => x && x.id === providerId)
+            if (!p) return
+            p.browserLogin = {
+              at: nowIso(),
+              phase: 'cancelled',
+              captchaType: captchaType || null,
+              closed: true,
+              debugShot: null,
+              debugUrl: null,
+              debugText: null,
+            }
+          })
+        } catch { /* 记不下来也不影响关窗 */ }
+        try { options.logger?.info?.('[后台登录] 接管被取消', { providerId }) } catch { /* ignore */ }
+        try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
+        handoffs.delete(providerId)
+        aborts.delete(providerId)
+        return
+      }
       // 失败才留现场（截图 + URL + 可见文本）；成功就把旧现场清掉，别让记录自相矛盾
       try {
         const dbg = captured ? null : await driver.debugShot?.()
@@ -694,6 +814,8 @@ export async function runBrowserLogin(providerId, options = {}) {
     throw error
   }
   inflight.add(providerId)
+  // 记录起点：已知需人工的站要在「启动 → 交人」之间卡一个硬上限（默认 15 秒）
+  if (!(Number(options.__startedAt) > 0)) options.__startedAt = Date.now()
   let driver = null
   try {
     const db = await readDb()
@@ -749,6 +871,15 @@ export async function runBrowserLogin(providerId, options = {}) {
       options,
     })
     if (!driver) throw new Error('浏览器驱动不可用')
+    // 注册「可中止」记录：取消时它负责放行取消信号 + 关掉这个 Chrome
+    let releaseCancel = null
+    const cancelSignal = new Promise((resolve) => { releaseCancel = resolve })
+    aborts.set(providerId, {
+      cancelled: false,
+      signal: cancelSignal,
+      release: releaseCancel,
+      close: async () => { try { await driver.close?.() } catch { /* 关不掉也要让流程收尾 */ } },
+    })
 
     const adopt = async (tokens, reason) => {
       const current = await importProviderSession(providerId, {
@@ -812,6 +943,10 @@ export async function runBrowserLogin(providerId, options = {}) {
     //    直接把窗口给他并填好账号密码。用户实测：标着 image 却在运行时探成 none，
     //    于是白等 60 秒 Turnstile，窗口还被我 park 在屏幕外，得他自己拖回来。
     if (knownHard && HARD_CAPTCHA_KINDS.has(knownHard)) {
+      throwIfCancelled(providerId)
+      const formState = (await driver.formState?.().catch(() => null)) || { ok: false, reason: null }
+      // 尽力填一次：表单没渲染出来也算填过（页面可能晚一点出来、用户也能自己补），
+      // 但绝不为了等表单把交人拖后——这条路径的窗口反正是给他的
       const submittedEarly = await driver.fillAndSubmit(credential.user, credential.password).catch(() => ({ ok: false }))
       try {
         await mutate((live) => {
@@ -824,9 +959,12 @@ export async function runBrowserLogin(providerId, options = {}) {
         captchaKind: knownHard,
         filled: Boolean(submittedEarly && submittedEarly.ok),
       })
+      // 可量化：下次核对「标注了 image 还是等 60 秒」时直接看这两个数
+      const elapsedMs = Date.now() - (Number(options.__startedAt) || Date.now())
+      options.logger?.info?.('[后台登录] 已知需人工，交人耗时', { ms: elapsedMs, form: formState.ok ? 'ok' : 'missing' })
       return await takeOver({
         reason: `captcha-known-${knownHard}`,
-        detail: `这个站上次就确认要人工过${CAPTCHA_LABEL[knownHard] || '人机验证'}，已经直接给你打开窗口并填好账号密码`,
+        detail: `这个站上次就确认要人工过${CAPTCHA_LABEL[knownHard] || '人机验证'}，已经直接给你打开窗口，账号密码已尽力填好`,
         captchaType: knownHard,
         driver,
         providerId,
@@ -837,7 +975,7 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     // 4) 没标注过的站才探测。SPA 的验证码组件是异步渲染的，一次读往往就是 none
     //    （codexpert 实测），给它几秒再下结论
-    const captcha = await detectCaptchaKind(driver, options)
+    const captcha = await detectCaptchaKind(driver, { ...options, providerId })
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     // 一旦发现这个站登录要人机验证，就记下来：判档时「有账号密码」不能算自动
     if (captcha.type && captcha.type !== 'none') {
@@ -858,7 +996,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       return await manual('captcha-image', '这个站是图片/点选验证：请在弹出的窗口里完成，完成后会自动读取令牌')
     }
 
-    const submitted = await driver.fillAndSubmit(credential.user, credential.password)
+    const submitted = await raceCancel(providerId, driver.fillAndSubmit(credential.user, credential.password))
     if (!submitted || !submitted.ok) {
       const why = (submitted && submitted.reason) || 'form-not-found-after-wait'
       const known = ['form-not-found-after-wait', 'login-click-missing'].includes(why) ? why : 'form-not-found-after-wait'
@@ -869,10 +1007,10 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     if (captcha.type === 'altcha') {
       // ALTCHA 是纯计算题：程序自己算 proof-of-work，算不出来才交人
-      const solved = await driver.solveAltcha?.(captcha.challenge)
+      const solved = await raceCancel(providerId, driver.solveAltcha?.(captcha.challenge))
       if (!solved || !solved.ok) return await manual('altcha-failed', 'ALTCHA 自算没成功：请在弹出的窗口里手动完成一次')
     } else if (captcha.type === 'turnstile' || captcha.type === 'none') {
-      const turnstile = await driver.waitTurnstile(options.turnstileTimeoutMs || 60000)
+      const turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000))
       if (!turnstile.ok) {
         const why = turnstile.reason === 'turnstile-interactive' ? 'turnstile-interactive' : 'turnstile-timeout'
         return await manual(why, why === 'turnstile-interactive'
@@ -890,6 +1028,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       const mainRetryMs = Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) : 5000
       const mainMaxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
       while (Date.now() < quickDeadline) {
+        throwIfCancelled(providerId)
         // 验证码已通过但仍无令牌 → 自动补点提交（人工只过验证，不用再点登录）
         if (mainSubmitTries < mainMaxRetries && Date.now() - mainLastCheck >= mainRetryMs) {
           mainLastCheck = Date.now()
@@ -901,7 +1040,7 @@ export async function runBrowserLogin(providerId, options = {}) {
             }
           } catch { /* 补点失败继续等 */ }
         }
-        quick = await driver.readTokens().catch(() => null)
+        quick = await raceCancel(providerId, driver.readTokens()).catch(() => null)
         if (quick && quick.tokens && quick.tokens.accessToken) break
         await new Promise((resolve) => setTimeout(resolve, 1000))
       }
@@ -940,7 +1079,8 @@ export async function runBrowserLogin(providerId, options = {}) {
     const after = await (async () => {
       const deadline = Date.now() + (options.loginTimeoutMs || 60000)
       while (Date.now() < deadline) {
-        const found = await driver.readTokens()
+        throwIfCancelled(providerId)
+        const found = await raceCancel(providerId, driver.readTokens())
         if (found && found.tokens && found.tokens.accessToken
           && String(found.tokens.accessToken) !== String(existing && existing.tokens && existing.tokens.accessToken)) {
           return found
@@ -973,6 +1113,20 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     return done
   } catch (error) {
+    // 取消不是失败：一个字节都不写库（令牌/到期时间保持原样），只回报 cancelled
+    const cancelled = Boolean((error && error.code === 'BROWSER_LOGIN_CANCELLED') || aborts.get(providerId)?.cancelled)
+    if (cancelled) {
+      options.__phase = 'cancelled'
+      try { options.logger?.info?.('[后台登录] 已取消', { providerId }) } catch { /* ignore */ }
+      return {
+        phase: 'cancelled',
+        reason: 'cancelled',
+        captchaType: options.__captchaType || null,
+        expiresAt: null,
+        chain: null,
+        detail: '你点了取消，已关掉后台浏览器（没有改动任何令牌）',
+      }
+    }
     const message = String(error && error.message ? error.message : error)
     const captcha = isCaptchaError(message)
     options.__phase = 'failed'
@@ -1011,6 +1165,8 @@ export async function runBrowserLogin(providerId, options = {}) {
       } catch { /* 扫不掉也不影响结果 */ }
     }
     inflight.delete(providerId)
+    // 交人接管时窗口还留着，可中止记录要留到接管结束（用户那时点取消也要能关掉窗口）
+    if (!handoffs.has(providerId)) aborts.delete(providerId)
   }
 }
 
@@ -1018,4 +1174,5 @@ export async function runBrowserLogin(providerId, options = {}) {
 export function resetBrowserLoginsForTest() {
   inflight.clear()
   handoffs.clear()
+  aborts.clear()
 }
