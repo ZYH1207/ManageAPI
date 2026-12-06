@@ -2056,7 +2056,11 @@ function renewAndProbe(providerId) {
 route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => {
   const result = await browserSync.syncProviderFromBrowser(ctx.params[0])
   invalidatePricing(ctx.params[0])
-  if (result && result.found) renewAndProbe(ctx.params[0])
+  if (result && result.found) {
+    renewAndProbe(ctx.params[0])
+    // 浏览器同步成功：异步识别验证码类型（只填空，不阻塞这次同步）
+    inv.probeCaptchaKindInBackground(ctx.params[0])
+  }
   return { ...result, state: buildState() }
 })
 
@@ -2147,6 +2151,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
   invalidatePricing(ctx.params[0])
   collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
   renewAndProbe(ctx.params[0])
+  // 导入会话后：异步识别验证码类型（只填空，不覆盖用户标注）
+  inv.probeCaptchaKindInBackground(ctx.params[0])
   return buildState()
 })
 
@@ -2199,6 +2205,8 @@ route('POST', /^\/api\/providers$/, async (ctx) => {
   }
   // 建站后异步探一次长期能力（只读浏览器 + 只测 refresh，不登录，不阻塞保存）
   probeLongTermInBackground(created.id)
+  // 建站后异步识别验证码类型（只读 GET 站点配置，只填空，不阻塞保存）
+  inv.probeCaptchaKindInBackground(created.id)
   return state
 })
 

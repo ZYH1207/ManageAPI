@@ -19,6 +19,8 @@ import * as providers from './providers.js'
 // 站点短码：与 store.js 的迁移共用同一份实现（独立文件避免 import 成环）
 import { slugifyProviderName, providerSlugOf, ensureProviderSlugs, SLUG_RE } from './provider-slug.js'
 export { slugifyProviderName, providerSlugOf, ensureProviderSlugs } from './provider-slug.js'
+// 验证码类型只读探测（建站/导入/同步后异步调用，实现在出站请求层）
+export { probeCaptchaKind } from './providers.js'
 import { parseProviderSession, validateProviderSession } from './provider-session.js'
 import {
   ensureEmptyEvents,
@@ -3175,6 +3177,53 @@ export async function backfillCaptchaKind({ logger } = {}) {
   }
   if (updated) logger?.info?.(`[验证码类型] 回填 ${updated} 个已知站`)
   return { updated }
+}
+
+/**
+ * 新站自动识别验证码类型：只读 GET 站点配置，异步跑、不阻塞建站/导入/同步。
+ * 只填 captchaKind 为空的站——用户手动标注永远优先，绝不覆盖。
+ * 探测不到（404 / 超时 / 非 JSON）就留空，等用户自己标，不猜。
+ */
+export async function probeAndFillCaptchaKind(providerId, { logger, timeoutMs } = {}) {
+  const db = await readDb()
+  const p = (db.providers || []).find((x) => x && x.id === providerId)
+  if (!p) return { updated: 0, skipped: 'not-found' }
+  if (p.captchaKind) return { updated: 0, skipped: 'already-set', kind: p.captchaKind }
+  const kind = await providers.probeCaptchaKind({
+    baseUrl: p.baseUrl || p.apiBase || p.siteUrl,
+    apiBase: p.apiBase,
+    siteUrl: p.siteUrl,
+    timeoutMs,
+  })
+  if (!kind) return { updated: 0, skipped: 'undetected' }
+  let updated = 0
+  await mutate((live) => {
+    const target = (live.providers || []).find((x) => x && x.id === providerId)
+    if (!target || target.captchaKind) return
+    target.captchaKind = kind
+    updated = 1
+  })
+  if (updated) logger?.info?.(`[验证码类型] ${p.name || providerId} 自动识别为 ${kind}`)
+  return { updated, kind }
+}
+
+/** 后台异步版：用于建站 / 导入会话 / 浏览器同步成功后，失败只记日志不抛给用户。 */
+export function probeCaptchaKindInBackground(providerId, logger = console) {
+  return probeAndFillCaptchaKind(providerId)
+    .then((r) => r.updated ? logger.info?.(`[验证码类型] ${providerId} → ${r.kind}`) : null)
+    .catch((error) => logger.warn?.(`[验证码类型] ${providerId} 探测失败：${error && error.message ? error.message : error}`))
+}
+
+/** daemon 启动时对 captchaKind 为空的站跑一遍（按站名回填保留作兜底）。并发跑、短超时。 */
+export async function probeAllCaptchaKinds({ logger, timeoutMs = 2500 } = {}) {
+  const db = await readDb()
+  const targets = (db.providers || []).filter((p) => p && !p.captchaKind)
+  const results = await Promise.allSettled(targets.map((p) => probeAndFillCaptchaKind(p.id, { logger, timeoutMs })))
+  const updated = results.filter((r) => r.status === 'fulfilled' && r.value && r.value.updated).length
+  for (const r of results) {
+    if (r.status === 'rejected') logger?.warn?.(`[验证码类型] 启动探测失败：${r.reason && r.reason.message ? r.reason.message : r.reason}`)
+  }
+  return { updated, scanned: targets.length }
 }
 
 export async function backfillLoginUserNames({ logger } = {}) {

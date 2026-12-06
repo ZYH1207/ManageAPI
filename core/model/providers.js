@@ -278,6 +278,52 @@ export async function detectProviderKind({ baseUrl, timeoutMs = 5000, adminToken
 }
 
 /**
+ * 只读探测站点「登录要不要验证码」——新站导入后靠它自动判四档，
+ * 不再只靠已知站名回填（名字匹配只是老站兜底）。
+ *
+ * 口径：
+ *   sub2api      GET /api/v1/settings/public
+ *   one-api/新API GET /api/settings
+ *   turnstile_enabled=true                     → turnstile（后台静默，蓝）
+ *   aliyun_captcha_enabled / tencent_* = true  → image（需人工辅助，黄）
+ *   端点通、JSON 里没有任何验证码字段          → none（完全自动，绿）
+ *   端点不存在 / 超时 / 非 JSON / 被拒          → null（不猜，留空等用户标注）
+ *
+ * 只读、短超时、绝不写库、绝不触发登录。
+ */
+export async function probeCaptchaKind({ baseUrl, siteUrl, apiBase, adminToken = '', timeoutMs = 4000 } = {}) {
+  const origins = []
+  for (const value of [apiBase, baseUrl, siteUrl]) {
+    for (const origin of originCandidates(value || '')) origins.push(origin)
+  }
+  const uniqueOrigins = [...new Set(origins.filter(Boolean))]
+  const paths = ['/api/v1/settings/public', '/api/settings']
+  const truthy = (v) => v === true || v === 1 || v === 'true' || v === '1'
+  const turnstileKeys = ['turnstile_enabled', 'cf_turnstile_enabled', 'enable_turnstile']
+  const imageKeys = ['aliyun_captcha_enabled', 'tencent_captcha_enabled', 'captcha_enabled', 'image_captcha_enabled', 'enable_captcha']
+
+  for (const origin of uniqueOrigins) {
+    for (const path of paths) {
+      let data
+      try {
+        const payload = await requestJson(`${origin}${path}`, { timeoutMs, apiKey: adminToken })
+        data = payload?.data ?? payload
+      } catch {
+        continue // 404 / 超时 / 非 JSON / 401：试下一个，不猜
+      }
+      if (!data || typeof data !== 'object') continue
+      const scopes = [data]
+      if (data.captcha && typeof data.captcha === 'object') scopes.push(data.captcha)
+      const has = (keys) => scopes.some((scope) => keys.some((k) => truthy(scope[k])))
+      if (has(turnstileKeys)) return 'turnstile'
+      if (has(imageKeys)) return 'image'
+      return 'none' // 端点通、是 JSON、没有验证码字段：明确「不需要验证码」
+    }
+  }
+  return null
+}
+
+/**
  * 读站点的「充值汇率」：1 个站内额度单位 = 多少人民币。读不到返回 null。
  *
  * 为什么需要它：中转站按「额度单位」记账（1 单位 = 500000 quota），但 1 单位卖多少

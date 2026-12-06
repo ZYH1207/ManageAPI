@@ -179,6 +179,10 @@ try {
   // 已知站点的验证码类型回填（只填空的，不覆盖用户手动标注）
   const captcha = await inv.backfillCaptchaKind({ logger: console })
   if (captcha.updated > 0) console.log(`[验证码类型] 回填 ${captcha.updated} 个已知站`)
+  // 站名回填只认已知站；新站靠只读 GET 站点配置自动识别（异步、失败只记日志、不阻塞启动）
+  inv.probeAllCaptchaKinds({ logger: console }).then((r) => {
+    if (r.updated > 0) console.log(`[验证码类型] 启动自动识别 ${r.updated} 个站`)
+  }).catch((error) => console.warn('[验证码类型] 启动探测跳过：', error && error.message ? error.message : error))
 } catch (error) { console.warn('[凭据迁移] 跳过：', error && error.message ? error.message : error) }
 
 // 启动时扫一遍「我们起的」孤儿 Chrome（只看我们 profile 目录，绝不动用户日常 Chrome）
