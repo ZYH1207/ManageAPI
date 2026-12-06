@@ -3077,6 +3077,38 @@ export function longTermAction(tier, rootCause, autoLogin) {
 }
 
 /**
+ * 「到期需要你验证一次」的结构化通知：两端通知中心直接渲染，不用各算一套。
+ *
+ * 同一站同一到期周期只会有一条（id 带 cycle）；用户点一下去验证、链续上之后
+ * manualVerifyNeeded 被清掉，这条通知自己就消失——不需要「已读」状态。
+ *
+ * @returns {Array<{id:string, level:'warn', action:'capture-login', providerId:string, title:string, desc:string}>}
+ */
+export function verifyNoticesOf(providers, now = Date.now()) {
+  const out = []
+  for (const p of providers || []) {
+    if (!p || !p.manualVerifyNeeded) continue
+    const mv = p.manualVerifyNeeded
+    const expiresAt = mv.expiresAt ? Date.parse(mv.expiresAt) : NaN
+    const days = Number.isFinite(expiresAt) ? Math.max(0, Math.ceil((expiresAt - now) / 86400000)) : null
+    out.push({
+      id: `verify:${p.id}:${mv.cycle || ''}`,
+      level: 'warn',
+      action: 'capture-login',
+      providerId: p.id,
+      title: `${p.name || p.id} 到期需要你验证一次`,
+      desc: [
+        Number.isFinite(expiresAt) ? `${new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ')} 到期` : '令牌临期',
+        days !== null ? `只剩 ${days} 天` : '',
+        '点一下会在浏览器打开该站，你正常登录（人机验证顺手过）后自动抓回令牌并续期',
+        mv.reason ? `上次失败：${mv.reason}` : '',
+      ].filter(Boolean).join(' · '),
+    })
+  }
+  return out
+}
+
+/**
  * 撞上人机验证时给用户留个标记：卡片上出现「去验证」，通知中心也能看到。
  * 同一到期周期只记一次（cycle = 到期时间），避免每个调度周期都轰炸一遍。
  *
