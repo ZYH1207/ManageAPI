@@ -416,8 +416,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // 后端新口径 reason：already-valid / new-token / timeout 三种说法
   ok(app.includes("reason === 'already-valid'") && app.includes('浏览器登录态已是最新'), 'already-valid：说「已是最新，令牌可用」')
   ok(app.includes("reason === 'new-token'") && app.includes('已抓到新令牌并自动导入'), 'new-token：说「已抓到新令牌并自动导入」')
-  ok(app.includes('只是不能自动续期'), '令牌能用但续期链失败时，如实说明「不能用来自动续期」而不是报失败')
-  ok(app.includes('expiresAt = started.expiresAt || null') && app.includes('const expires = expiresAt || now.adminTokenExpiresAt'), '到期时间优先取后端返回值，缺了才回落本地字段')
+  ok(app.includes('但不能自动续期——到期后请重登一次'), '令牌能用但续期链失败时，如实说明「不能自动续期、到期要重登」而不是报失败')
+  ok(app.includes('expiresAt = started.expiresAt || null') && app.includes('const expiresText = captureExpiryText('), '到期时间优先取后端返回值，缺了才回落本地字段')
   // 详情弹窗的独立「立即同步」快捷入口
   {
     const start = app.indexOf('function openLongTermModal')
@@ -455,6 +455,35 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(capBlock.includes(label), `底部按钮还在：${label}`)
   }
   ok(app.includes("if (providerId) await runCaptureLogin(providerId, actionButton)") || app.includes('runCaptureLogin('), '验证入口仍走 capture-login')
+}
+
+// ── already-valid 文案：必须带到期时间，不许「到期 —」（2026-12）────────
+{
+  ok(app.includes('function captureExpiryText'), '有到期文案助手（解析失败整段不写）')
+  const vm = await import('node:vm')
+  const pick = (name) => new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`).exec(app)
+  const m1 = pick('fmtDateTime')
+  const m2 = pick('captureExpiryText')
+  ok(Boolean(m1 && m2), '两个函数都取得到')
+  if (m1 && m2) {
+    const sandbox = {}
+    vm.createContext(sandbox)
+    vm.runInContext(`${m1[0]}\n${m2[0]}`, sandbox)
+    const good = sandbox.captureExpiryText('2026-12-06T09:37:52.000Z', null)
+    ok(/^（到期 \d{2}-\d{2} \d{2}:\d{2}）$/.test(good), `能解析的时间输出「（到期 MM-DD HH:mm）」（${good}）`)
+    ok(sandbox.captureExpiryText(undefined, null, '') === '', '没有时间时整段不写，不会出现「到期 —」')
+    ok(sandbox.captureExpiryText('not-a-date') === '', '解析失败也不写，不会出现「到期 —」')
+    ok(sandbox.captureExpiryText(null, '2026-12-06T09:37:52.000Z') !== '', '第一个来源缺失时回落下一个来源')
+  }
+  const helperBody = (/function captureExpiryText\([\s\S]*?\n\}/.exec(app) || [''])[0]
+  ok(/Number\.isFinite\(Date\.parse\(value\)\)/.test(helperBody), '助手先判可解析再拼 fmtDateTime（「到期 —」的根因）')
+  ok(app.includes('到期后请重登一次'), '续期链失败时说「到期后请重登一次」')
+  ok(app.includes('已自动续期到'), '续期链成功时说「已自动续期到 X」')
+  ok(app.includes('const chainFailed'), '成功/失败两条文案分开写')
+  ok(!app.includes('当前档位：${badge.label}'), '文案收短后不再拖「当前档位」等尾巴')
+  // 同类的「到期 —」隐患一起收掉
+  ok(!/result\.expiresAt \? `，新到期 \$\{fmtDateTime/.test(app), '续期探测也先判可解析')
+  ok(app.includes('captureExpiryText(result.expiresAt)'), '浏览器同步的到期文案走同一个助手')
 }
 
 console.log('')
