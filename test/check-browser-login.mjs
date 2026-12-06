@@ -458,6 +458,29 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('stop 未生效', `${calls.length} vs ${after}`)
 }
 
+// 11. 接管时窗口真的被搬出来：断言 CDP 三个调用
+{
+  const { Cdp } = cdp
+  const sent = []
+  const fake = Object.create(Cdp.prototype)
+  fake.send = async (method, params) => {
+    sent.push({ method, params })
+    if (method === 'Browser.getWindowForTarget') return { windowId: 77 }
+    return {}
+  }
+  const moved = await fake.revealWindow({ left: 120, top: 120, width: 980, height: 760 })
+  const getWin = sent.find((c) => c.method === 'Browser.getWindowForTarget')
+  const setBounds = sent.find((c) => c.method === 'Browser.setWindowBounds')
+  const front = sent.find((c) => c.method === 'Page.bringToFront')
+  if (moved && getWin) ok('接管时先取 windowId（Browser.getWindowForTarget）')
+  else bad('取 windowId', JSON.stringify(sent.map((c) => c.method)))
+  if (setBounds && setBounds.params.windowId === 77 && setBounds.params.bounds.left === 120 && setBounds.params.bounds.width === 980 && setBounds.params.bounds.windowState === 'normal') {
+    ok('把窗口搬到屏幕中间（setWindowBounds 120,120,980×760）')
+  } else bad('setWindowBounds', JSON.stringify(setBounds))
+  if (front) ok('并置前（Page.bringToFront）')
+  else bad('bringToFront', '没调用')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

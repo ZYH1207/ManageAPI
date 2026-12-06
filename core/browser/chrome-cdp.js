@@ -215,6 +215,10 @@ export class Cdp {
         }, { timeoutMs: 5000 })
       }
       await this.send('Page.bringToFront', {}, { timeoutMs: 5000 })
+      // macOS：再激活一次 App，保证窗口真的到最前面（open -a 失败不影响主流程）
+      if (process.platform === 'darwin') {
+        try { spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.() } catch { /* 激活失败不致命 */ }
+      }
       return true
     } catch {
       return false
