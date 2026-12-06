@@ -352,11 +352,12 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
 {
   const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   const plan = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: true, platform: 'darwin' })
-  const hiddenOk = plan.cmd === 'open' && plan.hidden === true && plan.args.includes('-gjn') && plan.args.includes('-a')
-  if (hiddenOk) ok('（静默模式）默认隐藏启动：open -gjn -a …（-j 隐藏，判定需要人工时再解隐藏）', plan.args.slice(0, 5).join(' '))
+  // 一律直接 spawn 二进制：open --args 会被已在跑的 Chrome 吞掉，导致没有独立 user-data-dir
+  const hiddenOk = plan.cmd === chromePath && plan.args.some((a) => a.startsWith('--user-data-dir=')) && plan.args.includes('--window-position=-2200,-2200')
+  if (hiddenOk) ok('（静默模式）直接 spawn + 独立 user-data-dir + 窗口甩到屏幕外', plan.args.slice(0, 3).join(' '))
   else bad('隐藏启动参数', JSON.stringify(plan))
   const shown = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: false, platform: 'darwin' })
-  if (shown.cmd === chromePath && !shown.args.includes('-j') && !shown.args.includes('-gjn')) ok('默认可见：直接 spawn Chrome（不含 -j，窗口一定在）')
+  if (shown.cmd === chromePath && shown.args.includes('--window-position=120,120') && shown.args.some((a) => a.startsWith('--user-data-dir='))) ok('可见模式：直接 spawn，窗口落在屏幕中间')
   else bad('非隐藏启动', JSON.stringify(shown))
   const linux = cdp.buildLaunchPlan({ chromePath: '/usr/bin/google-chrome', port: 9444, profile: '/tmp/p', hidden: true, platform: 'linux' })
   if (linux.cmd === '/usr/bin/google-chrome' && !linux.args.includes('-gjn')) ok('非 macOS 不做 open 包装（老实退回直接启动）')
