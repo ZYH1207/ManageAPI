@@ -231,7 +231,9 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 令牌到期语义与通知（原版 web）──────────────────────────────────
 {
   ok(app.includes('function tokenDeadlineLine'), 'web 有到期语义函数 tokenDeadlineLine')
-  ok(app.includes('function tokenDeadlineHtml'), '站点卡挂载了到期文案')
+  // 2026-12 改版：到期结论只留徽章 + 时间 + 档位/原因；「必须在 X 前…」那套长文案
+  // 与 longTerm 根因重复，整段撤掉（卡片与详情都不再各说一遍）
+  ok(!app.includes('tokenDeadlineHtml'), '到期长文案不再内联（只留徽章 + 到期时间）')
   ok(/token:\$\{p\.id\}|`token:\$\{p\.id\}/.test(app) || app.includes('token:${p.id}'), '通知中心有令牌到期条目')
   ok(app.includes('系统会自动续期'), '可自动续的文案在')
   ok(app.includes('前到 Chrome 重新登录该站'), '通知中心写明必须重登（Chrome）')
@@ -307,7 +309,13 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
       ok(sandbox.longTermRootCauseText({}) === '', '老 daemon 没根因字段时不出空行')
     }
   }
-  ok(/根因：\$\{esc\(longTermRootCauseText\(p\)\)\}/.test(app), '站点卡渲染「根因：」一行')
+  // 2026-12 改版：卡片只留一行摘要，根因全文收进「详情」弹窗（openLongTermModal），
+  // 不再在窄列里和 tokenDeadline、续期链、错误原文挤成一堵墙。
+  ok(/根因（卡在哪一环）<\/div><div class="hint" style="color:var\(--manual\)">\$\{esc\(rootCause\)\}/.test(app),
+    '详情弹窗渲染「根因」一区（卡片不再刷屏）')
+  ok(app.includes('function openLongTermModal') && app.includes('function closeLongTermModal'), '「详情」弹窗有开/关函数')
+  ok(html.includes('id="longterm-modal"') && html.includes('id="longterm-modal-body"'), 'index.html 里有详情弹窗容器')
+  ok(app.includes("'longterm-modal'"), 'Esc 能收起详情弹窗')
   ok(app.includes('var(--manual)'), '根因这行用橙色 token 着色')
   ok(/longTermRootCauseText\(p\) \? t\('根因：\{why\}'/.test(app), '到期通知也带根因一句话')
 }
@@ -357,9 +365,36 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(sandbox.renewMethodLabel('browser') === '浏览器登录态' && sandbox.renewMethodLabel('long-lived') === '长期令牌', '方法名翻成人话')
     ok(sandbox.renewChainSummary(null) === '', '没跑过链就不写这一行')
   }
-  ok(/怎么变绿：\$\{esc\(p\.longTerm\.action\)\}/.test(app), '黄/橙站渲染「怎么变绿：<一次动作>」一行（绿站不显示）')
+  // 同样收进详情弹窗：卡片只留「详情」按钮
+  ok(/怎么变绿<\/div><div class="hint" style="color:var\(--accent\)">\$\{esc\(provider\.longTerm\.action\)\}/.test(app),
+    '详情弹窗渲染「怎么变绿」一区（绿站没有 action 就不出这区）')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(/\.badge\.ok\s*\{/.test(css) && /\.badge\.warn\s*\{/.test(css) && /\.badge\.manual\s*\{/.test(css), '三档颜色都在：绿(ok)/黄(warn)/橙(manual)')
+}
+
+// ── 站点卡收敛成一行 + 登录按钮不再卡死（2026-12）────────────────────
+{
+  ok(app.includes('class="lt-summary"'), '站点卡长期验证是一行摘要')
+  ok(app.includes('data-act="open-longterm"'), '摘要行有「详情」按钮（点开看全文）')
+  ok(app.includes('function shortText'), '短原因有截断函数（卡片上不换行）')
+  ok(/data-focus="session"/.test(app) && /data-focus="long-token"/.test(app),
+    '详情弹窗五个入口分开给：账号登录 / 导入登录响应 / 长期令牌')
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(/\.lt-summary \.lt-reason[^{]*\{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/.test(cssNow),
+    '短原因溢出用省略号、不换行')
+  ok(!app.includes('tokenDeadlineHtml'),
+    '到期长文案只留徽章，卡片与详情不各说一遍（不再与 longTerm 打架）')
+
+  // 登录按钮：20 秒硬超时（AbortController）+ finally 恢复，失败原因写进 #token-login-error
+  ok(app.includes('LOGIN_REQUEST_TIMEOUT_MS = 20000'), '登录请求有 20 秒硬超时')
+  ok(/timeoutMs: LOGIN_REQUEST_TIMEOUT_MS/.test(app), '登录请求把超时传给 api()')
+  ok(app.includes('const controller = timeoutMs > 0 ? new AbortController() : null'), 'api() 用 AbortController 实现超时')
+  ok(/submitBtn\.textContent = '登录中…'/.test(app), '提交期间按钮文案换成「登录中…」')
+  ok(/\} finally \{\s*if \(submitBtn\) \{\s*submitBtn\.disabled = false/.test(app),
+    'finally 里恢复按钮（成功/失败/超时/取消都恢复）')
+  ok(app.includes('submitBtn.textContent = originalLabel'), '恢复原按钮文案')
+  ok(app.includes('登录超时：'), '超时原因写进 #token-login-error')
+  ok(app.includes('网络请求失败：'), '网络失败原因写进 #token-login-error')
 }
 
 console.log('')
