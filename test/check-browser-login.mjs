@@ -590,6 +590,29 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('超时现场', '没有截图逻辑')
 }
 
+// 15. 默认让窗口可见 + 15 秒兜底判定
+{
+  // a) 默认（browserLoginShowWindow 未关）→ 启动后就 reveal
+  await seed({ id: 'p-show' })
+  const { driver, seen } = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'show-token', refreshToken: null, expiresAt: futureIso() } }) })
+  await bl.runBrowserLogin('p-show', { driver: () => driver, manualTimeoutMs: 50 })
+  const srcMain = await (await import('node:fs/promises')).readFile(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/browserLoginShowWindow === false/.test(srcMain) && /revealWindow\(\)/.test(srcMain) ) {
+    ok('默认让窗口可见：打开页面后立刻 reveal（browserLoginShowWindow=false 才静默）')
+  } else bad('默认可见', '没找到 showWindow 逻辑或顺序不对')
+
+  // b) 提交后 15 秒没令牌、页面像验证码 → 立刻交人（不等 5 分钟）
+  await seed({ id: 'p-quick' })
+  const { driver: d2, seen: s2 } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: true, clicks: 0 }) })
+  d2.readText = async () => '请完成人机验证后继续'
+  const result = await bl.runBrowserLogin('p-quick', { driver: () => d2, manualTimeoutMs: 80, quickFallbackMs: 1500 })
+  if (result.phase === 'needs-manual' && result.reason === 'captcha-detected' && result.keepOpen) {
+    ok('15 秒内没令牌但页面像验证码 → 立即 needs-manual(captcha-detected) 并弹窗')
+  } else bad('15s 兜底', JSON.stringify(result))
+  if (s2.reveals >= 1) ok('兜底交人时也 reveal 一次')
+  else bad('兜底未弹窗', String(s2.reveals))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

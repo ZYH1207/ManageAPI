@@ -306,6 +306,7 @@ async function realDriver(context) {
       const url = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`)
       return `${url.origin}/login`
     })()
+    options.logger?.info?.('[后台登录] navigate', { site: provider.siteUrl, at: new Date().toISOString() })
     onPhase?.('navigating')
     await cdp.navigate(loginUrl)
     onPhase?.('waiting-form')
@@ -324,6 +325,10 @@ async function realDriver(context) {
       }
     }
     const guard = startTitleGuard(cdp, provider.name || provider.id)
+    // 默认让窗口可见（用户要能看到进展）；settings.browserLoginShowWindow=false 才静默
+    if (!(settings && settings.browserLoginShowWindow === false)) {
+      try { await cdp.revealWindow() } catch { /* 挪不动就留在屏幕外 */ }
+    }
     return {
       async captchaType() {
         try {
@@ -571,6 +576,7 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     // 3) 先认验证码类型，再决定「自动过」还是「交给人」
     const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
+    options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     options.__captchaType = captcha.type
     const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options })
 
@@ -601,6 +607,37 @@ export async function runBrowserLogin(providerId, options = {}) {
         return await manual(why, why === 'turnstile-interactive'
           ? `点了 ${turnstile.clicks || 0} 次 Turnstile，站点仍要求人完成图片/勾选确认`
           : `等了 ${Math.round((options.turnstileTimeoutMs || 60000) / 1000)} 秒、点了 ${turnstile.clicks || 0} 次也没出 token`)
+      }
+    }
+
+    // 兜底判定：提交后 15 秒还没有令牌——页面像验证码就立刻交人，否则提前结束（别干等 5 分钟）
+    {
+      const quickDeadline = Date.now() + (options.quickFallbackMs || 15000)
+      let quick = null
+      while (Date.now() < quickDeadline) {
+        quick = await driver.readTokens().catch(() => null)
+        if (quick && quick.tokens && quick.tokens.accessToken) break
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      if (!(quick && quick.tokens && quick.tokens.accessToken)) {
+        const text = String((await driver.readText?.()) || '')
+        options.logger?.warn?.('[后台登录] 15s 无令牌', { text: text.slice(0, 80) })
+        if (/人机|验证码|验证|verify|captcha|滑块|拖/i.test(text)) {
+          return await manual('captcha-detected', '页面停在验证环节：请在弹出的窗口里完成验证')
+        }
+        const dbg = await driver.debugShot?.().catch(() => null)
+        return {
+          phase: 'needs-manual',
+          reason: 'login-not-completed',
+          captchaType: captcha.type,
+          expiresAt: null,
+          chain: null,
+          keepOpen: false,
+          debugShot: dbg && dbg.debugShot,
+          debugUrl: dbg && dbg.url,
+          debugText: dbg && dbg.text,
+          detail: '提交后 15 秒没有拿到新令牌，也没有检测到验证码环节；已留下 last-error.png 与页面文本供排查',
+        }
       }
     }
 
