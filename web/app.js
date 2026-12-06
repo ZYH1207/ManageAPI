@@ -11918,6 +11918,27 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  if (action === 'cleanup-browsers') {
+    // 轻量确认：这是「关进程」不是「删数据」，一句话说清区别就够了
+    if (!confirm('关闭所有我们起的后台 Chrome 进程？\n\n只关进程，登录会话保留；你自己的 Chrome 不受影响。')) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', '/api/browser/cleanup', {}, null, { timeoutMs: 20000 })
+        const killed = Number(result && result.killed) || 0
+        const line = killed > 0 ? `已关闭 ${killed} 个后台浏览器进程` : '没有需要清理的'
+        setCaptureLoginStatus(line, 'ok')
+        toast(line)
+      } catch (error) {
+        if (error && error.status === 404) {
+          setCaptureLoginStatus('当前网关还没有「清理后台浏览器」这个能力（升级网关后可用）。', 'bad')
+          return
+        }
+        setCaptureLoginStatus(`清理失败：${error && error.message ? error.message : '未知原因'}`, 'bad')
+      }
+    })
+    return
+  }
+
   if (action === 'clear-browser-profile') {
     const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
     if (!providerId) return
