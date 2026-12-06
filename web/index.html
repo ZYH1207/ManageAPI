@@ -1051,6 +1051,20 @@
     </div>
   </div>
 
+  <div id="model-caps-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-model-caps"></div>
+    <div class="modal-panel" style="width:min(880px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3>模型能力覆盖</h3>
+        <button class="ghost" data-act="close-model-caps">关闭</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint" style="margin:0 0 12px">这里的值只影响「模型能力声明」（上下文 / 最大输出 / 图片 / 推理档位），不改路由与计费。留空 = 用官方目录的值；清空整条覆盖 = 回落目录。</p>
+        <div id="model-caps-list"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="login-modal" class="modal" hidden>
     <div class="modal-backdrop" data-act="close-login"></div>
     <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">

@@ -24,7 +24,7 @@ import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
 import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
-import { displayNamesOf, collectVisionModels, collectModelFacts, shapeModelEntry } from '../core/model/models-meta.js'
+import { displayNamesOf, collectVisionModels, collectModelFacts, shapeModelEntry, sanitizeModelOverrides, modelMetaFor } from '../core/model/models-meta.js'
 import {
   classifyFailure,
   trafficDelta,
@@ -1695,6 +1695,38 @@ route('GET', /^\/api\/activity\/stream$/, async (ctx) => {
   return undefined // 已经自己写完了，别再让上层 json()
 })
 
+/**
+ * 模型能力清单：给「模型能力」编辑面板用。
+ *
+ * 与 `/v1/models` 同一套计算（同一份 displayNames/vision/facts/overrides），
+ * 所以面板看到的就是客户端会拿到的值；`overrides` 单独给出，供面板回显「覆盖中」。
+ */
+route('GET', /^\/api\/model-capabilities$/, async () => {
+  const db = await store.readDbCached()
+  const metaCtx = {
+    displayNames: displayNamesOf(db.offers || []),
+    visionModels: collectVisionModels(db),
+    modelFacts: collectModelFacts(db),
+    modelOverrides: sanitizeModelOverrides(db.settings.modelOverrides),
+  }
+  const ids = [...new Set((db.offers || []).map((o) => o && o.modelKey).filter(Boolean))].sort()
+  return {
+    models: ids.map((id) => {
+      const meta = modelMetaFor(id, metaCtx)
+      return {
+        id,
+        name: meta.name || id,
+        contextWindow: meta.context_window ?? null,
+        maxTokens: meta.max_tokens ?? null,
+        inputModalities: Array.isArray(meta.input_modalities) ? meta.input_modalities : null,
+        reasoningEfforts: Array.isArray(meta.reasoning_efforts) ? meta.reasoning_efforts : meta.reasoning === true ? [] : null,
+        source: meta.capability_source || 'unknown',
+      }
+    }),
+    overrides: metaCtx.modelOverrides,
+  }
+})
+
 route('PATCH', /^\/api\/settings$/, async (ctx) => {
   let lanPanelAfter = null
   await store.mutate(async (db) => {
@@ -1712,6 +1744,13 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
       fx.manual = false
       db.settings.fx = fx
       db.settings.fxUsdCny = fx.rates.CNY
+    }
+    if (ctx.body.modelOverrides !== undefined) {
+      // 只影响展示/声明，不碰路由与计费；非法值在清洗时丢弃而不是整单拒绝
+      if (ctx.body.modelOverrides !== null && (typeof ctx.body.modelOverrides !== 'object' || Array.isArray(ctx.body.modelOverrides))) {
+        throw new HttpError(400, 'modelOverrides 必须是对象')
+      }
+      db.settings.modelOverrides = sanitizeModelOverrides(ctx.body.modelOverrides || {})
     }
     if (blendInputWeight !== undefined) {
       const v = Number(blendInputWeight)
@@ -8002,6 +8041,8 @@ async function handleProxy(req, res, url) {
       displayNames: displayNamesOf([...split.paid, ...split.free]),
       visionModels: collectVisionModels(db),
       modelFacts: collectModelFacts(db),
+      // 手动覆盖最优先（用户改过的就是事实），读时清洗，坏值不影响出清单
+      modelOverrides: sanitizeModelOverrides(db.settings.modelOverrides),
     }
     const shape = (m, ownedBy, prefix = '') => shapeModelEntry(m, { ownedBy, prefix, metaCtx })
 

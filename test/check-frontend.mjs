@@ -189,6 +189,45 @@ ok(/\.price-drift-dot[^{]*\{[^}]*\}/.test(app) || app.includes('price-drift-dot'
 ok(/refreshDriftMarks\(\)/.test(app) && /days=7/.test(app), '小点用 7 天窗口刷新（与列表 30 天分开）')
 ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有变更时显示（否则隐藏）')
 
+// ── 模型能力覆盖面板（原版 web）──────────────────────────────────────
+{
+  ok(/data-act="open-model-caps"/.test(app), '决策页有「模型能力」入口')
+  ok(/id="model-caps-modal"/.test(await readFile(new URL('../web/index.html', import.meta.url), 'utf8')), '有模型能力弹窗容器')
+  ok(/\/api\/model-capabilities/.test(app), '面板从 /api/model-capabilities 取当前值')
+  ok(/PATCH', '\/api\/settings', \{ modelOverrides/.test(app), '保存走 PATCH /api/settings {modelOverrides}')
+  ok(/clear-model-caps/.test(app) && /delete next\[modelId\]/.test(app), '「清除覆盖」删键回落')
+
+  // 解析函数行为：用假 row 喂四组输入
+  const vm = await import('node:vm')
+  const m = /function readModelOverrideRow\(row\) \{[\s\S]*?\n\}/.exec(app)
+  if (!m) { failed += 1; console.log('  ✗ 没找到 readModelOverrideRow') } else {
+    const sandbox = { Error, Number, String, Boolean, JSON }
+    vm.createContext(sandbox)
+    vm.runInContext(m[0], sandbox)
+    const row = (fields) => ({ querySelector: (sel) => {
+      const key = /data-field="([^"]+)"/.exec(sel)?.[1]
+      return fields[key] === undefined ? null : fields[key]
+    } })
+    const ctx = sandbox.readModelOverrideRow(row({
+      contextWindow: { value: '500000' }, maxTokens: { value: '65536' },
+      image: { checked: true }, efforts: { value: 'low, high' }, noReasoning: { checked: false },
+    }))
+    ok(ctx.contextWindow === 500000 && ctx.maxTokens === 65536, '读出头两个数字')
+    ok(JSON.stringify(ctx.inputModalities) === '["text","image"]', '勾图片 → text+image')
+    ok(JSON.stringify(ctx.reasoningEfforts) === '["low","high"]', '档位按逗号切分')
+
+    const textOnly = sandbox.readModelOverrideRow(row({ image: { checked: false }, noReasoning: { checked: false } }))
+    ok(JSON.stringify(textOnly.inputModalities) === '["text"]' && textOnly.reasoningEfforts === undefined, '不勾图片=仅文字；没填档位=不写')
+
+    const noReason = sandbox.readModelOverrideRow(row({ image: { checked: true }, noReasoning: { checked: true }, efforts: { value: 'low' } }))
+    ok(JSON.stringify(noReason.reasoningEfforts) === '[]', '勾「不支持推理」→ 空数组（明确否定）')
+
+    let threw = null
+    try { sandbox.readModelOverrideRow(row({ contextWindow: { value: '-5' } })) } catch (e) { threw = e }
+    ok(threw !== null, '负数前端就拦')
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
