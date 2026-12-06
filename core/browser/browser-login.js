@@ -16,6 +16,7 @@
  * 同站并发直接拒；Chrome 进程在 finally 里必定回收。
  */
 
+import { spawn } from 'node:child_process'
 import { readDb, mutate, decryptSecret, encryptSecret } from '../store/store.js'
 import { importProviderSession, isCaptchaError } from '../model/inventory.js'
 import { runRenewChain } from './renew-chain.js'
@@ -97,6 +98,22 @@ const CAPTCHA_LABEL = { image: '图片/点选验证', slider: '滑块验证', al
 export function knownHardCaptchaOf(provider) {
   const kind = String((provider && provider.captchaKind) || '').toLowerCase()
   return HARD_CAPTCHA_KINDS.has(kind) ? kind : null
+}
+
+/**
+ * 关掉独立 Chrome 之后，把用户自己的浏览器还回前台。
+ *
+ * 用户实测：「登录完之后独立浏览器消失了，但它不会把我那个网关面板的窗口整回来，
+ * 得我自己手动点」。独立实例一关，焦点就掉到别的 App 上，面板被压在后面。
+ * 只在 macOS、只在本次成功时、且开关没关时才做；失败一律忽略。
+ */
+export function reactivateUserChrome(options = {}) {
+  if (process.platform !== 'darwin') return false
+  if (options.__activateOnDone === false) return false
+  try {
+    spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.()
+    return true
+  } catch { return false }
 }
 
 /**
@@ -722,6 +739,15 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
             }
           })
           captured = true
+          // 接管成功同样是「登录完成」：异步同步余额/分组，别让卡片停在「余额未同步」
+          if (typeof options.onCaptured === 'function') {
+            try {
+              Promise.resolve(options.onCaptured({ providerId, reason: 'takeover' }))
+                .catch((error) => options.logger?.warn?.(`[后台登录] 捕获后采集失败：${error && error.message ? error.message : error}`))
+            } catch (error) {
+              options.logger?.warn?.(`[后台登录] 捕获后采集失败：${error && error.message ? error.message : error}`)
+            }
+          }
           break
         }
         try { options.logger?.info?.('[后台登录] 接管轮询', { leftMs: deadline - Date.now() }) } catch { /* ignore */ }
@@ -782,6 +808,8 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
       } catch { /* 抓不到现场也不影响关窗 */ }
       try { options.logger?.info?.('[后台登录] 接管结束，关闭窗口') } catch { /* ignore */ }
       try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
+      // 接管成功同样是「登录完成」：把用户的浏览器还回前台（取消/超时不还，免得打扰）
+      if (captured) reactivateUserChrome(options)
       handoffs.delete(providerId)
     }
   })()
@@ -816,11 +844,27 @@ export async function runBrowserLogin(providerId, options = {}) {
     throw error
   }
   inflight.add(providerId)
+  // 注册「可中止」记录要**在第一条 await 之前**：否则用户刚点完「自动登录」就点取消，
+  // 这段时间还没有记录，取消会得到 404「没有在跑」，等于点了没用。
+  // close 用可后绑的 driverRef（浏览器起好之后再接上）。
+  let driverRef = null
+  let releaseCancel = null
+  const cancelSignal = new Promise((resolve) => { releaseCancel = resolve })
+  aborts.set(providerId, {
+    cancelled: false,
+    signal: cancelSignal,
+    release: releaseCancel,
+    close: async () => { try { if (driverRef) await driverRef.close?.() } catch { /* 关不掉也要让流程收尾 */ } },
+  })
   // 记录起点：已知需人工的站要在「启动 → 交人」之间卡一个硬上限（默认 15 秒）
   if (!(Number(options.__startedAt) > 0)) options.__startedAt = Date.now()
   let driver = null
   try {
     const db = await readDb()
+    // 成功关窗后要不要把用户的 Chrome 还回前台（开关默认开；测试可显式传 false）
+    if (options.__activateOnDone === undefined) {
+      options.__activateOnDone = !(db.settings && db.settings.activateBrowserOnLoginDone === false)
+    }
     const provider = (db.providers || []).find((p) => p && p.id === providerId)
     if (!provider) throw new Error('站点不存在')
     // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
@@ -866,18 +910,6 @@ export async function runBrowserLogin(providerId, options = {}) {
     const knownHard = knownHardCaptchaOf(provider)
     if (knownHard) options.forceVisible = true
     options.__knownCaptcha = knownHard
-    // 注册「可中止」记录**要在起浏览器之前**：realDriver 内部要等端口、等页面、等表单，
-    // 这段最长能干到 60 秒——之前把注册放在 driver 返回之后，用户在这段时间里点取消会得到
-    // 404「没有在跑」，等于没救。close 用可后绑的 driverRef，起好之后再接上。
-    let driverRef = null
-    let releaseCancel = null
-    const cancelSignal = new Promise((resolve) => { releaseCancel = resolve })
-    aborts.set(providerId, {
-      cancelled: false,
-      signal: cancelSignal,
-      release: releaseCancel,
-      close: async () => { try { if (driverRef) await driverRef.close?.() } catch { /* 关不掉也要让流程收尾 */ } },
-    })
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,
       settings: db.settings || {},
@@ -908,6 +940,16 @@ export async function runBrowserLogin(providerId, options = {}) {
         }
       })
       options.__phase = 'captured'
+      // 拿到新令牌就顺手同步余额/分组：用户实测「登录完之后上面显示余额未同步」——
+      // 之前只有「导入会话」那条路会采集，浏览器登录成功后卡片一直挂着旧数据
+      if (typeof options.onCaptured === 'function') {
+        try {
+          Promise.resolve(options.onCaptured({ providerId, reason }))
+            .catch((error) => options.logger?.warn?.(`[后台登录] 捕获后采集失败：${error && error.message ? error.message : error}`))
+        } catch (error) {
+          options.logger?.warn?.(`[后台登录] 捕获后采集失败：${error && error.message ? error.message : error}`)
+        }
+      }
       return {
         phase: 'captured',
         reason,
@@ -1150,6 +1192,8 @@ export async function runBrowserLogin(providerId, options = {}) {
     try { options.logger?.info?.('[后台登录] finally', { handingOff: handoffs.has(providerId) }) } catch { /* 日志失败不影响 */ }
     if (!handoffs.has(providerId)) {
       try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
+      // 成功后把用户的浏览器还回前台（独立实例一关，焦点就掉了，面板被压在后面）
+      if (options.__phase === 'captured') reactivateUserChrome(options)
       try {
         await mutate((live) => {
           const p = (live.providers || []).find((x) => x && x.id === providerId)
@@ -1176,6 +1220,11 @@ export async function runBrowserLogin(providerId, options = {}) {
     // 交人接管时窗口还留着，可中止记录要留到接管结束（用户那时点取消也要能关掉窗口）
     if (!handoffs.has(providerId)) aborts.delete(providerId)
   }
+}
+
+/** 这个站现在有没有在跑后台登录（含「窗口留给人」的交接期，路由用它回 409） */
+export function isBrowserLoginActive(providerId) {
+  return inflight.has(providerId) || handoffs.has(providerId)
 }
 
 /** 供测试与排障：清掉并发标记（含「窗口留给人」的交接标记，否则顺序登录会被判 BUSY） */
