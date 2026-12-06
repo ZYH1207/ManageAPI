@@ -405,7 +405,15 @@ function tokenDeadlineLine(p) {
   if (!d || !d.expiresAt) return null
   const at = fmtDateTime(d.expiresAt)
   if (d.autoRenewable) return { text: `访问令牌 ${at} 到期，系统会自动续期`, danger: false }
-  return { text: `必须在 ${at} 前在浏览器重新登录该站（当前无法自动续期）`, danger: true }
+  const auto = (p && p.autoLogin) || {}
+  // 验证码站：重试也没用，只能靠浏览器登录态静默同步——文案必须说清，不许报成普通失败
+  if (auto.captchaBlocked) {
+    return { text: `此站自动登录会被验证码拦（${at} 到期）——请在 Chrome 登录该站，daemon 会静默同步`, danger: true }
+  }
+  if (auto.canAutoLogin) {
+    return { text: `必须在 ${at} 前续期一次（有凭据但上次失败，可点「测试续期」再试）`, danger: true }
+  }
+  return { text: `必须在 ${at} 前在浏览器重新登录该站，或先填写账号密码启用自动登录`, danger: true }
 }
 
 function tokenDeadlineHtml(p) {
@@ -817,7 +825,9 @@ function buildNotifications() {
         : t('{name} 的访问令牌即将到期，且无法自动续期', { name: p.name }),
       desc: deadline.autoRenewable
         ? t('{at} 到期，系统会自动续期，无需处理', { at })
-        : t('必须在 {at} 前到 Chrome 重新登录该站', { at }),
+        : (p.autoLogin && p.autoLogin.captchaBlocked)
+          ? t('此站自动登录会被验证码拦：请在 Chrome 登录该站，{at} 前完成一次即可静默同步', { at })
+          : t('必须在 {at} 前到 Chrome 重新登录该站，或填写账号密码后由系统自动登录', { at }),
     })
   }
 

@@ -235,6 +235,42 @@ try {
     else { failed += 1; console.log('  ✗ tokenDeadline 泄漏令牌') }
   }
 
+  // ── 临期主动续期：谁能自续、验证码怎么认 ──────────────────────
+  {
+    const inv = await import('../core/model/inventory.js')
+    const now = Date.parse('2026-12-06T04:00:00Z')
+    const iso = (h) => new Date(now + h * 3600_000).toISOString()
+    if (inv.isCaptchaError('ALTCHA_VERIFICATION_FAILED')) console.log('  ✓ 认得出 ALTCHA 验证码拦截')
+    else { failed += 1; console.log('  ✗ 认不出 ALTCHA') }
+    if (!inv.isCaptchaError('invalid refresh token')) console.log('  ✓ 普通续期失败不误判成验证码')
+    else { failed += 1; console.log('  ✗ 误判验证码') }
+
+    const db = {
+      providers: [
+        { id: 'a', name: '有账号临期', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(10) },
+        { id: 'b', name: '只有刷新临期', kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y', adminTokenExpiresAt: iso(10) },
+        { id: 'c', name: '三天后', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(100) },
+        { id: 'd', name: '没凭据', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: iso(10) },
+      ],
+    }
+    const ids = inv.proactiveLoginCandidates(db, now).map((c) => c.id)
+    if (ids.join(',') === 'a,b') console.log('  ✓ 只挑「临期且有凭据」的站（a,b），跳过三天后与没凭据')
+    else { failed += 1; console.log(`  ✗ 候选站不对：${ids.join(',')}`) }
+
+    const login = inv.publicProvider({ id: 'p', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(10) })
+    if (login.autoLogin && login.autoLogin.canAutoLogin === true && login.autoLogin.hasLoginCred === true && login.autoLogin.captchaBlocked === false) {
+      console.log('  ✓ 有账号 → autoLogin.canAutoLogin=true')
+    } else { failed += 1; console.log(`  ✗ autoLogin(账号) — ${JSON.stringify(login.autoLogin)}`) }
+
+    const blocked = inv.publicProvider({ id: 'p2', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', tokenRenewError: '此站需要在官网完成人机验证' })
+    if (blocked.autoLogin.captchaBlocked === true) console.log('  ✓ 人机验证失败 → captchaBlocked=true（卡片改说「只能浏览器同步」）')
+    else { failed += 1; console.log(`  ✗ captchaBlocked — ${JSON.stringify(blocked.autoLogin)}`) }
+
+    const none = inv.publicProvider({ id: 'p3', kind: 'sub2api', adminTokenSource: 'session' })
+    if (none.autoLogin.canAutoLogin === false) console.log('  ✓ 无账号无刷新 → canAutoLogin=false（要用户填账号）')
+    else { failed += 1; console.log(`  ✗ autoLogin(无凭据) — ${JSON.stringify(none.autoLogin)}`) }
+  }
+
   exit = failed === 0 ? 0 : 1
   console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
 } catch (error) {
