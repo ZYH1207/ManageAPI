@@ -2925,8 +2925,20 @@ export function publicProvider(p) {
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
     // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
     autoLogin,
-    // 长期验证分档：真正长期 / 半自动 / 需手动（两端 UI 直接渲染）
-    longTerm: longTermTier(p, autoLogin),
+    // 长期验证分档：探测结果优先（有证据就用证据），否则按存量字段推导
+    longTerm: (p.longTermProbe && p.longTermProbe.tier)
+      ? { tier: p.longTermProbe.tier, reason: p.longTermProbe.reason || '' }
+      : longTermTier(p, autoLogin),
+    // 最近一次自动探测的依据（只含结论与证据标签，不含令牌）
+    longTermProbe: p.longTermProbe && typeof p.longTermProbe === 'object'
+      ? {
+          phase: p.longTermProbe.phase || 'done',
+          at: p.longTermProbe.at || null,
+          tier: p.longTermProbe.tier || null,
+          reason: p.longTermProbe.reason || '',
+          evidence: p.longTermProbe.evidence || null,
+        }
+      : null,
   }
 }
 

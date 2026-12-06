@@ -312,6 +312,31 @@ try {
     } else { failed += 1; console.log('  ✗ longTerm 泄漏令牌') }
   }
 
+  // ── 长期能力自动探测（证据 → 档位）──────────────────────────────
+  {
+    const { grade } = await import('../core/browser/longterm-probe.js')
+    const inv = await import('../core/model/inventory.js')
+    const cases = [
+      ['浏览器有登录态', { browser: 'found', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
+      ['refresh 正常+有账号', { browser: 'not-found', refresh: 'ok', login: 'untested' }, true, true, 'auto'],
+      ['refresh 正常+无账号', { browser: 'not-found', refresh: 'ok', login: 'n/a' }, false, true, 'conditional'],
+      ['验证码拦', { browser: 'not-found', refresh: 'fail', login: 'captcha' }, true, true, 'manual'],
+      ['什么都没有', { browser: 'not-found', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
+    ]
+    for (const [name, evidence, hasLogin, hasRefresh, tier] of cases) {
+      const got = grade({}, evidence, hasLogin, hasRefresh)
+      if (got.tier === tier) console.log(`  ✓ ${name} → ${got.tier}`)
+      else { failed += 1; console.log(`  ✗ ${name} — ${JSON.stringify(got)}，期望 ${tier}`) }
+    }
+    // probe 结果优先于推导
+    const withProbe = inv.publicProvider({ id: 'x', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'c', longTermProbe: { phase: 'done', tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站', evidence: { browser: 'not-found', refresh: 'fail', login: 'captcha' } } })
+    if (withProbe.longTerm.tier === 'manual' && withProbe.longTermProbe && withProbe.longTermProbe.evidence.login === 'captcha') {
+      console.log('  ✓ 探测结果优先于推导，并带出证据')
+    } else { failed += 1; console.log(`  ✗ probe 优先级 — ${JSON.stringify(withProbe.longTerm)}`) }
+    if (!JSON.stringify(withProbe).includes('secret')) console.log('  ✓ probe 不泄漏令牌')
+    else { failed += 1; console.log('  ✗ probe 泄漏令牌') }
+  }
+
   exit = failed === 0 ? 0 : 1
   console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
 } catch (error) {

@@ -16,6 +16,7 @@ import * as circuit from '../core/gateway/circuit-breaker.js'
 import * as fxLib from '../core/pricing/fx.js'
 import * as inv from '../core/model/inventory.js'
 import * as browserSync from '../core/browser/browser-sync.js'
+import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2035,7 +2036,15 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
 route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => {
   const result = await browserSync.syncProviderFromBrowser(ctx.params[0])
   invalidatePricing(ctx.params[0])
+  if (result && result.found) probeLongTermInBackground(ctx.params[0])
   return { ...result, state: buildState() }
+})
+
+/** 探测一个站的长期能力：默认只做 A+B（只读 + 只测 refresh），full 才真跑账号登录。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/probe-longterm$/, async (ctx) => {
+  const full = Boolean(ctx.body && ctx.body.full)
+  const probe = await probeLongTerm(ctx.params[0], { full })
+  return { ok: true, probe, state: buildState() }
 })
 
 /** User completes the site's browser login, then explicitly imports its session. */
@@ -2047,6 +2056,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
   }
   invalidatePricing(ctx.params[0])
   collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
+  probeLongTermInBackground(ctx.params[0])
   return buildState()
 })
 
@@ -2097,6 +2107,8 @@ route('POST', /^\/api\/providers$/, async (ctx) => {
   } catch {
     /* 探测失败不阻断：kind 保持 unknown */
   }
+  // 建站后异步探一次长期能力（只读浏览器 + 只测 refresh，不登录，不阻塞保存）
+  probeLongTermInBackground(created.id)
   return state
 })
 
