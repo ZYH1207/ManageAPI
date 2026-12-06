@@ -90,7 +90,7 @@ export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extr
   if (hidden && platform === 'darwin' && /\.app\/Contents\/MacOS\//.test(String(chromePath || ''))) {
     const appName = String(chromePath).match(/\/([^/]+)\.app\/Contents\/MacOS\//)?.[1]
     // 只有「要静默」时才隐藏启动（-gj：不抢焦点 + 隐藏）；-j 会让窗口永远看不见
-    if (appName) return { cmd: 'open', args: ['-gj', '-a', appName, '--args', ...common], hidden: true }
+    if (appName) return { cmd: 'open', args: ['-gjn', '-a', appName, '--args', ...common], hidden: true }
   }
   // 要给人看：直接 spawn Chrome 二进制，窗口一定在（open -gjn 的 -j 会把它藏起来）
   return { cmd: chromePath, args: common, hidden: false }
@@ -272,7 +272,7 @@ export class Cdp {
           })
         } catch { /* 解隐藏失败不致命 */ }
       }
-      return true
+      return { ok: true, pid: Number(pid) || null }
     } catch {
       return false
     }
