@@ -1115,6 +1115,13 @@
               </label>
               <button type="submit" style="justify-self:start">验证并导入登录凭据</button>
             </form>
+            <div id="browser-profile-options" class="grid" style="grid-template-columns:1fr">
+              <b style="font-size:13px">后台浏览器配置</b>
+              <p class="hint" style="margin:0">自动登录用的独立 Chrome 配置默认保留，下次往往免登录；清掉后下次要重新登。</p>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button type="button" class="ghost" data-act="clear-browser-profile" title="只删这个站的后台浏览器配置（profile），站点令牌与账号密码都不动">清除浏览器配置</button>
+              </div>
+            </div>
             <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr">
               <b style="font-size:13px">长期网站令牌</b>
               <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可生成不过期的管理令牌，会作废该账号的旧令牌。</p>
