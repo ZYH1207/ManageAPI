@@ -3361,6 +3361,9 @@ async function runCaptureLogin(providerId, button) {
     button.classList.add('is-busy')
     button.textContent = '等待你在浏览器完成验证…'
   }
+  // 这条也要能停：3 分钟的等待循环同样给用户一个「取消等待」
+  const run = beginLongRun('capture-login', providerId)
+  const cancelledByButton = () => run.cancelled === true
   const startedAt = Date.now()
   let phase = null
   let chain = null
@@ -3395,13 +3398,13 @@ async function runCaptureLogin(providerId, button) {
         phase = 'timeout'
         break
       }
-      if ($('#login-modal')?.hidden) {
+      if ($('#login-modal')?.hidden || cancelledByButton()) {
         phase = 'cancelled'
         break
       }
       await new Promise((resolve) => setTimeout(resolve, CAPTURE_POLL_MS))
       tick += 1
-      if ($('#login-modal')?.hidden) {
+      if ($('#login-modal')?.hidden || cancelledByButton()) {
         phase = 'cancelled'
         break
       }
@@ -3458,8 +3461,9 @@ async function runCaptureLogin(providerId, button) {
       setCaptureLoginStatus('已取消等待：不再读浏览器登录态。', '')
     }
   } catch (error) {
-    setCaptureLoginStatus(error.message, 'bad')
+    setCaptureLoginStatus(run.cancelled ? '已取消等待（没写库）' : error.message, 'bad')
   } finally {
+    endLongRun('capture-login', run)
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
@@ -3473,6 +3477,42 @@ async function runCaptureLogin(providerId, button) {
  * 拿到令牌就导入并跑一次续期链。四态都要落到界面：captured / needs-manual / failed / 超时(含 404 未升级)。
  * 任何一条路径走出按钮都恢复（finally）。
  */
+// ── 长流程的可取消状态 ─────────────────────────────────────────
+// 「自动登录（后台浏览器）」（最多 2 分钟）与「打开站点完成验证」（最多 3 分钟）
+// 都是一次不可中断的长等待——用户误点或发现填错账号密码时必须能立刻停下。
+const longRunState = {
+  'browser-login': null, // { providerId, cancelled }
+  'capture-login': null,
+}
+
+const LONG_RUN_CANCEL_ACT = {
+  'browser-login': 'cancel-browser-login',
+  'capture-login': 'cancel-capture-login',
+}
+
+function setLongRunCancelVisible(kind, visible, providerId) {
+  const act = LONG_RUN_CANCEL_ACT[kind]
+  if (!act) return
+  document.querySelectorAll(`[data-act="${act}"]`).forEach((btn) => {
+    btn.hidden = !visible
+    if (visible && providerId) btn.dataset.provider = providerId
+    if (!visible) btn.disabled = false
+  })
+}
+
+function beginLongRun(kind, providerId) {
+  const run = { providerId, cancelled: false }
+  longRunState[kind] = run
+  setLongRunCancelVisible(kind, true, providerId)
+  return run
+}
+
+function endLongRun(kind, run) {
+  // 只清自己这一轮：别把别人刚起来的那次顺手清掉
+  if (longRunState[kind] === run) longRunState[kind] = null
+  setLongRunCancelVisible(kind, false)
+}
+
 async function runBrowserLogin(providerId, button) {
   if (!providerId || (button && button.disabled)) return
   // 再来一次就把上一轮的等待停掉，别让两个轮询同时改状态行
@@ -3484,12 +3524,6 @@ async function runBrowserLogin(providerId, button) {
     fingerprint: captureLoginFingerprint(beforeLogin),
     browserLoginAt: (beforeLogin && beforeLogin.browserLogin && beforeLogin.browserLogin.at) || '',
   }
-  const originalLabel = button ? button.textContent : ''
-  if (button) {
-    button.disabled = true
-    button.classList.add('is-busy')
-    button.textContent = '后台浏览器登录中…'
-  }
   // 用户刚在输入框里填的账号密码要一起带上：凭据只有点「登录并启用续期」才会存库，
   // 所以「自动登录」不能只看库里有没有（用户填了却被回「请先填账号密码」，已踩过）。
   const loginForm = document.querySelector('#form-login')
@@ -3500,6 +3534,20 @@ async function runBrowserLogin(providerId, button) {
   const typedCred = typedUser
     ? (typedPassword ? { user: typedUser, password: typedPassword } : { user: typedUser })
     : null
+  // 空凭据就别开始了：用户误点一次会白转 2 分钟，而且起一个后台 Chrome（已踩过）
+  if (!typedCred && !beforeLogin?.hasLoginCred) {
+    setCaptureLoginStatus('请先填账号密码：输入框里没有，库里也没有保存过。', 'warn')
+    toast('请先填账号密码', true)
+    document.querySelector('#form-login input[name="user"]')?.focus()
+    return
+  }
+  const originalLabel = button ? button.textContent : ''
+  if (button) {
+    button.disabled = true
+    button.classList.add('is-busy')
+    button.textContent = '后台浏览器登录中…'
+  }
+  const run = beginLongRun('browser-login', providerId)
   // 弹窗开着时结果已经写在行内了，再弹一条同样的 toast 就是重复刷屏（用户截图里那条红字出现过两次）
   const inlineShown = () => {
     const box = $('#capture-login-status')
@@ -3570,6 +3618,10 @@ async function runBrowserLogin(providerId, button) {
       setCaptureLoginStatus(line, 'warn')
       if (!inlineShown()) toast('请先填账号密码', true)
       document.querySelector('#form-login input[name="user"]')?.focus()
+    } else if (phase === 'cancelled') {
+      // 用户点了取消：后端已关掉那个 Chrome，令牌一个字节没改
+      setCaptureLoginStatus('已取消（后台浏览器已关，令牌没有改动）', '')
+      if (!inlineShown()) toast('已取消，令牌没有改动')
     } else if (phase === 'timeout') {
       // 人工接管超时：窗口已被后端关掉，别再让用户干等
       setCaptureLoginStatus('5 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
@@ -3580,8 +3632,11 @@ async function runBrowserLogin(providerId, button) {
       if (!inlineShown()) toast(`自动登录失败：${detail}`, true)
     }
   } catch (error) {
-    setCaptureLoginStatus(error.message, 'bad')
+    // 取消请求会让正在等的那次 POST 直接失败：这不算错误，如实说取消了
+    if (run.cancelled) setCaptureLoginStatus('已取消（后台浏览器已关，令牌没有改动）', '')
+    else setCaptureLoginStatus(error.message, 'bad')
   } finally {
+    endLongRun('browser-login', run)
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
@@ -3622,6 +3677,54 @@ function refreshCaptchaKindHint() {
       ? `已标注为「${info.label}」：点它会直接打开窗口并填好账号密码，等你过完验证（不再重复探测）`
       : '在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链'
   }
+}
+
+/**
+ * 把库里保存的密码填进密码框（用户：「库里有密码，就让它显示出来呀」）。
+ * 走单独的 GET /login-credential，不放进 /api/state——状态接口每 15 秒刷一次，不该带明文。
+ * 用户已经自己改过这个框就不再覆盖（异步回来晚于输入是常事）。
+ */
+function bindSavedPasswordEditFlag(form) {
+  const pw = form?.elements?.password
+  if (!pw || pw.dataset.editBound === '1') return
+  pw.dataset.editBound = '1'
+  pw.addEventListener('input', () => { form.dataset.passwordEdited = '1' })
+}
+
+async function fillSavedPassword(providerId, provider, form) {
+  const hint = $('#login-cred-hint')
+  const showHint = (text) => {
+    if (!hint) return
+    hint.textContent = text || ''
+    hint.hidden = !text
+  }
+  // 弹窗已经换站/关掉了就别再往里写
+  const stillMine = () => form?.dataset?.provider === providerId && $('#login-modal') && !$('#login-modal').hidden
+  let cred = null
+  try {
+    cred = await api('GET', `/api/providers/${providerId}/login-credential`, null, null, { timeoutMs: 8000 })
+  } catch (error) {
+    // 404 = 网关还没升级：退回「留空沿用」的老行为，不报错、不弹 toast
+    if (error?.status === 404) return
+    showHint('读不到已保存的密码，可以直接在框里填一次')
+    return
+  }
+  if (!stillMine()) return
+  const pw = form?.elements?.password
+  if (!pw) return
+  const saved = cred && typeof cred.password === 'string' ? cred.password : ''
+  if (cred?.user && !form.elements.user?.value) form.elements.user.value = String(cred.user)
+  if (!saved) {
+    // 库里确实没有（或解不开）：保持留空，占位按实际情况说
+    pw.placeholder = provider?.hasLoginCred ? '留空 = 沿用已保存的密码' : '首次登录请填密码'
+    if (cred?.error) showHint(cred.error)
+    return
+  }
+  // 用户已经在打字了：别抢他输入的内容
+  if (form.dataset.passwordEdited === '1' || pw.value) return
+  pw.value = saved
+  pw.placeholder = '已填入库里保存的密码，要换新的就直接改这个框'
+  showHint('已填入库里保存的密码；要换成新的就直接改这个框')
 }
 
 function openLoginModal(providerId) {
@@ -3672,6 +3775,10 @@ function openLoginModal(providerId) {
   form.elements.password.placeholder = provider?.hasLoginCred
     ? '已保存（留空即沿用上次密码）'
     : '首次登录请填密码'
+  // 每次打开都是新一轮：清掉上一轮的「用户改过密码」标记与提示，然后异步把库里的密码填进来
+  form.dataset.passwordEdited = ''
+  $('#login-cred-hint') && ($('#login-cred-hint').hidden = true, $('#login-cred-hint').textContent = '')
+  bindSavedPasswordEditFlag(form)
   // 验证码类型回填：库里标了就用标的，没标就是「自动探测」
   const captchaSel = $('#captcha-kind-select')
   if (captchaSel) {
@@ -3682,6 +3789,8 @@ function openLoginModal(providerId) {
   }
   modal.hidden = false
   translateDom(modal)
+  // 弹窗已经可见再拉：异步回来时 stillMine() 才不会误判成「已经关掉了」
+  fillSavedPassword(providerId, provider, form).catch(() => {})
   setTimeout(() => form.elements.user?.focus(), 60)
 }
 
@@ -12123,6 +12232,42 @@ document.addEventListener('click', async (event) => {
         setCaptureLoginStatus(error.message, 'bad')
       }
     })
+    return
+  }
+
+  if (action === 'cancel-browser-login') {
+    // 中途停下：后端会立刻关掉那个独立 Chrome，令牌一个字节都不改
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (!providerId) return
+    actionButton.disabled = true
+    try {
+      await api('POST', `/api/providers/${providerId}/browser-login/cancel`, {}, null, { timeoutMs: 15000 })
+      setCaptureLoginStatus('已取消（后台浏览器已关，令牌没有改动）', '')
+      const run = longRunState['browser-login']
+      if (run) run.cancelled = true
+    } catch (error) {
+      // 两种 404 要分开说：路由不存在=网关没升级；路由存在但没在跑=这一轮已经自己结束了
+      const noRoute = error?.status === 404 && /没有这个接口|not found/i.test(String(error.message || ''))
+      if (noRoute) {
+        setCaptureLoginStatus('当前网关还没有「取消」这个能力（升级网关后可用）；这次的登录会自己跑完。', 'bad')
+      } else if (error?.status === 404) {
+        setCaptureLoginStatus('已经结束了（这个站现在没有在跑后台登录）', '')
+      } else {
+        setCaptureLoginStatus(`取消失败：${error.message}`, 'bad')
+      }
+    } finally {
+      actionButton.disabled = false
+      setLongRunCancelVisible('browser-login', false)
+    }
+    return
+  }
+
+  if (action === 'cancel-capture-login') {
+    // 这条只是前端停止等待，不给后端发请求（它本来就是一个只读轮询）
+    const run = longRunState['capture-login']
+    if (run) run.cancelled = true
+    setLongRunCancelVisible('capture-login', false)
+    setCaptureLoginStatus('已取消等待（不再读浏览器登录态，也没写库）', '')
     return
   }
 

@@ -1087,10 +1087,14 @@
           <label>密码
             <input name="password" type="password" autocomplete="off" placeholder="留空 = 沿用已保存的密码" />
           </label>
+          <div class="hint" id="login-cred-hint" hidden style="margin:-4px 0 0"></div>
           <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>
             <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
             <span class="hint" style="margin:0">先试左边；不行再手动过一次</span>
+            <!-- 长流程必须能中途停下：误点、或者发现填错账号密码时不用干等 -->
+            <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止这次后台登录：会立刻关掉那个独立 Chrome，令牌一个字节都不改">取消后台登录</button>
+            <button type="button" class="ghost" data-act="cancel-capture-login" hidden title="停止等待：不再读浏览器登录态，也不会写库">取消等待</button>
           </div>
           <div class="hint" id="capture-login-status" role="status" hidden></div>
           <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->

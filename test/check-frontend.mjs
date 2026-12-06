@@ -418,7 +418,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('CAPTURE_POLL_MS = 2000'), '每 2 秒轮询一次')
   ok(app.includes('CAPTURE_MAX_WAIT_MS = 180000'), '最多等 3 分钟（180s）就收手')
   ok(app.includes("phase = 'captured'") && app.includes("phase = 'timeout'"), 'captured / timeout 两态都落到界面')
-  ok(/if \(\$\('#login-modal'\)\?\.hidden\) \{\s*phase = 'cancelled'/.test(app), '关弹窗即取消等待（不再写）')
+  ok(/if \(\$\('#login-modal'\)\?\.hidden \|\| cancelledByButton\(\)\) \{\s*phase = 'cancelled'/.test(app), '关弹窗或点「取消等待」都终止循环（不再写）')
   ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（成功/失败/超时/取消都恢复）')
   ok(app.includes('没读到新令牌'), 'timeout 文案说清下一步怎么办')
   ok(app.includes('已抓到浏览器里的新令牌并自动导入'), 'captured 文案说清结果与档位')
@@ -628,7 +628,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(pwTag && !/\srequired/.test(pwTag), '密码框不再是 required（留空=沿用已保存）')
   ok(pwTag.includes('留空 = 沿用已保存的密码'), '密码框占位写明「留空沿用」')
   ok(app.includes("form.elements.user.value = provider?.loginUserName || ''"), '打开弹窗预填账号（后端只给用户名）')
-  ok(app.includes("form.elements.password.value = ''") && app.includes("provider?.hasLoginCred"), '密码框始终留空，占位按有无已保存凭据切换')
+  // 行为变了：打开时先清空，再由 login-credential 把库里那份填进来（不再「永远留空」）
+  ok(app.includes("form.elements.password.value = ''") && app.includes("provider?.hasLoginCred"), '打开弹窗先把密码框清空，占位按有无已保存凭据切换')
   ok(app.includes('已保存（留空即沿用上次密码）'), '有已保存凭据时的占位文案')
   {
     const iCred = app.indexOf('const typedCred = typedUser')
@@ -667,6 +668,75 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('已标注为「${info.label}」：点它会直接打开窗口并填好账号密码'),
     '标成需人过时，自动登录按钮 title 改成「直接打开窗口等你过验证」')
   ok(app.includes("const captchaMark = p.captchaKind ?"), '已标注的站把类型并进卡片 title（不新增行，保持一行摘要）')
+}
+
+// ── 长流程必须能中断（用户实测：空密码误点，转起来就没法停）──
+{
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  // ① 取消入口存在，且默认收起（不占常态版面）
+  const cancelBtn = html.slice(html.indexOf('data-act="cancel-browser-login"'), html.indexOf('data-act="cancel-browser-login"') + 220)
+  ok(!!cancelBtn && cancelBtn.includes('hidden'), '「取消后台登录」按钮在页面上、默认隐藏（运行中才出现）')
+  ok(/data-act="cancel-capture-login"[^>]*hidden/.test(html), '「取消等待」（站点验证）同样有取消入口')
+
+  // ② 运行中把它显示出来，收尾时藏回去
+  ok(app.includes('function setLongRunCancelVisible') && app.includes("btn.hidden = !visible"),
+    '运行中显示取消按钮、结束后收起（改的是 hidden，不是新建按钮）')
+  ok(app.includes("const run = beginLongRun('browser-login', providerId)"), '自动登录一开始就登记「可取消」状态并放出取消按钮')
+  ok(app.includes("const run = beginLongRun('capture-login', providerId)"), '站点验证等待也登记可取消状态')
+  ok(app.includes("endLongRun('browser-login', run)") && app.includes("endLongRun('capture-login', run)"),
+    '两条长流程都在 finally 里收尾（成功/失败/取消/超时都恢复）')
+
+  // ③ 点取消发的是 cancel 端点
+  const handler = app.slice(app.indexOf("if (action === 'cancel-browser-login')"), app.indexOf("if (action === 'browser-login')"))
+  ok(handler.includes("api('POST', `/api/providers/${providerId}/browser-login/cancel`, {}, null, { timeoutMs: 15000 })"),
+    '点「取消后台登录」发 POST /api/providers/:id/browser-login/cancel')
+  ok(handler.includes('已取消（后台浏览器已关，令牌没有改动）'), '取消成功后状态行写「已取消…令牌没有改动」')
+  ok(handler.includes("error?.status === 404") && handler.includes('已经结束了'),
+    '取消请求 404（这轮已结束）也恢复 UI 并说清楚')
+  ok(handler.includes('没有这个接口') && handler.includes('当前网关还没有「取消」这个能力'),
+    '区分两种 404：路由不存在说「升级网关后可用」，不假装是已经结束')
+  ok(/finally \{[\s\S]{0,120}setLongRunCancelVisible\('browser-login', false\)/.test(handler),
+    '取消请求失败也在 finally 里恢复按钮（不会永久禁用）')
+
+  // ④ 后端回 phase='cancelled' 时的文案
+  ok(/phase === 'cancelled'[\s\S]{0,200}已取消（后台浏览器已关，令牌没有改动）/.test(app),
+    "收到 phase='cancelled' 显示「已取消…令牌没有改动」")
+  ok(/if \(run\.cancelled\)[\s\S]{0,120}已取消（后台浏览器已关，令牌没有改动）/.test(app),
+    '取消导致那次 POST 抛错时也按「已取消」处理，不谎报失败')
+
+  // ⑤ 站点验证的等待循环能被按钮取消（且不写库）
+  ok(/if \(\$\('#login-modal'\)\?\.hidden \|\| cancelledByButton\(\)\) \{\s*phase = 'cancelled'/.test(app),
+    '站点验证等待循环：点「取消等待」立刻退出（不再读、不再写）')
+  const capCancel = app.slice(app.indexOf("if (action === 'cancel-capture-login')"), app.indexOf("if (action === 'browser-login')"))
+  ok(capCancel.includes('run.cancelled = true') && capCancel.includes('已取消等待'), '「取消等待」只翻本地标志、不发请求，并写明确文案')
+
+  // ⑥ 空凭据别开始：不发请求、直接把焦点给账号框
+  const guardIdx = app.indexOf("if (!typedCred && !beforeLogin?.hasLoginCred)")
+  const postIdx = app.indexOf("api('POST', `/api/providers/${providerId}/browser-login`")
+  ok(guardIdx > 0 && guardIdx < postIdx, '空凭据在发请求之前就拦住（账号密码都没填、库里也没存）')
+  ok(/先填账号密码[\s\S]{0,200}focus\(\)/.test(app.slice(guardIdx, guardIdx + 400)), '拦截后把焦点送回账号输入框')
+}
+
+// ── 库里有密码就填出来（用户：「库里有密码，就让它显示出来呀」）──
+{
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  ok(html.includes('id="login-cred-hint"'), '密码框下方有提示行容器')
+  ok(app.includes("api('GET', `/api/providers/${providerId}/login-credential`"),
+    '打开弹窗会拉 GET /api/providers/:id/login-credential（单独接口，不进 /api/state）')
+  ok(app.includes("fillSavedPassword(providerId, provider, form)"), 'openLoginModal 里真的发起了这次拉取')
+  ok(app.includes('if (saved)') || app.includes('pw.value = saved'), '拿到 password 就填进密码框')
+  ok(app.includes("if (form.dataset.passwordEdited === '1' || pw.value) return"),
+    '用户已经编辑过密码框就不覆盖（异步回来晚了不抢输入）')
+  ok(app.includes('bindSavedPasswordEditFlag') && app.includes("pw.addEventListener('input'"),
+    '用 input 事件置「已编辑」标记')
+  ok(app.includes("pw.placeholder = provider?.hasLoginCred ? '留空 = 沿用已保存的密码' : '首次登录请填密码'"),
+    '库里没有密码时框留空，占位按有无已保存凭据切换')
+  ok(/catch \(error\) \{[\s\S]{0,160}status === 404\) return/.test(app.slice(app.indexOf('async function fillSavedPassword'))),
+    '接口 404（网关没升级）时静默退回旧行为，不报错不弹 toast')
+  ok(app.includes('已填入库里保存的密码') && app.includes('要换新的就直接改这个框'), '填好后给一行说明，别让人以为框里是自己填的')
+  ok(app.includes("form.dataset.passwordEdited = ''"), '每次打开弹窗重置编辑标记（不会沿用上一次的状态）')
+  // 拦截口径没被改坏：仍然只在「框里没有 + 库里也没有」时才拦
+  ok(app.includes('if (!typedCred && !beforeLogin?.hasLoginCred)'), '空凭据拦截口径保持：框空且库里没存才拦')
 }
 
 console.log('')
