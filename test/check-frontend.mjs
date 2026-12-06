@@ -78,7 +78,7 @@ console.log('[D] 长期验证（令牌续期）与插件版对齐')
   ok(app.includes('function tokenRenewalBadge') && app.includes('仅手动'), '续期方式徽章（含仅手动）')
   ok(app.includes('function tokenLastRenewText') && app.includes('tokenRenewError'), '上次续期结果含失败原文')
   ok(app.includes('sessionRenewWarning') && app.includes('只能撑到过期'), '会话导入站的红字警告')
-  ok(app.includes('function tokenHealthSummary') && app.includes('个站可自动续期'), '站点区总览计数')
+  ok(app.includes('function tokenHealthSummary') && app.includes('个真正长期'), '站点区总览按三档计数')
   ok(app.includes('function testRenewMessage') && app.includes('no-refresh-token'), '续期探测结果翻译（含 no-refresh-token）')
   ok(html.includes('id="token-renew-result"'), '弹窗里有续期结果容器')
   ok(html.includes('data-act="test-renew"'), '弹窗「测试续期」按钮存在')
@@ -255,6 +255,28 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(retryable && retryable.text.includes('测试续期'), '有凭据但失败：指向「测试续期」', retryable && retryable.text)
     const noCred = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false }, autoLogin: { canAutoLogin: false } })
     ok(noCred && noCred.text.includes('填写账号密码'), '没凭据：提示先填账号启用自动登录', noCred && noCred.text)
+  }
+}
+
+// ── 长期验证三档（原版 web）────────────────────────────────────────
+{
+  ok(app.includes('function longTermBadge'), 'web 有档位函数 longTermBadge')
+  ok(app.includes('个真正长期') && app.includes('个半自动') && app.includes('个需手动'), '总览按三档计数')
+  ok(/tier === 'auto'\) continue/.test(app), '真正长期的站不再进到期通知（不打扰）')
+
+  const vm = await import('node:vm')
+  const m = /function longTermBadge\(p\) \{[\s\S]*?\n\}/.exec(app)
+  if (!m) { failed += 1; console.log('  ✗ 没找到 longTermBadge') } else {
+    const sandbox = {}
+    vm.createContext(sandbox)
+    vm.runInContext(m[0], sandbox)
+    const a = sandbox.longTermBadge({ longTerm: { tier: 'auto', reason: '有账号密码，可自动重登' } })
+    ok(a.cls === 'ok' && a.label === '长期自动', 'auto → 绿「长期自动」', a.label)
+    const c = sandbox.longTermBadge({ longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' } })
+    ok(c.cls === 'warn' && c.label === '半自动', 'conditional → 黄「半自动」', c.label)
+    const man = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录' } })
+    ok(man.cls === 'danger' && man.label === '需手动', 'manual → 红「需手动」', man.label)
+    ok(sandbox.longTermBadge({}).label === '需手动', '老 daemon 没字段时按需手动（保守）')
   }
 }
 

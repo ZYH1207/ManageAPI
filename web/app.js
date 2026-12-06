@@ -446,19 +446,34 @@ function tokenLastRenewText(p) {
   return bits.join('；')
 }
 
-/** 站点区总览：可自动续期 / 仅手动 / 已过期 */
+/**
+ * 长期验证分档的展示元信息（后端 longTerm 是唯一口径）：
+ * auto=真正无人值守（绿）/ conditional=半自动（黄）/ manual=需手动（红）。
+ */
+function longTermBadge(p) {
+  const tier = (p && p.longTerm && p.longTerm.tier) || 'manual'
+  const reason = (p && p.longTerm && p.longTerm.reason) || ''
+  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason }
+  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason }
+  return { label: '需手动', cls: 'danger', reason }
+}
+
+/** 站点区总览：真正长期 / 半自动 / 需手动 / 已过期 */
 function tokenHealthSummary(providers) {
   const list = Array.isArray(providers) ? providers : []
   if (!list.length) return ''
   let auto = 0
+  let conditional = 0
   let manual = 0
   let expired = 0
   for (const p of list) {
-    if (p?.tokenRenewal) auto += 1
+    const badge = longTermBadge(p)
+    if (badge.cls === 'ok') auto += 1
+    else if (badge.cls === 'warn') conditional += 1
     else manual += 1
     if (tokenExpiryInfo(p).state === 'expired') expired += 1
   }
-  return `长期验证：${auto} 个站可自动续期 / ${manual} 个仅手动 / ${expired} 个已过期（共 ${list.length} 个站）`
+  return `长期验证：${auto} 个真正长期 / ${conditional} 个半自动 / ${manual} 个需手动${expired ? ` / ${expired} 个已过期` : ''}（共 ${list.length} 个站）`
 }
 
 function testRenewMessage(result) {
@@ -816,11 +831,15 @@ function buildNotifications() {
     const deadline = p.tokenDeadline
     if (!deadline || !deadline.expiresAt) continue
     if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
+    // 真正长期（无人值守）的站不打扰：只有半自动/需手动才提醒
+    if (p.longTerm && p.longTerm.tier === 'auto') continue
     const at = fmtDateTime(deadline.expiresAt)
     list.push({
       id: `token:${p.id}:${deadline.level}`,
       level: deadline.level === 'urgent' ? 'danger' : 'warn',
-      title: deadline.autoRenewable
+      title: p.longTerm && p.longTerm.tier === 'manual'
+        ? t('{name} 需手动续期：访问令牌即将到期', { name: p.name })
+        : deadline.autoRenewable
         ? t('{name} 的访问令牌即将到期（会自动续期）', { name: p.name })
         : t('{name} 的访问令牌即将到期，且无法自动续期', { name: p.name }),
       desc: deadline.autoRenewable
@@ -2690,6 +2709,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
             ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
             ${tokenDeadlineHtml(p)}
+            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span></div>
             ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
           </div>
         </div>`
