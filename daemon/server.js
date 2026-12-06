@@ -19,6 +19,7 @@ import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
 import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
+import { runBrowserLogin } from '../core/browser/browser-login.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2063,6 +2064,23 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
   invalidatePricing(ctx.params[0])
   probeLongTermInBackground(ctx.params[0])
   return { ...result, state: buildState() }
+})
+
+/**
+ * 后台真实 Chrome 自动登录（Turnstile 站的无感方案）。
+ *
+ * 起一个独立 profile 的 headful Chrome（窗口甩到屏幕外），打开登录页：已经在登录态就
+ * 直接读令牌；否则填账号密码提交，让 Turnstile 自己过，拿到令牌导入 + 续期。
+ * 过不去（如 rapid）就返回 needs-manual，让前端退回「去验证」。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
+  try {
+    const result = await runBrowserLogin(ctx.params[0], { logger: console })
+    return { ...result, state: buildState() }
+  } catch (error) {
+    if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
+    throw new HttpError(400, error && error.message ? error.message : String(error))
+  }
 })
 
 /**
