@@ -456,6 +456,14 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('压制次数', String(after))
   if (calls.length === after) ok('stop() 之后不再改标题（收尾干净）')
   else bad('stop 未生效', `${calls.length} vs ${after}`)
+  // 压回逻辑：脚本必须「先比较再赋值」，SPA 改了才会被改回来
+  const script = bl.titleScript('北辰')
+  if (/document\.title\s*!==\s*t/.test(script) && /document\.title\s*=\s*t/.test(script)) {
+    ok('标题脚本先比较再赋值（SPA 改标题后会被压回）')
+  } else bad('压回逻辑', script.slice(0, 160))
+  // 只有我们这个独立 profile 的页面被设标题：脚本只碰 document.title，不碰用户日常窗口
+  if (/localStorage|sessionStorage|cookie/i.test(script) === false) ok('标题脚本不碰任何站点存储（纯改标题）')
+  else bad('标题脚本副作用', script.slice(0, 160))
 }
 
 // 11. 接管时窗口真的被搬出来：断言 CDP 三个调用
