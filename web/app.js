@@ -3305,6 +3305,32 @@ function stopBrowserLoginPoll() {
   browserLoginPollTimer = null
 }
 
+const LOGIN_MODAL_OPEN = () => Boolean($('#login-modal') && !$('#login-modal').hidden)
+
+/** 关掉「网站令牌」弹窗——成功收工时唯一的出口，别留半开状态 */
+function closeLoginModalOnSuccess() {
+  const modal = $('#login-modal')
+  if (!modal || modal.hidden) return false
+  modal.hidden = true
+  delete modal.dataset.provider
+  return true
+}
+
+function providerNameOf(providerId) {
+  return ((state.providers || []).find((p) => p.id === providerId) || {}).name || '这个站'
+}
+
+/**
+ * 登录成功后的统一收工：刷新卡片 → 关框 → 一条悬浮提示。
+ * POST 直接返回 captured 与「交人验证后轮询发现 captured」两条路都必须走这里，
+ * 否则就会出现「一条关框、另一条不关」（用户实测：轮询那条没关框）。
+ */
+function finishLoginSuccess(providerId, expiresText) {
+  render()
+  closeLoginModalOnSuccess()
+  toast(`${providerNameOf(providerId)} 登录成功，令牌已更新${expiresText || ''}`)
+}
+
 function startBrowserLoginPoll(providerId, baseline) {
   stopBrowserLoginPoll()
   const startedAt = Date.now()
@@ -3324,10 +3350,10 @@ function startBrowserLoginPoll(providerId, baseline) {
       const captured = captureLoginFingerprint(provider) !== baseline.fingerprint
         || (bl.phase === 'captured' && String(bl.at || '') !== baseline.browserLoginAt)
       if (captured) {
-        // 先 render 再写状态行：render 会重建弹窗内容，顺序反了提示就被刷掉
-        render()
         const form = document.querySelector('#form-login')
         if (form?.elements?.password) form.elements.password.value = ''
+        // 和 POST 成功那条完全一样地收工：刷新 → 关框 → 提示（这条以前漏了关框）
+        finishLoginSuccess(providerId, captureExpiryText(provider.adminTokenExpiresAt))
         setCaptureLoginStatus(`已导入${captureExpiryText(provider.adminTokenExpiresAt)}；正在同步余额…`, 'warn')
         // 交人验证这条路径同样要补刷 + 盯余额，否则卡片一直停在旧数
         const synced = await syncBalanceAfterLogin(providerId, balanceBaseline)
@@ -3338,6 +3364,10 @@ function startBrowserLoginPoll(providerId, baseline) {
             : `已导入${captureExpiryText(provider.adminTokenExpiresAt)}；余额还没同步上，可点卡片上的「立即同步」`,
           synced ? 'ok' : 'warn',
         )
+        // 框已关：余额到了再补一条轻提示（只成功才弹）
+        if (synced && !LOGIN_MODAL_OPEN()) {
+          toast(`${providerNameOf(providerId)} 余额已同步${balanceText ? `：${balanceText}` : ''}`)
+        }
         return
       }
       if (bl.phase === 'failed' || bl.phase === 'timeout') {
@@ -3696,14 +3726,6 @@ async function runBrowserLogin(providerId, button) {
     if (box) box.title = titleText || line
     if (!inlineShown()) toast(line, isError)
   }
-  // 成功就收工：把弹窗关掉，别留个半开的框让人以为没登上
-  const closeModalAfterLoginSuccess = () => {
-    const modal = $('#login-modal')
-    if (!modal || modal.hidden) return
-    modal.hidden = true
-    delete modal.dataset.provider
-  }
-  const stationName = () => ((state.providers || []).find((x) => x.id === providerId) || {}).name || '这个站'
   // 进入余额同步阶段：按钮别再写「登录中」，取消按钮也收起来（登录那步已经结束了）
   const enterBalanceSyncStage = () => {
     if (button) {
@@ -3773,11 +3795,7 @@ async function runBrowserLogin(providerId, button) {
       // 成功就收工：先 render 让卡片当场变，再关框，最后一条悬浮提示（留框反而像没登上）
       // 例外：后端说「读到的令牌站点不认」时不算成功，框要留着让人过验证
       const tokenRejected = String((result && result.reason) || '') === 'captured-token-invalid'
-      if (!tokenRejected) {
-        render()
-        closeModalAfterLoginSuccess()
-        toast(`${stationName()} 登录成功，令牌已更新${expiresText || ''}`)
-      }
+      if (!tokenRejected) finishLoginSuccess(providerId, expiresText)
       // 令牌好了但余额要后端异步采一遍才有：这里盯着它，别让人以为「余额未同步」是失败
       const baseBalance = providerBalanceSignature(beforeLogin)
       if (providerBalanceSignature(now) === baseBalance) {
@@ -3793,8 +3811,8 @@ async function runBrowserLogin(providerId, button) {
           detailTitle,
         )
         // 框已经关了：余额到了再补一条轻量提示（只成功才弹，失败/超时静默）
-        if (synced && !($('#login-modal') && !$('#login-modal').hidden)) {
-          toast(`${stationName()} 余额已同步${balanceText ? `：${balanceText}` : ''}`)
+        if (synced && !LOGIN_MODAL_OPEN()) {
+          toast(`${providerNameOf(providerId)} 余额已同步${balanceText ? `：${balanceText}` : ''}`)
         }
       } else {
         // 余额已经是新的：仍然记一次「刚登录过」并按需补刷，保证关掉自动刷新时页面也不落伍

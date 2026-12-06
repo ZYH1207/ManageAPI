@@ -852,38 +852,53 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   const iFnEnd = app.indexOf('\n// ── ', iFn)
   const fnSrc = app.slice(iFn, iFnEnd > iFn ? iFnEnd : iFn + 14000)
 
-  // ① 成功分支真的关弹窗
-  ok(app.includes('const closeModalAfterLoginSuccess = () => {'), '有关弹窗的单一出口 closeModalAfterLoginSuccess')
-  const closeSrc = app.slice(app.indexOf('const closeModalAfterLoginSuccess'), app.indexOf('const closeModalAfterLoginSuccess') + 300)
-  ok(closeSrc.includes('modal.hidden = true') && closeSrc.includes('delete modal.dataset.provider'),
-    '关框时把 hidden 置 true 并清掉 dataset.provider（不留半开状态）')
-  ok(fnSrc.includes('closeModalAfterLoginSuccess()'), 'captured 分支调用了关框')
-  const iClose = fnSrc.indexOf('closeModalAfterLoginSuccess()')
-  const iRender = fnSrc.lastIndexOf('render()', iClose)
-  ok(iRender > 0 && iRender < iClose, '先 render 让卡片当场变，再关框（顺序对）')
+  // ① 收工是单一函数，两条成功路径都调它（轮询那条曾漏掉关框）
+  ok(app.includes('function finishLoginSuccess(providerId, expiresText) {'), '有统一收工函数 finishLoginSuccess')
+  const finSrc = app.slice(app.indexOf('function finishLoginSuccess('), app.indexOf('function finishLoginSuccess(') + 400)
+  ok(finSrc.includes('render()') && finSrc.includes('closeLoginModalOnSuccess()') && finSrc.includes('登录成功，令牌已更新'),
+    '收工函数内含 render → 关框 → toast 三件事')
+  const iFinRender = finSrc.indexOf('render()')
+  const iFinClose = finSrc.indexOf('closeLoginModalOnSuccess()')
+  const iFinToast = finSrc.indexOf('登录成功，令牌已更新')
+  ok(iFinRender >= 0 && iFinRender < iFinClose && iFinClose < iFinToast, '收工顺序：先 render 再关框再提示')
+  ok(app.includes('function closeLoginModalOnSuccess()') &&
+     /function closeLoginModalOnSuccess\(\)[\s\S]{0,240}modal\.hidden = true[\s\S]{0,120}delete modal\.dataset\.provider/.test(app),
+    '关框独一出口：hidden 置 true 并清掉 dataset.provider（不留半开状态）')
+
+  // ② 两条路径都走同一个收工函数
+  ok(fnSrc.includes('finishLoginSuccess(providerId, expiresText)'), 'POST 直接 captured 的路径调用收工函数')
+  {
+    const iPoll = app.indexOf('function startBrowserLoginPoll')
+    const iPollEnd = app.indexOf('\nfunction ', iPoll + 10)
+    const pollSrc = app.slice(iPoll, iPollEnd > iPoll ? iPollEnd : iPoll + 4000)
+    ok(pollSrc.includes('finishLoginSuccess(providerId, captureExpiryText(provider.adminTokenExpiresAt))'),
+      '等验证轮询发现 captured 的路径也调用同一个收工函数（不再各写一遍）')
+    ok(!pollSrc.includes('modal.hidden = true'), '轮询那条不再自己写一套关框逻辑（统一入口）')
+  }
 
   // ② 成功提示
-  ok(/toast\(`\$\{stationName\(\)\} 登录成功，令牌已更新/.test(app), '成功弹一条「<站名> 登录成功，令牌已更新（到期 …）」')
+  ok(/toast\(`\$\{providerNameOf\(providerId\)\} 登录成功，令牌已更新/.test(app), '成功弹一条「<站名> 登录成功，令牌已更新（到期 …）」')
 
   // ③ 不成功的分支不许关框
   ok(fnSrc.includes("const tokenRejected = String((result && result.reason) || '') === 'captured-token-invalid'"),
     '「读到的令牌站点不认」不算成功，框留着让人过验证')
   const onlyInCaptured = (() => {
-    // 关框调用只应出现在 captured 分支里：统计 fnSrc 中 captured 到 needs-manual 之间的出现次数
+    // 收工调用只应出现在 captured 分支里：统计 captured 到 needs-manual 之间的出现次数
     const a = fnSrc.indexOf("if (phase === 'captured')")
     const b = fnSrc.indexOf("} else if (phase === 'needs-manual')")
     const seg = a >= 0 && b > a ? fnSrc.slice(a, b) : ''
-    const inCaptured = (seg.match(/closeModalAfterLoginSuccess\(\)/g) || []).length
-    const total = (fnSrc.match(/closeModalAfterLoginSuccess\(\)/g) || []).length
+    const inCaptured = (seg.match(/finishLoginSuccess\(/g) || []).length
+    const total = (fnSrc.match(/finishLoginSuccess\(/g) || []).length
     return { inCaptured, total }
   })()
   ok(onlyInCaptured.inCaptured > 0 && onlyInCaptured.inCaptured === onlyInCaptured.total,
-    'needs-manual / needs-credentials / cancelled / failed / timeout 分支都不关框', JSON.stringify(onlyInCaptured))
+    'needs-manual / needs-credentials / cancelled / failed / timeout 分支都不调收工（不关框）', JSON.stringify(onlyInCaptured))
 
   // ④ 余额到了、框已关 → 补一条轻量 toast
-  ok(/if \(synced && !\(\$\('#login-modal'\) && !\$\('#login-modal'\)\.hidden\)\) \{[\s\S]{0,160}余额已同步/.test(app),
-    '余额到达时若弹窗已关，补一条「余额已同步」提示')
-  ok(/toast\(`\$\{stationName\(\)\} 余额已同步/.test(app), '那条余额提示带站名（只一条，失败/超时静默）')
+  ok(/if \(synced && !LOGIN_MODAL_OPEN\(\)\) \{[\s\S]{0,160}余额已同步/.test(app),
+    '余额到达时若弹窗已关，补一条「余额已同步」提示（两条成功路径都有）')
+  ok((app.match(/toast\(`\$\{providerNameOf\(providerId\)\} 余额已同步/g) || []).length >= 2,
+    '余额补提示两条路径都在，且带站名（只一条，失败/超时静默）')
 
   // ⑤ 关框不影响余额轮询（沿用上一轮：轮询不看弹窗、只有取消才停）
   ok(!/login-modal'\)\?\.hidden\)\s*return/.test(app.slice(app.indexOf('async function waitBalanceSynced'), app.indexOf('async function waitBalanceSynced') + 1200)),
