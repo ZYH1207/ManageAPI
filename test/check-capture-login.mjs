@@ -203,6 +203,76 @@ console.log('打开站点 → 过验证 → 自动捡回令牌')
   else bad('通知未消失', JSON.stringify(after))
 }
 
+// 6.8 「本来就在登录态」：precheck 直接算成功，不干等 180 秒（rapid 实测 bug）
+{
+  const chainOptions = { browserSession: () => null }  // 别去读真机 Chrome
+  // a) 同一份 + 有效 → already-valid，不写库、不进 waiting
+  await seed({ id: 'p-already', token: 'same-valid' })
+  const before = await raw('p-already')
+  const dir = join(home, 'pre-a')
+  const entries = [
+    { origin: `${base}`, key: 'access_token', value: `same-valid` },
+    { origin: `${base}`, key: 'token_expires_at', value: new Date(Date.now() + 86400_000).toISOString() },
+  ]
+  const r1 = await cap.captureLoginAuto('p-already', {
+    entriesByDir: new Map([[dir, entries]]),
+    verify: () => 'found-valid',
+    chainOptions,
+  })
+  const after = await raw('p-already')
+  if (r1.phase === 'captured' && r1.captured && r1.reason === 'already-valid') ok('本来就在登录态 → 直接 captured（reason=already-valid），不等待', r1.detail)
+  else bad('already-valid', JSON.stringify(r1))
+  if (JSON.stringify(before.adminToken) === JSON.stringify(after.adminToken)) ok('同一份令牌不重复写库（不会无谓轮换 refresh）')
+  else bad('无谓写库', '同一份令牌被重写了')
+  if (r1.chain && r1.chain.final) ok('precheck 后仍跑了一次续期链，并带回结果')
+  else bad('precheck 跑链', JSON.stringify(r1.chain))
+  if (cap.captureStatus('p-already').phase === 'captured') ok('status 立刻显示 captured（前端不用轮询等）')
+  else bad('captured 状态', JSON.stringify(cap.captureStatus('p-already')))
+
+  // b) 不同令牌 + 有效 → new-token，并真的导入
+  await seed({ id: 'p-newer', token: 'old-one' })
+  const r2 = await cap.captureLoginAuto('p-newer', {
+    entriesByDir: new Map([[join(home, 'pre-b'), [
+      { origin: `${base}`, key: 'access_token', value: `brand-new-${base.length}` },
+      { origin: `${base}`, key: 'token_expires_at', value: new Date(Date.now() + 86400_000).toISOString() },
+    ]]]),
+    verify: () => 'found-valid',
+    chainOptions,
+  })
+  const imported = await inv.revealAdminToken('p-newer')
+  if (r2.reason === 'new-token' && imported === `brand-new-${base.length}`) ok('读到不同令牌 → reason=new-token 并导入')
+  else bad('new-token', JSON.stringify({ reason: r2.reason, imported: Boolean(imported) }))
+
+  // c) 浏览器里没有有效令牌 → 才进入 waiting 并打开浏览器
+  await seed({ id: 'p-wait', token: 'keep' })
+  const opened = []
+  const r3 = await cap.captureLoginAuto('p-wait', {
+    entriesByDir: new Map([[join(home, 'pre-c'), []]]),
+    verify: () => 'found-invalid',
+    opener: (url) => { opened.push(url); return Promise.resolve() },
+    intervalMs: 5,
+    timeoutMs: 40,
+    chainOptions,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30)) // 打开浏览器是后台起的，等一拍
+  if (r3.phase === 'waiting' && r3.captured === false && opened.length === 1) ok('没有可用令牌 → 才打开浏览器进入 waiting（reason=waiting）', opened[0])
+  else bad('waiting 分支', JSON.stringify({ phase: r3.phase, opened }))
+
+  // d) 令牌有效但 refresh 已失效（rapid 那种）→ 仍算 captured，链失败如实带回，不当成「验证失败」
+  await seed({ id: 'p-noref', token: 'valid-but-stale-refresh' })
+  const r4 = await cap.captureLoginAuto('p-noref', {
+    entriesByDir: new Map([[join(home, 'pre-d'), [
+      { origin: `${base}`, key: 'access_token', value: 'valid-but-stale-refresh' },
+      { origin: `${base}`, key: 'token_expires_at', value: new Date(Date.now() + 3600_000).toISOString() },
+    ]]]),
+    verify: () => 'found-valid',
+    chainOptions,
+  })
+  if (r4.phase === 'captured' && r4.captured && r4.chain && r4.chain.final === 'failed') {
+    ok('令牌有效但 refresh 失效 → 仍 captured，链失败如实带回（不伪装成验证失败）')
+  } else bad('valid+dead-refresh', JSON.stringify(r4))
+}
+
 // 7. 非验证码失败不发「去验证」（走普通失败），isCaptchaError 判定不回归
 {
   if (!inv.isCaptchaError('站点返回 400：此站需要在官网完成人机验证') && !inv.isCaptchaError('ALTCHA_VERIFICATION_FAILED')) bad('验证码识别', '真实验证码没认出来')

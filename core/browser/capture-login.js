@@ -24,7 +24,133 @@ import { runRenewChain } from './renew-chain.js'
 
 const nowIso = () => new Date().toISOString()
 
+/**
+ * 把一份**已验证可用**的浏览器登录态落库（可选跳过写入），随后跑链。
+ *
+ * 注意：令牌本身有效、只是 refresh 失效时（rapid 就是这样），这里依然算「成功」——
+ * 登录态是好的，链失败（无法续期）如实带回，不把这个站伪装成「验证失败」。
+ */
+async function adoptSession(providerId, { session, tokens, source, write }, options = {}) {
+  if (write) await importProviderSession(providerId, session)
+  const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger, ...(options.chainOptions || {}) })
+  await mutate((live) => {
+    const p = (live.providers || []).find((x) => x && x.id === providerId)
+    if (!p) return
+    p.manualVerifyNeeded = null
+    p.browserSync = {
+      phase: 'synced',
+      at: nowIso(),
+      error: null,
+      source: source || '',
+      expiresAt: p.adminTokenExpiresAt || (tokens && tokens.expiresAt) || null,
+    }
+  })
+  return {
+    expiresAt: chain && chain.expiresAt ? chain.expiresAt : ((tokens && tokens.expiresAt) || null),
+    chain: chain
+      ? {
+          ok: Boolean(chain.ok),
+          method: chain.method || null,
+          final: chain.final || null,
+          steps: (chain.steps || []).map((s) => ({ name: s.name, ok: s.ok, error: s.error })),
+        }
+      : null,
+  }
+}
+
+/**
+ * 进等待**之前**先试一次：浏览器里是不是已经有有效登录态了？
+ *
+ * 用户实测（rapid）：他本来就在登录态里，点「去验证」只会打开后台、不会让他输密码，
+ * 于是「等新令牌」永远等不到，白等 180 秒。正确做法是：先同步 + 只读校验，
+ * 已经有有效令牌就当场算成功并跑链（哪怕与库里是同一份），不进等待。
+ *
+ * @returns {Promise<{usable:boolean, phase?:'captured', captured?:boolean, reason?:string,
+ *   expiresAt?:string|null, chain?:any, message?:string}>}
+ */
+export async function precheckCaptureLogin(providerId, options = {}) {
+  const db = await readDb()
+  const provider = (db.providers || []).find((p) => p && p.id === providerId)
+  if (!provider) throw new Error('站点不存在')
+
+  const home = browserHome()
+  const dirs = browserStorageDirs(home).map((item) => item.dir)
+  const picked = await selectUsableSession(provider, {
+    homeDir: home,
+    dirs,
+    entriesByDir: options.entriesByDir,
+    verify: options.verify,
+    now: options.now,
+  })
+  if (!picked.usable) {
+    return { usable: false, message: picked.found ? picked.message : '浏览器里没有这个站的登录态' }
+  }
+
+  const same = typeof options.sameToken === 'function'
+    ? await options.sameToken(provider, picked.tokens)
+    : await isSameAsStored(provider, picked.tokens)
+
+  // 同一份就不重写库（免得把 refresh 轮换掉）；不同才导入
+  const applied = await adoptSession(providerId, {
+    session: picked.session,
+    tokens: picked.tokens,
+    source: picked.source,
+    write: !same,
+  }, options)
+
+  return {
+    usable: true,
+    phase: 'captured',
+    captured: true,
+    reason: same ? 'already-valid' : 'new-token',
+    expiresAt: applied.expiresAt,
+    chain: applied.chain,
+    detail: same
+      ? '浏览器里的登录态现在已经有效（和库里是同一份），已直接跑过续期链'
+      : '浏览器里读到了更新的令牌，已导入并续期',
+  }
+}
+
+/**
+ * 「去验证」的入口：先 precheck，已经有有效令牌就立刻返回 captured；
+ * 真的没有才打开浏览器进入 waiting（每 2s 读一次，最多 180s）。
+ */
+export async function captureLoginAuto(providerId, options = {}) {
+  const running = jobs.get(providerId)
+  if (running && running.phase === 'waiting') {
+    const error = new Error('该站已经在等你完成一次验证了，先完成或等它超时')
+    error.code = 'CAPTURE_BUSY'
+    throw error
+  }
+  const pre = await precheckCaptureLogin(providerId, options)
+  if (pre.phase === 'captured') {
+    jobs.set(providerId, { phase: 'captured', captured: true, startedAt: Date.now(), at: nowIso(), detail: pre.detail })
+    return pre
+  }
+  jobs.set(providerId, { phase: 'waiting', startedAt: Date.now() })
+  captureLogin(providerId, options)
+    .then((result) => {
+      jobs.set(providerId, { ...(jobs.get(providerId) || {}), ...result, at: nowIso() })
+    })
+    .catch((error) => {
+      jobs.set(providerId, {
+        phase: 'timeout',
+        startedAt: jobs.get(providerId)?.startedAt || Date.now(),
+        at: nowIso(),
+        reason: 'timeout',
+        detail: `捕获失败：${error && error.message ? error.message : error}`,
+      })
+    })
+  return {
+    phase: 'waiting',
+    captured: false,
+    reason: 'waiting',
+    detail: `只在浏览器里没有可用登录态时才需要你动手：${pre.message || ''}`.trim(),
+  }
+}
+
 /** 每个站最近一次捕获的状态（内存即可：刷新页面能看 phase，重启后视为 idle） */
+
 const jobs = new Map()
 
 const POLL_MS = 2000
@@ -182,35 +308,20 @@ export async function captureLogin(providerId, options = {}) {
         : await isSameAsStored(provider, found.tokens)
       if (!same) {
         const session = toImportSession(found.tokens)
-        if (!session) return { phase: 'timeout', captured: false, detail: '读到的登录态里没有 access_token，未导入' }
-        await importProviderSession(providerId, session)
-        // 导入成功立刻跑一次续期链：能续就顺延、判绿；顺带清掉「等你验证」的标记
-        const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
-        await mutate((live) => {
-          const p = (live.providers || []).find((x) => x && x.id === providerId)
-          if (!p) return
-          p.manualVerifyNeeded = null
-          p.browserSync = {
-            phase: 'synced',
-            at: nowIso(),
-            error: null,
-            source: found.source || '',
-            expiresAt: p.adminTokenExpiresAt || null,
-          }
-        })
+        if (!session) return { phase: 'timeout', reason: 'timeout', captured: false, detail: '读到的登录态里没有 access_token，未导入' }
+        const applied = await adoptSession(providerId, {
+          session,
+          tokens: found.tokens,
+          source: found.source,
+          write: true,
+        }, options)
         return {
           phase: 'captured',
+          reason: 'new-token',
           captured: true,
-          detail: `${found.source ? found.source + '：' : ''}读到新令牌，已导入${chain && chain.ok ? `并续期（${chain.method}）` : '；续期链没成功，见详情'}`,
-          expiresAt: chain && chain.expiresAt ? chain.expiresAt : null,
-          chain: chain
-            ? {
-                ok: Boolean(chain.ok),
-                method: chain.method || null,
-                final: chain.final || null,
-                steps: (chain.steps || []).map((s) => ({ name: s.name, ok: s.ok, error: s.error })),
-              }
-            : null,
+          detail: `${found.source ? found.source + '：' : ''}读到新令牌，已导入${applied.chain && applied.chain.ok ? `并续期（${applied.chain.method}）` : '；续期链没成功，见详情'}`,
+          expiresAt: applied.expiresAt,
+          chain: applied.chain,
         }
       }
     }
@@ -221,6 +332,7 @@ export async function captureLogin(providerId, options = {}) {
   // 超时：什么都不写，绝不覆盖现有令牌
   return {
     phase: 'timeout',
+    reason: 'timeout',
     captured: false,
     detail: `等了 ${Math.round(timeoutMs / 1000)} 秒没读到新令牌：确认你在浏览器里登录的是这个站；也可以改用「粘贴登录响应」`,
   }

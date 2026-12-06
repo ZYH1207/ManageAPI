@@ -18,7 +18,7 @@ import * as inv from '../core/model/inventory.js'
 import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
-import { startCaptureLogin, captureStatus } from '../core/browser/capture-login.js'
+import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2074,7 +2074,9 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
  */
 route('POST', /^\/api\/providers\/([\w-]+)\/capture-login$/, async (ctx) => {
   try {
-    const started = startCaptureLogin(ctx.params[0], { reason: 'manual' })
+    // 先 precheck：浏览器里已有有效登录态就当场返回 captured（用户本来就在登录态里时
+    // 不必干等 180 秒）；真的没有才打开浏览器进入 waiting
+    const started = await captureLoginAuto(ctx.params[0], { reason: 'manual' })
     return { ...started, state: buildState() }
   } catch (error) {
     if (error && error.code === 'CAPTURE_BUSY') throw new HttpError(409, error.message)
