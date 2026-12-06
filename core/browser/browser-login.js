@@ -431,7 +431,7 @@ const handoffs = new Set()
  * 把这一站交给人：窗口留着（最多 manualTimeoutMs，默认 5 分钟），
  * 后台每 2 秒读一次令牌，读到就自动导入 + 续期，然后关窗口。
  */
-async function takeOver({ reason, detail, captchaType, driver, providerId, options }) {
+async function takeOver({ reason, detail, captchaType, driver, providerId, options, existing }) {
   handoffs.add(providerId)
   // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
   try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
@@ -445,6 +445,12 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
       while (Date.now() < deadline) {
         let found = null
         try { found = await driver.readTokens() } catch { found = null }
+        // 页面里可能还留着登录前的旧令牌：与库里相同就不算「登录成功」，继续等
+        if (found && found.tokens && found.tokens.accessToken
+          && existing && existing.tokens && existing.tokens.accessToken
+          && String(found.tokens.accessToken) === String(existing.tokens.accessToken)) {
+          found = null
+        }
         if (found && found.tokens && found.tokens.accessToken) {
           await importProviderSession(providerId, {
             access_token: found.tokens.accessToken,
@@ -597,7 +603,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     options.__captchaType = captcha.type
-    const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options })
+    const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options, existing })
 
     if (captcha.type === 'slider') {
       return await manual('captcha-slider', '这个站是滑块/拼图验证：请在弹出的窗口里拖一下完成，完成后会自动读取令牌')
