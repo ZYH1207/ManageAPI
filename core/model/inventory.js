@@ -2967,8 +2967,13 @@ export function gradeLongTerm(provider, evidence, hasLogin, hasRefresh) {
   const ev = evidence || {}
   const seenCaptcha = provider && provider.browserLogin && provider.browserLogin.captchaType && provider.browserLogin.captchaType !== 'none'
   const captcha = ev.login === 'captcha' || Boolean(provider && provider.tokenCaptchaAt) || Boolean(seenCaptcha)
-  if (ev.login === 'ok') return { tier: 'auto', reason: '账号登录实测成功，可自动重登' }
-  if (ev.refresh === 'ok') return { tier: 'auto', reason: 'refresh 实测可用，可自动轮换续期' }
+  // 令牌当前已被站点作废（401/invalid）时，probe 里「refresh 曾实测 ok」是旧证据，不算数。
+  // 「冷却中」这种节流不算失败——那种情况 tokenStatus 仍是 ok。
+  const tokenDead = Boolean(provider && provider.tokenStatus === 'invalid')
+  if (ev.login === 'ok' && !tokenDead) return { tier: 'auto', reason: '账号登录实测成功，可自动重登' }
+  if (ev.refresh === 'ok' && !tokenDead) return { tier: 'auto', reason: 'refresh 实测可用，可自动轮换续期' }
+  if (tokenDead && captcha) return { tier: 'manual', reason: '令牌已失效，且登录要人机验证，需你手动重登一次' }
+  if (tokenDead) return { tier: 'conditional', reason: '令牌已失效，需重新登录或同步浏览器登录态' }
   if (captcha) return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
   if (hasLogin) return { tier: 'auto', reason: '有账号密码，可自动重登（未实测）' }
   if (ev.browser === 'found-valid' || ev.browser === 'unknown') {
@@ -3291,15 +3296,20 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   const hardCaptcha = hardCaptchaTypes.includes(kind)
     || (Boolean(provider && provider.tokenCaptchaAt) && !softCaptchaTypes.includes(kind))
   const softCaptcha = softCaptchaTypes.includes(kind)
-  const refreshOk = ev.refresh === 'ok' || (legacyTier === 'auto' && !hardCaptcha)
+  // 令牌已被站点作废时，probe 里「refresh 曾 ok」是旧证据，不算「现在能自续」。
+  const tokenDead = Boolean(provider && provider.tokenStatus === 'invalid')
+  const refreshOk = !tokenDead && (ev.refresh === 'ok' || (legacyTier === 'auto' && !hardCaptcha))
   const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
   if (noCreds && !refreshOk && !kind) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
   if (refreshOk && !hardCaptcha && !softCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
   if (softCaptcha || (declared === 'turnstile')) {
     return { tier4: 'background', reason4: '登录的验证码能自动通过：到期前后台自己重登一次，你无感' }
   }
-  if (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional') {
+  if (!tokenDead && (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional')) {
     return { tier4: 'assisted', reason4: '现在靠 refresh 自续；refresh 失效那天需要你过一次验证码' }
+  }
+  if (tokenDead && kind) {
+    return { tier4: 'manual', reason4: '令牌已失效，且登录需要人机验证，得你手动重登一次' }
   }
   return { tier4: 'manual', reason4: '既没有可用 refresh，也没有能自动完成的登录路径' }
 }
