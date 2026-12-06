@@ -956,6 +956,25 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('取消清理', '没找到')
 }
 
+// 24. 取消必须从「起浏览器」那一刻就有效（用户实测：启动阶段点取消拿到 404）
+{
+  const { readFile: rf } = await import('node:fs/promises')
+  const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  const iSet = src.indexOf('aborts.set(providerId, {')
+  const iDriver = src.indexOf('driver = options.driver ?')
+  const iRef = src.indexOf('driverRef = driver')
+  if (iSet > 0 && iDriver > 0 && iSet < iDriver) ok('中止记录在起浏览器之前注册（启动阶段也能取消）')
+  else bad('注册时机', `set=${iSet} driver=${iDriver}`)
+  if (iRef > iDriver && /throwIfCancelled\(providerId\)/.test(src)) ok('浏览器起好后立刻检查是否已被取消')
+  else bad('起好后的取消检查', '没找到')
+  if (/raceCancel\(pid, waitForCdpPort/.test(src)) ok('等调试端口这段认取消')
+  else bad('等端口', '没用 raceCancel')
+  if (/raceCancel\(pid, ensureLoginForm/.test(src)) ok('等登录表单这段认取消（最长 60 秒那一段）')
+  else bad('等表单', '没用 raceCancel')
+  if (/raceCancel\(pid, cdp\.navigate/.test(src)) ok('导航这段认取消')
+  else bad('导航', '没用 raceCancel')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

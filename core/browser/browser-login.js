@@ -401,6 +401,8 @@ function fillScript(user, password) {
  */
 async function realDriver(context) {
   const { provider, settings, onPhase, options = {} } = context
+  // 起浏览器这一段也要认取消：等端口、等页面、等表单最长能干到 60 秒
+  const pid = (provider && provider.id) || null
   const chromePath = findChromePath(settings)
   if (!chromePath) throw new Error('没找到可用的 Chrome（可在 settings.chromePath 指定）')
   const profile = profileDirOf(provider.id)
@@ -416,7 +418,7 @@ async function realDriver(context) {
   launched = await launchChrome({ chromePath, profile, port, hidden })
   try {
     onPhase?.('launching')
-    await waitForCdpPort(port)
+    await raceCancel(pid, waitForCdpPort(port))
     cdp = await Cdp.connect(await pageTarget(port))
     // 静默跑：先把窗口推到屏幕外。不用 --window-position 就完事——macOS 会把它夹回 0,0（实测），
     // 结果每次自动登录都在屏幕左上角摆一个窗口。
@@ -428,7 +430,7 @@ async function realDriver(context) {
     })()
     options.logger?.info?.('[后台登录] navigate', { site: provider.siteUrl, at: new Date().toISOString() })
     onPhase?.('navigating')
-    await cdp.navigate(loginUrl)
+    await raceCancel(pid, cdp.navigate(loginUrl))
     onPhase?.('waiting-form')
     // 已知要人过验证的站：窗口反正是给他的，只花很少时间等表单（默认 8 秒），
     // 拿不到也照样交人——用户实测 codexpert 标着 image，却在这里等 30+30 秒，
@@ -450,21 +452,21 @@ async function realDriver(context) {
     let form
     if (knownCaptcha) {
       const startedFormAt = Date.now()
-      form = await ensureLoginForm(cdp, { timeoutMs: Math.min(knownFormTimeout, budgetLeftMs()) })
+      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: Math.min(knownFormTimeout, budgetLeftMs()) }))
       if (!form.ok) {
         // 只给一次「退回站点根再找」的机会，而且必须还在总预算内
         const left = Math.min(knownFormTimeout + 2000 - (Date.now() - startedFormAt), budgetLeftMs())
         if (left > 500) {
-          try { await cdp.navigate(`${new URL(loginUrl).origin}/`) } catch { /* 根页打不开就算了 */ }
-          form = await ensureLoginForm(cdp, { timeoutMs: Math.min(left, 5000) })
+          try { await raceCancel(pid, cdp.navigate(`${new URL(loginUrl).origin}/`)) } catch (error) { if (error && error.code === 'BROWSER_LOGIN_CANCELLED') throw error }
+          form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: Math.min(left, 5000) }))
         }
       }
     } else {
-      form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 }))
       if (!form.ok) {
         // SPA 站可能没有 /login 路由（404/空白）：退回站点根，再点页面里的登录入口
-        await cdp.navigate(`${new URL(loginUrl).origin}/`)
-        form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+        await raceCancel(pid, cdp.navigate(`${new URL(loginUrl).origin}/`))
+        form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 }))
       }
     }
     const guard = startTitleGuard(cdp, provider.name || provider.id)
@@ -864,6 +866,18 @@ export async function runBrowserLogin(providerId, options = {}) {
     const knownHard = knownHardCaptchaOf(provider)
     if (knownHard) options.forceVisible = true
     options.__knownCaptcha = knownHard
+    // 注册「可中止」记录**要在起浏览器之前**：realDriver 内部要等端口、等页面、等表单，
+    // 这段最长能干到 60 秒——之前把注册放在 driver 返回之后，用户在这段时间里点取消会得到
+    // 404「没有在跑」，等于没救。close 用可后绑的 driverRef，起好之后再接上。
+    let driverRef = null
+    let releaseCancel = null
+    const cancelSignal = new Promise((resolve) => { releaseCancel = resolve })
+    aborts.set(providerId, {
+      cancelled: false,
+      signal: cancelSignal,
+      release: releaseCancel,
+      close: async () => { try { if (driverRef) await driverRef.close?.() } catch { /* 关不掉也要让流程收尾 */ } },
+    })
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,
       settings: db.settings || {},
@@ -871,15 +885,9 @@ export async function runBrowserLogin(providerId, options = {}) {
       options,
     })
     if (!driver) throw new Error('浏览器驱动不可用')
-    // 注册「可中止」记录：取消时它负责放行取消信号 + 关掉这个 Chrome
-    let releaseCancel = null
-    const cancelSignal = new Promise((resolve) => { releaseCancel = resolve })
-    aborts.set(providerId, {
-      cancelled: false,
-      signal: cancelSignal,
-      release: releaseCancel,
-      close: async () => { try { await driver.close?.() } catch { /* 关不掉也要让流程收尾 */ } },
-    })
+    driverRef = driver
+    // 起浏览器的过程中被打过取消：接上 close 之后立刻收尾（finally 会关掉它）
+    throwIfCancelled(providerId)
 
     const adopt = async (tokens, reason) => {
       const current = await importProviderSession(providerId, {
