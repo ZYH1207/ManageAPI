@@ -116,6 +116,10 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
       }
     }
   } catch { /* 复用失败就正常新起一个 */ }
+  // 上次被 SIGKILL 会留下 SingletonLock/Cookie/Socket，Chrome 见到就认为 profile 被占用直接退出
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try { rmSync(`${profile}/${name}`, { force: true }) } catch { /* 清不掉也继续试 */ }
+  }
   const debugPort = port || (await freePort())
   const plan = buildLaunchPlan({ chromePath: exe, port: debugPort, profile, hidden, extraArgs })
   const child = spawn(plan.cmd, plan.args, { stdio: 'ignore', detached: true })
