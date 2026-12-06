@@ -3150,6 +3150,8 @@ export function publicProvider(p) {
     ...view,
     hasAdminToken: Boolean(adminToken),
     // 只给布尔/时间/文案，密文一律不出这个函数
+    // 只回账号名（便于界面回填），密码绝不外露
+    loginUserName: p.loginUserName || null,
     hasRefreshToken: Boolean(refreshTokenEnc),
     hasLoginCred: Boolean(loginCred),
     // session 导入且没有 refresh_token：只能撑到过期，面板要红字提示
