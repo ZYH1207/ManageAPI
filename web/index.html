@@ -1073,41 +1073,25 @@
         <button class="ghost" data-act="close-login">关闭</button>
       </div>
       <div class="modal-body">
-        <div id="token-session-summary" class="hint" style="margin-bottom:8px"></div>
-        <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:16px"></div>
-        <div id="token-login-error" role="alert" hidden style="padding:12px;border:1px solid var(--warn);border-radius:8px;margin-bottom:16px;line-height:1.7"></div>
-        <form id="form-import-session" class="grid" style="grid-template-columns:1fr;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><b>官网验证后导入 · Sub2API</b><a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a></div>
-          <p class="hint" style="margin:0">站点要求人机验证时，先在官网正常登录，再粘贴访问令牌或登录响应 JSON。含刷新令牌时可启用官方续期；只有访问令牌时，到期后需要重新导入。</p>
-          <details class="hint"><summary>如何取得登录响应</summary><ol><li>点击下方「打开站点后台」，在官网打开开发者工具 → 网络（Network）。</li><li>正常登录并完成人机验证，选中 auth/login 请求。</li><li>在响应（Response）中复制包含 access_token 的 JSON，粘贴到下方。也可只粘贴访问令牌。</li></ol><p>凭据等同账号访问权限，只粘贴到本机表单，不要发到聊天或公开分享。</p></details>
-          <label>访问令牌或登录响应 JSON<textarea name="session" rows="3" maxlength="65536" required autocomplete="off" spellcheck="false" placeholder="粘贴 access_token，或包含 access_token / refresh_token 的 JSON"></textarea></label>
-          <button type="submit">验证并导入登录凭据</button>
-        </form>
-        <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
-          <b>获取长期网站令牌</b>
-          <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可通过官方接口生成无固定到期日的管理令牌。生成会使这个账号的旧管理令牌失效。新版 NewAPI 请到后台「个人访问令牌」完成安全验证，选择不过期后导入；站点未提供该选项时，以站点规则为准。</p>
-          <div style="display:flex;flex-wrap:wrap;gap:8px">
-            <button type="button" data-act="get-long-token">生成长期令牌（旧版）</button>
-            <button type="button" class="ghost" data-act="import-long-token">导入后台令牌</button>
-            <a id="token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
-          </div>
-        </div>
+        <div id="token-session-summary" class="hint" style="margin-bottom:6px"></div>
+        <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:10px"></div>
+        <div id="token-login-error" role="alert" hidden style="padding:10px;border:1px solid var(--warn);border-radius:8px;margin-bottom:12px;line-height:1.6"></div>
+
+        <!-- 首选方式：账号密码。原先它在最底下，翻到最后才知道有这功能 -->
         <form id="form-login" class="grid" style="grid-template-columns:1fr">
           <b>账号登录 · 自动续期</b>
-          <p class="hint" style="margin:0 0 8px">Sub2API 优先用官方刷新令牌续期，刷新失效后再重新登录；其他站点在过期后自动重登。有效期由站点决定。凭据加密保存在本机，仅发送到该站点完成登录。</p>
-          <div id="capture-login-block" style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <span class="hint" style="margin:0">站点要人机验证、账号密码登不进去？用浏览器登录一次，读到新令牌会自动导入。</span>
-              <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
-            </div>
-            <div class="hint" id="capture-login-status" role="status" hidden></div>
-          </div>
+          <p class="hint" style="margin:0">只在本机加密保存，仅发给该站完成登录；能自动续期就在到期前自己续。</p>
           <label>账号（邮箱或用户名）
             <input name="user" required autocomplete="off" />
           </label>
           <label>密码
             <input name="password" type="password" required autocomplete="off" />
           </label>
+          <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
+            <span class="hint" style="margin:0">站点要人机验证时点这个</span>
+          </div>
+          <div class="hint" id="capture-login-status" role="status" hidden></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
             <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
@@ -1115,6 +1099,32 @@
             <button type="submit" class="primary">登录并启用续期</button>
           </div>
         </form>
+
+        <!-- 少见方式：手上已经有令牌。默认收起，用到再展开 -->
+        <details id="token-advanced" class="token-advanced">
+          <summary>已经拿到令牌？导入访问令牌 / 长期令牌</summary>
+          <div class="grid" style="grid-template-columns:1fr;gap:12px;margin-top:10px">
+            <form id="form-import-session" class="grid" style="grid-template-columns:1fr">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <b style="font-size:13px">导入访问令牌 / 登录响应</b>
+                <a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
+              <label>访问令牌或登录响应 JSON
+                <textarea name="session" rows="2" maxlength="65536" required autocomplete="off" spellcheck="false" style="width:100%;max-width:420px" placeholder="access_token，或含 access_token / refresh_token 的 JSON"></textarea>
+              </label>
+              <button type="submit" style="justify-self:start">验证并导入登录凭据</button>
+            </form>
+            <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr">
+              <b style="font-size:13px">长期网站令牌</b>
+              <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可生成不过期的管理令牌，会作废该账号的旧令牌。</p>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button type="button" data-act="get-long-token">生成长期令牌（旧版）</button>
+                <button type="button" class="ghost" data-act="import-long-token">导入后台令牌</button>
+                <a id="token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   </div>

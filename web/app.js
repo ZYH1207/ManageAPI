@@ -3195,6 +3195,7 @@ function openLongTermModal(providerId) {
       <button class="ghost" data-act="test-renew" data-provider="${esc(provider.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
       <button class="ghost" data-act="renew-chain" data-provider="${esc(provider.id)}" title="依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功即顺延">重新尝试全链</button>
       <button class="ghost" data-act="probe-longterm" data-provider="${esc(provider.id)}" title="真跑一次 refresh → 账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button>
+      <button class="ghost" data-act="sync-browser" data-provider="${esc(provider.id)}" title="不等新登录，直接把本机 Chrome 里该站的登录态读出来导入（只读、不外发）；已经是有效令牌时这就是最快的一步">立即同步</button>
       <button data-act="open-login" data-focus="login" data-provider="${esc(provider.id)}">账号登录</button>
       <button class="ghost" data-act="open-login" data-focus="session" data-provider="${esc(provider.id)}" title="站点要求人机验证时：先在官网正常登录，再把登录响应粘进来">导入登录响应</button>
       <button class="ghost" data-act="open-login" data-focus="long-token" data-provider="${esc(provider.id)}" title="旧版 OneAPI/NewAPI 可生成无固定到期日的管理令牌">长期令牌</button>
@@ -3270,16 +3271,23 @@ async function runCaptureLogin(providerId, button) {
   const startedAt = Date.now()
   let phase = null
   let chain = null
+  let reason = null
+  let expiresAt = null
   try {
-    setCaptureLoginStatus('已请求打开站点登录页：请在浏览器里完成人机验证并登录，最多等 3 分钟。', 'warn')
+    setCaptureLoginStatus('正在读浏览器里的登录态…，没有可用令牌才会打开站点登录页。', 'warn')
     try {
       const started = await api('POST', `/api/providers/${providerId}/capture-login`, {}, null, { timeoutMs: CAPTURE_START_TIMEOUT_MS })
       if (started?.phase === 'captured') {
         phase = 'captured'
         chain = started.chain || null
+        reason = started.reason || null
+        expiresAt = started.expiresAt || null
       } else if (started?.phase === 'timeout') {
         phase = 'timeout'
+        reason = started.reason || 'timeout'
       }
+      // 后端还在等：把「浏览器里已经有有效令牌也照样算成功」之外的等待说清楚
+      if (!phase) setCaptureLoginStatus('已打开站点登录页：请在浏览器里完成人机验证并登录，最多等 3 分钟。', 'warn')
     } catch (error) {
       // 端点不存在要说清楚，别让用户守着永远不会来的结果
       if (error?.status === 404) {
@@ -3307,6 +3315,8 @@ async function runCaptureLogin(providerId, button) {
       // 每 3 个 tick（约 6 秒）才允许回退拉一次 /api/state
       const poll = await pollCaptureLogin(providerId, baseline, tick % 3 === 1)
       if (poll?.chain) chain = poll.chain
+      if (poll?.reason) reason = poll.reason
+      if (poll?.expiresAt) expiresAt = poll.expiresAt
       if (poll?.phase === 'captured') phase = 'captured'
       else if (poll?.phase === 'timeout') phase = 'timeout'
       if (!phase) {
@@ -3323,10 +3333,24 @@ async function runCaptureLogin(providerId, button) {
         if (chain && chain.state) state = chain.state
       }
       render()
-      const badge = longTermBadge((state.providers || []).find((p) => p.id === providerId) || {})
+      const now = (state.providers || []).find((p) => p.id === providerId) || {}
+      const badge = longTermBadge(now)
       const summary = chain ? renewChainSummary(chain) : ''
-      setCaptureLoginStatus(`已抓到浏览器里的新令牌并自动导入；当前档位：${badge.label}${summary ? `；续期链：${summary}` : ''}`, 'ok')
-      toast(`已抓到新令牌并自动导入${summary ? ` · ${summary}` : ''}`)
+      const expires = expiresAt || now.adminTokenExpiresAt || null
+      const expiresText = expires ? `（到期 ${fmtDateTime(expires)}）` : ''
+      // reason 是后端的新口径：already-valid=浏览器里本来就有可用令牌（没产生新令牌也算成功），
+      // new-token=读到了新导入的令牌；没有 reason 的老后端保持原来的说法
+      const headline = reason === 'already-valid'
+        ? `浏览器登录态已是最新，令牌可用${expiresText}`
+        : reason === 'new-token'
+          ? `已抓到新令牌并自动导入${expiresText}`
+          : `已抓到浏览器里的新令牌并自动导入${expiresText}`
+      setCaptureLoginStatus(`${headline}；当前档位：${badge.label}${summary ? `；续期链：${summary}` : ''}`, 'ok')
+      toast(`${headline}${summary ? ` · ${summary}` : ''}`)
+      // 已经是有效令牌、只是不能续期时，别让用户以为失败了
+      if (chain && chain.final === 'failed' && reason === 'already-valid') {
+        setCaptureLoginStatus(`${headline}；续期链：${summary || '没拿到新的续期凭证'}——令牌还能用，只是不能自动续期。`, 'warn')
+      }
     } else if (phase === 'timeout') {
       setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。', 'bad')
       toast('没读到新令牌，可以稍后重试', true)
@@ -3371,6 +3395,9 @@ function openLoginModal(providerId) {
   $('#token-login-error').textContent = ''
   // 换站/重开弹窗时，上一次捕获的进度别留在新站的界面上
   setCaptureLoginStatus('')
+  // 令牌导入/长期令牌默认收起，要看再展开（原先这些占了大半屏）
+  const advanced = $('#token-advanced')
+  if (advanced) advanced.open = false
   const sessionForm = $('#form-import-session')
   sessionForm.hidden = !['sub2api', 'unknown'].includes(provider?.kind)
   sessionForm.style.display = sessionForm.hidden ? 'none' : 'grid'
@@ -11595,6 +11622,9 @@ document.addEventListener('click', async (event) => {
     const focus = actionButton.dataset.focus
     if (focus && providerId) {
       setTimeout(() => {
+        // 折叠区默认收起：先展开再跳，否则目标区块根本不在视口里
+        const advanced = document.querySelector('#token-advanced')
+        if (advanced && (focus === 'session' || focus === 'long-token')) advanced.open = true
         if (focus === 'session') {
           const area = document.querySelector('#form-import-session textarea')
           area?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -11797,6 +11827,8 @@ document.addEventListener('click', async (event) => {
         const result = await api('POST', `/api/providers/${providerId}/sync-from-browser`, {})
         state = result.state || state
         render()
+        // 从详情弹窗点的，就地刷新它（档位/到期/续期链都要跟着变）
+        if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         if (result.found && result.ok) toast(`已从浏览器同步${result.source ? `（${result.source}）` : ''}${result.expiresAt ? `，到期 ${fmtDateTime(result.expiresAt)}` : ''}`)
         else if (result.found === false) toast('浏览器里没找到该站的登录态：在 Chrome 里登录该站一次即可', true)
         else toast(`同步失败：${result.error || '未知原因'}`, true)
