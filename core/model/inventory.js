@@ -3183,6 +3183,35 @@ export function shouldAutoBrowserLogin(provider, longTerm, settings, now = Date.
   return true
 }
 
+/**
+ * 四档判档（tier4），与旧的三值 tier 并存（双字段过渡）。
+ *
+ * 用户要的是把「自动」拆细：
+ *   silent     完全自动（绿）：refresh 实测可用 / 账号登录成功且不吃验证码
+ *   background 后台静默登录（蓝）：没有可用 refresh，但登录只需等/点一下验证码就能自己过（turnstile/none）
+ *   assisted   需人工辅助验证（黄）：现在靠 refresh 能续，但登录必须人做（image/slider/altcha）
+ *   manual     需手动（橙）：既没可用 refresh，也没有能自动完成的登录路径
+ */
+export function tier4Of(provider, autoLogin, evidence, legacyTier) {
+  const ev = evidence || {}
+  const bl = (provider && provider.browserLogin) || {}
+  const hardCaptchaTypes = ['image', 'slider', 'altcha']
+  const softCaptchaTypes = ['turnstile', 'none']
+  const hardCaptcha = hardCaptchaTypes.includes(String(bl.captchaType || ''))
+    || (Boolean(provider && provider.tokenCaptchaAt) && !softCaptchaTypes.includes(String(bl.captchaType || '')))
+  const refreshOk = ev.refresh === 'ok' || (legacyTier === 'auto' && !hardCaptcha)
+  const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
+  if (noCreds && !refreshOk && !bl.captchaType) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
+  if (refreshOk && !hardCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
+  if (softCaptchaTypes.includes(String(bl.captchaType || '')) || (legacyTier === 'auto' && !hardCaptcha)) {
+    return { tier4: 'background', reason4: '登录的验证码能自动通过：到期前后台自己重登一次，你无感' }
+  }
+  if (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional') {
+    return { tier4: 'assisted', reason4: '现在靠 refresh 自续；refresh 失效那天需要你过一次验证码' }
+  }
+  return { tier4: 'manual', reason4: '既没有可用 refresh，也没有能自动完成的登录路径' }
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
@@ -3220,9 +3249,13 @@ export function publicProvider(p) {
         : longTermTier(p, autoLogin)
       const ev = (p.longTermProbe && p.longTermProbe.evidence) || null
       const rootCause = longTermRootCause(p, autoLogin, base.tier, p.longTermProbe)
+      const four = tier4Of(p, autoLogin, ev, base.tier)
       return {
         tier: base.tier,
         reason: base.reason,
+        // 四档（双字段过渡）：两端先读 tier4，读不到回落 tier
+        tier4: four.tier4,
+        reason4: four.reason4,
         // 为什么还不能永久自动：取链条里第一个断了且无替代路的那一环
         rootCause,
         // 做哪一次动作就能变绿（黄/橙必给，绿不给）
