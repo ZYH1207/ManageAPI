@@ -2685,6 +2685,16 @@ export async function obtainLongLivedToken(providerId) {
 const tokenProbes = new Map()
 
 /**
+ * 这个站现在是否有续期动作在跑（账号重登 or 只测 refresh）。
+ *
+ * 旋转式 refresh_token 只能消费一次，所以「链、探测、自动重登」必须看得见彼此：
+ * 续期链在开跑前用它挡一次，避免和探测并发抢同一个 refresh_token。
+ */
+export function isRenewBusy(providerId) {
+  return renewals.has(providerId) || tokenProbes.has(providerId)
+}
+
+/**
  * 只测 refresh 的续期探测（**绝不触发账号登录**，避免人机验证/冷却污染）。
  *
  * 三种结果：

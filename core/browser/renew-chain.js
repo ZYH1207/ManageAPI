@@ -23,7 +23,7 @@
 import { readDb, mutate } from '../store/store.js'
 import {
   autoRelogin, testTokenRenewal, obtainLongLivedToken, importProviderSession,
-  revealAdminToken, isCaptchaError,
+  revealAdminToken, isCaptchaError, isRenewBusy,
 } from '../model/inventory.js'
 import { findProviderTokens, browserStorageDirs, toImportSession } from './chrome-local-storage.js'
 import { verifyBrowserToken } from './longterm-probe.js'
@@ -79,6 +79,11 @@ export function runRenewChain(providerId, options = {}) {
 
 async function runChain(providerId, options) {
   const logger = options.logger || null
+  // 链、只测 refresh、自动重登共用同一组锁：旋转式 refresh_token 只能消费一次，
+  // 别的动作在跑就先让路，别把唯一那枚令牌抢没。
+  if (isRenewBusy(providerId)) {
+    return { ok: false, method: null, expiresAt: null, steps: [], final: 'busy', browser: { outcome: 'skipped', detail: null }, error: '此站正在做续期动作，请稍后再试' }
+  }
   const db = await readDb()
   const provider = (db.providers || []).find((p) => p && p.id === providerId)
   if (!provider) return { ok: false, method: null, expiresAt: null, steps: [], final: 'failed', error: '站点不存在' }

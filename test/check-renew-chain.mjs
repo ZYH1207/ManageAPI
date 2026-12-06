@@ -235,6 +235,19 @@ console.log('续期链（用尽一切办法自动续）')
   } else bad('renewChain 暴露', JSON.stringify(v.renewChain))
 }
 
+// ── 锁：链、只测 refresh、自动重登必须看得见彼此（旋转令牌只能消费一次）
+{
+  const { readFile } = await import('node:fs/promises')
+  const invSrc = await readFile(join(root, 'core/model/inventory.js'), 'utf8')
+  const chainSrc = await readFile(join(root, 'core/browser/renew-chain.js'), 'utf8')
+  if (/export function isRenewBusy/.test(invSrc) && /renewals\.has\(providerId\) \|\| tokenProbes\.has\(providerId\)/.test(invSrc)) {
+    ok('isRenewBusy 同时看 renewals 与 tokenProbes（共用一组锁）')
+  } else bad('锁查询', 'isRenewBusy 没有同时看两把锁')
+  if (/isRenewBusy\(providerId\)/.test(chainSrc) && /final: 'busy'/.test(chainSrc)) {
+    ok('续期链开跑前检查锁，忙则让路（不抢 refresh_token）')
+  } else bad('链让路', '没有检查 isRenewBusy')
+}
+
 // ── 收尾
 server.close()
 rmSync(home, { recursive: true, force: true })
