@@ -12,6 +12,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { readPs, killPid, findRunningForProfile, reapOurChrome } from './chrome-reaper.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -97,9 +98,24 @@ export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extr
  * 启动 Chrome（headful；默认用 open -gjn 隐藏启动，窗口甩到屏幕外）。
  * @returns {{child:import('node:child_process').ChildProcess, port:number, profile:string, hidden:boolean, close:()=>Promise<void>}}
  */
-export async function launchChrome({ chromePath, profile, port, extraArgs = [], hidden = true } = {}) {
+export async function launchChrome({ chromePath, profile, port, extraArgs = [], hidden = true, psImpl = readPs } = {}) {
   const exe = chromePath || findChromePath()
   if (!exe) throw new Error('没找到可用的 Chrome/Chromium（可在 settings.chromePath 指定路径）')
+  // 单实例复用：这个 profile 已经有活着的实例就直接连它，别再起一个新图标
+  try {
+    const running = findRunningForProfile(await psImpl(), profile)
+    if (running && running.port) {
+      await waitForCdpPort(running.port, { timeoutMs: 1500 })
+      return {
+        child: null,
+        port: running.port,
+        profile,
+        hidden: true,
+        reused: true,
+        close: async () => { await killPid(running.pid) },
+      }
+    }
+  } catch { /* 复用失败就正常新起一个 */ }
   const debugPort = port || (await freePort())
   const plan = buildLaunchPlan({ chromePath: exe, port: debugPort, profile, hidden, extraArgs })
   const child = spawn(plan.cmd, plan.args, { stdio: 'ignore', detached: true })
@@ -107,7 +123,7 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
     try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
-  return { child, port: debugPort, profile, hidden: plan.hidden, close }
+  return { child, port: debugPort, profile, hidden: plan.hidden, reused: false, close }
 }
 
 /** 等 CDP 端口就绪（最多 timeoutMs） */

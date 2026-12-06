@@ -579,6 +579,11 @@ export async function runBrowserLogin(providerId, options = {}) {
         })
       } catch { /* 记录失败不影响结果 */ }
     }
+    // 兜底：扫一遍我们 profile 目录下的孤儿 Chrome（只认 --user-data-dir 在我们目录下的）
+    try {
+      const { reapOurChrome } = await import('./chrome-reaper.js')
+      options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
+    } catch { /* 扫不掉也不影响结果 */ }
     inflight.delete(providerId)
   }
 }

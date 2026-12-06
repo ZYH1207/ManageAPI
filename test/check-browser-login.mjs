@@ -518,6 +518,46 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('清除 profile', JSON.stringify({ entries, mode: mode.toString(8) }))
 }
 
+// 13. 进程回收：只杀我们 profile 目录下的，绝不碰用户日常 Chrome
+{
+  const reaper = await import(join(root, 'core/browser/chrome-reaper.js'))
+  const home2 = join(home, 'reap-home')
+  const ours = join(home2, 'browser-profiles', 'p_a')
+  const userChrome = '/Users/someone/Library/Application Support/Google/Chrome/Default'
+  const psOutput = [
+    `  111 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${ours} --remote-debugging-port=9444 about:blank`,
+    `  222 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${join(home2, 'browser-profiles', 'p_b')} --remote-debugging-port=9445`,
+    `  333 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${userChrome}`,
+    `  444 /usr/bin/node --user-data-dir=${ours}`,   // 不是 Chrome，不能杀
+    `  555 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome`,  // 没有 user-data-dir，不管
+  ].join('\n')
+  const parsed = reaper.parseOurChrome(psOutput, { home: home2 })
+  if (parsed.length === 2 && parsed.every((p) => p.profile.startsWith(ours.slice(0, -1)))) ok('只认出我们 profile 目录下的 Chrome 主进程（2 个）', JSON.stringify(parsed.map((p) => p.pid)))
+  else bad('扫描范围', JSON.stringify(parsed))
+  const found = reaper.findRunningForProfile(psOutput, ours, { home: home2 })
+  if (found && found.pid === 111 && found.port === 9444) ok('单实例复用：能按 profile 找到已在跑的实例与端口')
+  else bad('复用探测', JSON.stringify(found))
+
+  const killed = []
+  const result = await reaper.reapOurChrome({
+    home: home2,
+    keepPids: [111],
+    psImpl: async () => psOutput,
+    killImpl: async (pid) => { killed.push(pid); return true },
+  })
+  if (result.killed === 1 && killed.join(',') === '222' && result.kept.join(',') === '111') {
+    ok('回收：保留当前会话（111），杀掉其它孤儿（222），用户 Chrome（333）与非 Chrome（444/555）不动')
+  } else bad('回收结果', JSON.stringify({ result, killed }))
+
+  const cleaned = await reaper.reapOurChrome({
+    home: home2,
+    psImpl: async () => psOutput,
+    killImpl: async () => true,
+  })
+  if (cleaned.killed === 2) ok('一键清理杀 N 个（cleanup 端点用同一个 reap，返回 {killed:n}）', String(cleaned.killed))
+  else bad('cleanup 计数', JSON.stringify(cleaned))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

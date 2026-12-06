@@ -21,6 +21,7 @@ import { runRenewChain } from '../core/browser/renew-chain.js'
 import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
 import { runBrowserLogin } from '../core/browser/browser-login.js'
 import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
+import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2064,6 +2065,12 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
   const result = await runRenewChain(ctx.params[0], { reason: 'manual' })
   invalidatePricing(ctx.params[0])
   probeLongTermInBackground(ctx.params[0])
+  return { ...result, state: buildState() }
+})
+
+/** 一键清理：杀掉所有「我们起的」后台 Chrome（只认我们 profile 目录，绝不碰用户日常 Chrome） */
+route('POST', /^\/api\/browser\/cleanup$/, async () => {
+  const result = await reapOurChrome({ home: process.env.MANAGE_API_HOME })
   return { ...result, state: buildState() }
 })
 
