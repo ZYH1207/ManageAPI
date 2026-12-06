@@ -386,6 +386,16 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     '短原因溢出用省略号、不换行')
   ok(!app.includes('tokenDeadlineHtml'),
     '到期长文案只留徽章，卡片与详情不各说一遍（不再与 longTerm 打架）')
+  // 卡片徽章不许堆成一片：清掉「自动刷新」独立徽章、不再单独占一行说浏览器同步
+  {
+    const m = /<b class="lt-summary">([\s\S]*?)<\/b>/.exec(app)
+    const line = m ? m[1] : ''
+    const badges = (line.match(/class="badge /g) || []).length
+    ok(badges <= 3, '长期验证摘要行最多 3 个徽章（状态 / 档位，不堆成一片）', String(badges))
+    ok(!line.includes('tokenRenewalBadge'), '摘要行不再单独放「自动刷新」徽章（信息并进档位）')
+    ok(!/<span>\$\{browserSyncText\(p\)\}<\/span>/.test(app),
+      '「浏览器同步：…」不再单独占一行（收进「立即同步」按钮 title）')
+  }
 
   // 登录按钮：20 秒硬超时（AbortController）+ finally 恢复，失败原因写进 #token-login-error
   ok(app.includes('LOGIN_REQUEST_TIMEOUT_MS = 20000'), '登录请求有 20 秒硬超时')

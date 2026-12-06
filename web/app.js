@@ -2830,10 +2830,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             <span class="k">长期验证</span>
             <b class="lt-summary">
               <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
-              ${tokenRenewalBadge(p)}
-              <span class="badge ${expiry.cls}">${expiry.label}</span>
-              ${expiry.when ? `<span class="lt-when">${esc(expiry.when)}</span>` : ''}
-              <span class="badge ${badge.cls}">${esc(badge.label)}</span>
+              ${expiry.when ? `<span class="lt-when" title="${esc(t('站点后台令牌到期时间'))}">${esc(expiry.when)}${expiry.state === 'expiring' || expiry.state === 'expired' ? ` · ${esc(expiry.label)}` : ''}</span>` : `<span class="lt-when">${esc(expiry.label)}</span>`}
+              <span class="badge ${badge.cls}" title="${esc(t('长期验证档位：完全自动 / 后台静默登录 / 需人工辅助 / 需手动'))}">${esc(badge.label)}</span>
               <span class="lt-reason" title="${esc(reasonFull || badge.reason)}">${esc(shortText(badge.reason || reasonFull))}</span>
               <button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button>
               <button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
@@ -2843,9 +2841,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         </div>`
         })()}
 
-        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted)">
-          <span>${browserSyncText(p)}</span>
-          <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(t('让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）'))}">立即同步</button>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--muted)">
+          <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(`${browserSyncText(p)}　—　让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）`)}">立即同步</button>
         </div>
 
         <div class="prov-groups">
