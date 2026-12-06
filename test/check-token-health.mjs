@@ -275,19 +275,38 @@ try {
   {
     const inv = await import('../core/model/inventory.js')
     const base = { kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x' }
+    const futureIso = (h) => new Date(Date.now() + h * 3600_000).toISOString()
     const cases = [
       ['有账号密码', { ...base }, 'auto', '有账号密码，可自动重登'],
       ['只有 refresh_token', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' }, 'conditional', '只存了 refresh_token'],
       ['无凭据', { kind: 'sub2api', adminTokenSource: 'session' }, 'manual', '无凭据'],
       ['验证码拦截', { ...base, tokenRenewError: 'ALTCHA_VERIFICATION_FAILED' }, 'manual', '验证码拦截'],
-      ['Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
-      ['验证码但 Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', tokenRenewError: '人机验证', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
+      // 同步过的站要「令牌还没过期」才算 auto（fixture 给一个未来的到期时间）
+      ['Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
+      ['验证码但 Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), tokenRenewError: '人机验证', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
     ]
     for (const [name, provider, tier, reasonPart] of cases) {
       const lt = inv.publicProvider(provider).longTerm
       if (lt.tier === tier && lt.reason.includes(reasonPart)) console.log(`  ✓ ${name} → ${lt.tier}（${lt.reason}）`)
       else { failed += 1; console.log(`  ✗ ${name} — ${JSON.stringify(lt)}，期望 ${tier}/${reasonPart}`) }
     }
+    // browserSync 曾 synced 但令牌已过期：不能算长期自动
+    {
+      const at = Date.parse('2026-12-06T05:00:00Z')
+      const iso = (h) => new Date(at + h * 3600_000).toISOString()
+      const mk = (extra) => ({ kind: 'sub2api', adminTokenSource: 'session', ...extra })
+      const noneAuto = { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }
+      const fresh = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(4) } }), noneAuto, at)
+      if (fresh.tier === 'auto') console.log('  ✓ 同步且未过期 → auto')
+      else { failed += 1; console.log(`  ✗ 同步未过期 — ${JSON.stringify(fresh)}`) }
+      const stale = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(-2) } }), noneAuto, at)
+      if (stale.tier === 'manual' && stale.reason.includes('已过期')) console.log('  ✓ 同步已过期 + 无凭据 → manual（Chrome 登录态已过期）')
+      else { failed += 1; console.log(`  ✗ 同步已过期(无凭据) — ${JSON.stringify(stale)}`) }
+      const staleRefresh = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(-2) }, refreshTokenEnc: 'y' }), { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, at)
+      if (staleRefresh.tier === 'conditional') console.log('  ✓ 同步已过期 + 有 refresh → conditional')
+      else { failed += 1; console.log(`  ✗ 同步已过期(有refresh) — ${JSON.stringify(staleRefresh)}`) }
+    }
+
     if (!JSON.stringify(inv.publicProvider({ ...base, adminToken: 'secret' })).includes('secret')) {
       console.log('  ✓ longTerm 不泄漏令牌原文')
     } else { failed += 1; console.log('  ✗ longTerm 泄漏令牌') }
