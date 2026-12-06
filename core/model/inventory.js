@@ -3133,6 +3133,35 @@ export async function markManualVerify(providerId, { reason, expiresAt } = {}) {
   return changed
 }
 
+/**
+ * 一次性幂等回填：老凭据只有 loginCred（密文），没有单独的 loginUserName，
+ * 面板账号框就空着。这里解密取出 user 写进 loginUserName（只存用户名，密码仍加密）。
+ * 已回填过的跳过；解不开就跳过并 warn，不影响启动。
+ */
+export async function backfillLoginUserNames({ logger } = {}) {
+  const db = await readDb()
+  const targets = (db.providers || []).filter((p) => p && p.loginCred && !p.loginUserName)
+  let updated = 0
+  for (const provider of targets) {
+    let user = ''
+    try {
+      const cred = JSON.parse(await decryptSecret(provider.loginCred))
+      user = String((cred && cred.user) || '').trim()
+    } catch (error) {
+      logger?.warn?.(`[凭据迁移] ${provider.name || provider.id}：用户名解不出（${error && error.message ? error.message : error}），跳过`)
+      continue
+    }
+    if (!user) continue
+    await mutate((live) => {
+      const p = (live.providers || []).find((x) => x && x.id === provider.id)
+      if (!p || p.loginUserName) return
+      p.loginUserName = user
+      updated += 1
+    })
+  }
+  return { updated, scanned: targets.length }
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p

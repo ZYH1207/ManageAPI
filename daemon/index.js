@@ -171,6 +171,13 @@ const { server, port } = await listen(preferredPort)
 // 故障上报默认打自己：端口可能因占用顺延，必须在 listen 之后注入实际值，
 // 不能写死 4319（否则预览实例的诊断会写进真实实例的库）
 setReportPort(port)
+// 老凭据只有密文、没有单独的用户名：启动时幂等回填一次（失败跳过，不影响启动）
+try {
+  const inv = await import('../core/model/inventory.js')
+  const backfilled = await inv.backfillLoginUserNames({ logger: console })
+  if (backfilled.updated > 0) console.log(`[凭据迁移] 回填登录用户名 ${backfilled.updated} 个`)
+} catch (error) { console.warn('[凭据迁移] 跳过：', error && error.message ? error.message : error) }
+
 // 启动时扫一遍「我们起的」孤儿 Chrome（只看我们 profile 目录，绝不动用户日常 Chrome）
 try {
   const { reapOurChrome } = await import('../core/browser/chrome-reaper.js')
