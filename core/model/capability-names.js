@@ -32,6 +32,33 @@ export const MODEL_FAMILIES = Object.freeze([
   { providers: ['bytedance', 'volcengine'], prefixes: ['seed'] },
 ])
 
+/**
+ * 显式别名：**站点用的名字 → models.dev 官方 modelId**，整名精确匹配（不是子串）。
+ *
+ * 为什么单独一张表、而不是做成模糊规则：模型名差一个字符就是另一个版本
+ * （`k3` 是 Kimi K3 的缩写，`k3.1` 是另一个模型），模糊匹配迟早把 A 的能力
+ * 套到 B 上。所以这里只放「能指名道姓确认是同一个模型」的映射，且必须整名相等。
+ *
+ * `source` 说明这条映射凭什么可信：
+ *   - `alias`          厂商/站点的公认缩写，官方目录里存在同名长名条目（如 k3 → kimi-k3）
+ *   - `manual-confirmed` 目录里没有对应版本、经人确认「按某个官方条目算」（本轮**没有**这种条目）
+ */
+export const MODEL_ALIASES = Object.freeze({
+  k3: Object.freeze({ target: 'kimi-k3', source: 'alias', note: 'Kimi K3 的通用缩写' }),
+})
+
+/**
+ * 把一个站点模型名按显式别名表换成官方 modelId。
+ * @param {string} raw 站点/清单里的模型名
+ * @returns {{ target: string, source: string, note?: string }|null} 没有别名返回 null
+ */
+export function aliasTargetOf(raw) {
+  const key = normalizeModelName(raw)
+  if (!key) return null
+  const hit = Object.prototype.hasOwnProperty.call(MODEL_ALIASES, key) ? MODEL_ALIASES[key] : null
+  return hit ? { ...hit } : null
+}
+
 /** 尾部这些修饰只是转售/版本噪声，不影响「是不是同一个模型」，归一化时剥掉。 */
 const TAIL_TAGS = ['preview', 'exp', 'latest', 'beta']
 
@@ -77,7 +104,9 @@ const FAMILY_PREFIXES = Object.freeze(
 export function nameVariants(raw) {
   const base = normalizeModelName(raw)
   if (!base) return []
-  const out = [base]
+  // 显式别名优先：k3 → kimi-k3。别名是整名精确匹配，不做模糊推断。
+  const alias = aliasTargetOf(base)
+  const out = alias ? [normalizeModelName(alias.target), base] : [base]
   for (const prefix of FAMILY_PREFIXES) {
     if (base.startsWith(`${prefix}-`)) {
       const rest = base.slice(prefix.length + 1)

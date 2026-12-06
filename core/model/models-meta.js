@@ -179,6 +179,11 @@ export function collectModelFacts(db) {
       if (Number.isInteger(c.contextWindow) && c.contextWindow > 0) aggregate.contextWindow = c.contextWindow
       if (Number.isInteger(c.maxTokens) && c.maxTokens > 0) aggregate.maxTokens = c.maxTokens
       if (Array.isArray(c.inputModalities) && c.inputModalities.includes('image')) aggregate.image = true
+      // 推理能力：只有官方目录明确写 true 才算；档位只写目录给了确切 id 的那批。
+      if (c.reasoning === true) aggregate.reasoning = true
+      if (Array.isArray(c.reasoningEfforts) && c.reasoningEfforts.length > 0) {
+        aggregate.reasoningEfforts = c.reasoningEfforts.map(String)
+      }
       aggregate.source = 'catalog'
     } else {
       // 官方没有 → 用站点明确声明（多站取最小值；图片冲突则不写）
@@ -200,7 +205,8 @@ export function collectModelFacts(db) {
  *
  * @param {string} modelKey 清单里的模型 id
  * @param {{ displayNames: Map<string,string>, visionModels: Set<string>, modelFacts?: Map }} ctx
- * @returns {{ name?: string, input_modalities?: string[], context_window?: number, max_tokens?: number }}
+ * @returns {{ name?: string, input_modalities?: string[], context_window?: number, max_tokens?: number,
+ *   reasoning?: boolean, reasoning_efforts?: string[] }}
  */
 export function modelMetaFor(modelKey, ctx) {
   const meta = {}
@@ -223,6 +229,8 @@ export function modelMetaFor(modelKey, ctx) {
         contextWindow: catalog.contextWindow,
         maxTokens: catalog.maxTokens,
         image: Array.isArray(catalog.inputModalities) && catalog.inputModalities.includes('image'),
+        reasoning: catalog.reasoning === true,
+        reasoningEfforts: Array.isArray(catalog.reasoningEfforts) ? catalog.reasoningEfforts.map(String) : [],
         source: 'catalog',
       }
     }
@@ -235,6 +243,15 @@ export function modelMetaFor(modelKey, ctx) {
   // 只有拿到可信事实才写；没有就留空（未知），绝不填默认值
   if (facts && Number.isInteger(facts.contextWindow) && facts.contextWindow > 0) meta.context_window = facts.contextWindow
   if (facts && Number.isInteger(facts.maxTokens) && facts.maxTokens > 0) meta.max_tokens = facts.maxTokens
+  // 推理：只有目录明确声明才算（站点没有可靠的推理声明来源，不猜）。
+  // efforts 为空（目录只给了 toggle）就不写 —— 宿主声明档位必须有确切的 id，
+  // 没有 id 的「档位」发到上游就是 400。
+  if (fromCatalog && facts && facts.reasoning === true) {
+    meta.reasoning = true
+    if (Array.isArray(facts.reasoningEfforts) && facts.reasoningEfforts.length > 0) {
+      meta.reasoning_efforts = facts.reasoningEfforts.slice()
+    }
+  }
   // 来源可追溯：catalog（models.dev 官方条目）或 site（站点自报）
   if (facts && facts.source) meta.capability_source = facts.source
   return meta

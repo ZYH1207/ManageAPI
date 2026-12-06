@@ -1,9 +1,9 @@
 {
-  "source": "/tmp/catalog-snap.json",
+  "source": "/tmp/modelsdev.json",
   "sourceUrl": "https://models.dev/api.json",
-  "digest": "sha256:bdda23b34a8d1186ede7fe90",
+  "digest": "sha256:3c22e9ce56aba33a85506cc7",
   "fetchedAt": "2026-12-04",
-  "modelCount": 175,
+  "modelCount": 176,
   "models": {
     "claude-fable-5": {
       "provider": "anthropic",
@@ -14,6 +14,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-06-09"
     },
@@ -27,6 +35,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-09-01"
     },
     "claude-fable-5-2": {
@@ -38,6 +54,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-11-09"
     },
@@ -51,6 +75,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-10-15"
     },
     "claude-haiku-4-5-20251001": {
@@ -63,6 +88,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-10-15"
     },
     "claude-haiku-5-5": {
@@ -74,6 +100,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-10-07"
     },
@@ -87,6 +121,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2025-11-24"
     },
     "claude-opus-4-5-20251101": {
@@ -98,6 +138,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2025-11-24"
     },
@@ -111,6 +157,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-03-13"
     },
     "claude-opus-4-7": {
@@ -122,6 +175,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-04-16"
     },
@@ -135,6 +196,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-05-28"
     },
     "claude-opus-5": {
@@ -146,6 +215,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-07-24"
     },
@@ -159,6 +236,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-09-22"
     },
     "claude-sonnet-4-6": {
@@ -170,6 +255,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
       ],
       "lastUpdated": "2026-03-13"
     },
@@ -183,6 +275,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-06-30"
     },
     "claude-sonnet-5-5": {
@@ -194,6 +294,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-09-28"
     },
@@ -207,6 +315,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-10-17"
     },
     "deepseek-v4-flash": {
@@ -218,6 +332,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
       ],
       "lastUpdated": "2026-10-17"
     },
@@ -231,6 +351,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-10-17"
     },
     "deepseek-v4-pro": {
@@ -239,6 +365,12 @@
       "source": "models.dev",
       "contextWindow": 1048576,
       "maxTokens": 393216,
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-08-22"
     },
     "gemini-2-5-flash": {
@@ -251,6 +383,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-06-17"
     },
     "gemini-2-5-flash-image": {
@@ -275,6 +408,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-07-22"
     },
     "gemini-2-5-flash-preview-tts": {
@@ -295,6 +429,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-06-17"
     },
     "gemini-2-5-pro-preview-tts": {
@@ -315,6 +450,11 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "high"
+      ],
       "lastUpdated": "2026-05-28"
     },
     "gemini-3-1-flash-lite": {
@@ -326,6 +466,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-05-07"
     },
@@ -339,6 +486,11 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "high"
+      ],
       "lastUpdated": "2026-06-30"
     },
     "gemini-3-1-flash-live": {
@@ -351,6 +503,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-03-26"
     },
     "gemini-3-1-flash-tts": {
@@ -359,6 +518,7 @@
       "source": "models.dev",
       "contextWindow": 8192,
       "maxTokens": 16384,
+      "reasoning": true,
       "lastUpdated": "2026-04-15"
     },
     "gemini-3-1-pro": {
@@ -370,6 +530,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-02-19"
     },
@@ -383,6 +549,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-02-19"
     },
     "gemini-3-5-flash": {
@@ -395,6 +567,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-05-19"
     },
     "gemini-3-5-flash-lite": {
@@ -406,6 +585,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-07-21"
     },
@@ -427,6 +613,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-07-21"
     },
     "gemini-3-7-flash": {
@@ -438,6 +631,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-08-13"
     },
@@ -451,6 +650,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-09-02"
     },
     "gemini-3-flash": {
@@ -462,6 +667,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2025-12-17"
     },
@@ -475,6 +687,11 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high"
+      ],
       "lastUpdated": "2026-05-28"
     },
     "gemini-4-argon": {
@@ -486,6 +703,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-10-13"
     },
@@ -499,6 +722,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-11-10"
     },
     "gemini-4-hydrogen": {
@@ -511,6 +740,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-11-12"
     },
     "gemini-4-neon": {
@@ -522,6 +758,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-11-18"
     },
@@ -555,6 +798,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-09-02"
     },
     "gemini-flash-lite": {
@@ -567,6 +816,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-07-21"
     },
     "gemini-pro": {
@@ -578,6 +834,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2026-02-19"
     },
@@ -595,6 +857,7 @@
       "source": "models.dev",
       "contextWindow": 131072,
       "maxTokens": 98304,
+      "reasoning": true,
       "lastUpdated": "2025-07-28"
     },
     "glm-4-5-air": {
@@ -603,6 +866,7 @@
       "source": "models.dev",
       "contextWindow": 131072,
       "maxTokens": 98304,
+      "reasoning": true,
       "lastUpdated": "2025-07-28"
     },
     "glm-4-5-flash": {
@@ -611,6 +875,7 @@
       "source": "models.dev",
       "contextWindow": 131072,
       "maxTokens": 98304,
+      "reasoning": true,
       "lastUpdated": "2025-07-28"
     },
     "glm-4-5v": {
@@ -623,6 +888,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-08-11"
     },
     "glm-4-6": {
@@ -631,6 +897,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2025-09-30"
     },
     "glm-4-6v": {
@@ -643,6 +910,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-12-08"
     },
     "glm-4-6v-flash": {
@@ -655,6 +923,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-12-08"
     },
     "glm-4-7": {
@@ -663,6 +932,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2025-12-22"
     },
     "glm-4-7-flash": {
@@ -671,6 +941,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-01-19"
     },
     "glm-4-7-flashx": {
@@ -679,6 +950,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-01-19"
     },
     "glm-5": {
@@ -687,6 +959,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-02-12"
     },
     "glm-5-1": {
@@ -695,6 +968,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-04-07"
     },
     "glm-5-2": {
@@ -703,6 +977,11 @@
       "source": "models.dev",
       "contextWindow": 1000000,
       "maxTokens": 131072,
+      "reasoning": true,
+      "reasoningEfforts": [
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-06-13"
     },
     "glm-5-3": {
@@ -711,6 +990,12 @@
       "source": "models.dev",
       "contextWindow": 1000000,
       "maxTokens": 131072,
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-08-14"
     },
     "glm-5-3-flash": {
@@ -722,6 +1007,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
       ],
       "lastUpdated": "2026-08-26"
     },
@@ -735,6 +1026,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-09-18"
     },
     "glm-5-3-flashx-legal": {
@@ -746,6 +1043,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
       ],
       "lastUpdated": "2026-11-02"
     },
@@ -759,6 +1062,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-11-23"
     },
     "glm-5-turbo": {
@@ -767,6 +1076,7 @@
       "source": "models.dev",
       "contextWindow": 202752,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-03-16"
     },
     "glm-5v-turbo": {
@@ -779,6 +1089,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-01"
     },
     "gpt-4-1": {
@@ -863,6 +1174,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2025-08-07"
     },
     "gpt-5-1": {
@@ -874,6 +1192,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2025-11-13"
     },
@@ -887,6 +1212,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2025-12-11"
     },
     "gpt-5-2-pro": {
@@ -898,6 +1231,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2025-12-11"
     },
@@ -911,6 +1250,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-02-05"
     },
     "gpt-5-4": {
@@ -922,6 +1269,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-03-05"
     },
@@ -935,6 +1290,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-03-17"
     },
     "gpt-5-4-nano": {
@@ -946,6 +1309,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-03-17"
     },
@@ -959,6 +1330,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-03-05"
     },
     "gpt-5-5": {
@@ -970,6 +1347,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-04-23"
     },
@@ -983,6 +1368,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-04-23"
     },
     "gpt-5-6": {
@@ -994,6 +1385,15 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-07-09"
     },
@@ -1007,6 +1407,15 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-07-09"
     },
     "gpt-5-6-sol": {
@@ -1018,6 +1427,15 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-07-09"
     },
@@ -1031,6 +1449,15 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-07-09"
     },
     "gpt-5-mini": {
@@ -1042,6 +1469,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
       ],
       "lastUpdated": "2025-08-07"
     },
@@ -1055,6 +1489,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2025-08-07"
     },
     "gpt-5-pro": {
@@ -1066,6 +1507,10 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "high"
       ],
       "lastUpdated": "2025-10-06"
     },
@@ -1079,6 +1524,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-09-29"
     },
     "gpt-6-1-sol-healthcare": {
@@ -1090,6 +1543,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-11-24"
     },
@@ -1103,6 +1564,15 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-10-26"
     },
     "gpt-6-2-astra": {
@@ -1114,6 +1584,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-11-17"
     },
@@ -1127,6 +1605,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-11-24"
     },
     "gpt-6-2-sol": {
@@ -1138,6 +1624,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-11-17"
     },
@@ -1151,6 +1645,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-11-24"
     },
     "gpt-6-astra": {
@@ -1162,6 +1664,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-09-04"
     },
@@ -1175,6 +1685,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-11-24"
     },
     "gpt-6-luna": {
@@ -1186,6 +1704,15 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-09-22"
     },
@@ -1199,6 +1726,15 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-09-22"
     },
     "gpt-daybreak-blue": {
@@ -1211,6 +1747,15 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-08-07"
     },
     "gpt-daybreak-red": {
@@ -1222,6 +1767,15 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-08-07"
     },
@@ -1257,6 +1811,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-03-09"
     },
     "grok-4-20-multi-agent-0309": {
@@ -1268,6 +1823,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-03-09"
     },
@@ -1281,6 +1843,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-04-17"
     },
     "grok-4-5": {
@@ -1292,6 +1862,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-07-08"
     },
@@ -1305,6 +1882,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-08-12"
     },
     "grok-4-7": {
@@ -1316,6 +1900,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-09-21"
     },
@@ -1363,6 +1954,26 @@
       ],
       "lastUpdated": "2026-10-01"
     },
+    "k3": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k3",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "lastUpdated": "2026-07-16",
+      "aliasOf": "kimi-k3",
+      "aliasSource": "alias"
+    },
     "kimi-k2-6": {
       "provider": "moonshotai",
       "modelId": "kimi-k2.6",
@@ -1373,6 +1984,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-20"
     },
     "kimi-k2-7-code": {
@@ -1385,6 +1997,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-06-12"
     },
     "kimi-k2-7-code-highspeed": {
@@ -1397,6 +2010,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-06-12"
     },
     "kimi-k3": {
@@ -1408,6 +2022,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
       ],
       "lastUpdated": "2026-07-16"
     },
@@ -1421,6 +2041,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-10-23"
     },
     "kimi-k3-1-pro-highspeed": {
@@ -1433,6 +2059,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
       "lastUpdated": "2026-10-23"
     },
     "minimax-m2": {
@@ -1441,6 +2073,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2025-10-27"
     },
     "minimax-m2-1": {
@@ -1449,6 +2082,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2025-12-23"
     },
     "minimax-m2-5": {
@@ -1457,6 +2091,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-02-12"
     },
     "minimax-m2-5-highspeed": {
@@ -1465,6 +2100,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-02-13"
     },
     "minimax-m2-7": {
@@ -1473,6 +2109,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-03-18"
     },
     "minimax-m2-7-highspeed": {
@@ -1481,6 +2118,7 @@
       "source": "models.dev",
       "contextWindow": 204800,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-03-18"
     },
     "minimax-m3": {
@@ -1493,6 +2131,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-06-25"
     },
     "minimax-m3-1-flash": {
@@ -1504,6 +2143,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-10-19"
     },
@@ -1517,6 +2164,14 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
       "lastUpdated": "2026-12-03"
     },
     "qwen-flash": {
@@ -1525,6 +2180,7 @@
       "source": "models.dev",
       "contextWindow": 1000000,
       "maxTokens": 32768,
+      "reasoning": true,
       "lastUpdated": "2025-07-28"
     },
     "qwen-flash-character": {
@@ -1573,6 +2229,7 @@
       "source": "models.dev",
       "contextWindow": 1000000,
       "maxTokens": 32768,
+      "reasoning": true,
       "lastUpdated": "2025-09-11"
     },
     "qwen-plus-character": {
@@ -1613,6 +2270,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-23"
     },
     "qwen3-5-27b": {
@@ -1625,6 +2283,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-23"
     },
     "qwen3-5-35b-a3b": {
@@ -1637,6 +2296,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-23"
     },
     "qwen3-5-397b-a17b": {
@@ -1649,6 +2309,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-15"
     },
     "qwen3-5-flash": {
@@ -1661,6 +2322,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-23"
     },
     "qwen3-5-omni-flash": {
@@ -1697,6 +2359,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-02-16"
     },
     "qwen3-6-27b": {
@@ -1709,6 +2372,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-22"
     },
     "qwen3-6-35b-a3b": {
@@ -1721,6 +2385,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-17"
     },
     "qwen3-6-flash": {
@@ -1733,6 +2398,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-27"
     },
     "qwen3-6-plus": {
@@ -1745,6 +2411,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-04-02"
     },
     "qwen3-7-flash": {
@@ -1757,6 +2424,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-07-15"
     },
     "qwen3-7-max": {
@@ -1765,6 +2433,7 @@
       "source": "models.dev",
       "contextWindow": 1000000,
       "maxTokens": 131072,
+      "reasoning": true,
       "lastUpdated": "2026-05-21"
     },
     "qwen3-7-plus": {
@@ -1777,6 +2446,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2026-06-04"
     },
     "qwen3-8-flash": {
@@ -1788,6 +2458,12 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "xhigh"
       ],
       "lastUpdated": "2026-08-26"
     },
@@ -1801,6 +2477,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "xhigh"
+      ],
       "lastUpdated": "2026-08-03"
     },
     "qwen3-8-omni-flash": {
@@ -1812,6 +2494,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "xhigh"
       ],
       "lastUpdated": "2026-09-17"
     },
@@ -1841,6 +2530,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-09-15"
     },
     "qwen3-vl-30b-a3b": {
@@ -1853,6 +2543,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-04"
     },
     "qwen3-vl-plus": {
@@ -1865,6 +2556,7 @@
         "text",
         "image"
       ],
+      "reasoning": true,
       "lastUpdated": "2025-09-23"
     },
     "qwen4-35b-a3b": {
@@ -1877,6 +2569,13 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "high",
+        "xhigh"
+      ],
       "lastUpdated": "2026-12-04"
     },
     "qwen4-max": {
@@ -1888,6 +2587,13 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "none",
+        "low",
+        "high",
+        "xhigh"
       ],
       "lastUpdated": "2026-11-16"
     },
@@ -1909,6 +2615,11 @@
       "source": "models.dev",
       "contextWindow": 256000,
       "maxTokens": 256000,
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high"
+      ],
       "lastUpdated": "2026-02-13"
     },
     "step-3-5-flash-2603": {
@@ -1917,6 +2628,11 @@
       "source": "models.dev",
       "contextWindow": 256000,
       "maxTokens": 256000,
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "high"
+      ],
       "lastUpdated": "2026-04-02"
     },
     "step-3-7-flash": {
@@ -1929,6 +2645,12 @@
         "text",
         "image"
       ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
       "lastUpdated": "2026-05-29"
     },
     "step-5": {
@@ -1940,6 +2662,14 @@
       "inputModalities": [
         "text",
         "image"
+      ],
+      "reasoning": true,
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
       "lastUpdated": "2026-12-01"
     }
