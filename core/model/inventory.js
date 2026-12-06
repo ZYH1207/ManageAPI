@@ -2956,7 +2956,7 @@ export function gradeLongTerm(provider, evidence, hasLogin, hasRefresh) {
  * @param {any} probe provider.longTermProbe（可为空，老数据没探过）
  * @returns {{code:string, text:string}|null}
  */
-export function longTermRootCause(p, autoLogin, tier, probe) {
+export function longTermRootCause(p, autoLogin, tier, probe, now = Date.now()) {
   if (tier !== 'conditional' && tier !== 'manual') return null
   const auto = autoLogin || {}
   const ev = (probe && probe.evidence) || null
@@ -2985,6 +2985,16 @@ export function longTermRootCause(p, autoLogin, tier, probe) {
       text: '只有短期 refresh_token：站点没给可自动重登的账号密码，而 refresh 本身会失效、不能证明能一直轮换',
     }
   }
+  // 登录会话已经过期：过期前系统试过刷新与重读浏览器都没拿到新令牌，只剩人工重登
+  const expiresRaw = (p && p.adminTokenExpiresAt) || (p && p.browserSync && p.browserSync.expiresAt) || null
+  const expiresAt = expiresRaw ? Date.parse(expiresRaw) : NaN
+  const expired = Number.isFinite(expiresAt) && expiresAt <= now
+  if (expired && auto.hasLoginCred !== true) {
+    return {
+      code: 'session-expired',
+      text: '登录会话已过期：过期前系统试过刷新令牌、也重读过浏览器登录态，都没有拿到新令牌，只能人工重新登录一次',
+    }
+  }
   // 需手动（橙）：有账号却登不进去 / refresh 死了且没有账号可重登 / 什么都没有
   if (auto.hasLoginCred === true) {
     return {
@@ -3002,6 +3012,42 @@ export function longTermRootCause(p, autoLogin, tier, probe) {
     code: 'no-credentials',
     text: '没有任何免人工凭据（账号密码 / 还活着的 refresh / 浏览器登录态），只能人工登录一次',
   }
+}
+
+/**
+ * 「做哪一次动作就能变绿」——黄/橙站必须给一句可执行的下一步，不能只说不行。
+ *
+ * 一次动作可以是：填一次账号密码、在 Chrome 登录一次、导入一次会话。
+ * 永久自动的站不给动作（它已经不用你碰了）。
+ *
+ * @returns {string|null}
+ */
+export function longTermAction(tier, rootCause, autoLogin) {
+  if (tier === 'auto') return null
+  const code = rootCause && rootCause.code
+  const auto = autoLogin || {}
+  if (code === 'captcha-login' || (auto.captchaBlocked === true && !auto.hasLoginCred)) {
+    return '此站登录强制人机验证：在 Chrome 里正常登录一次，若站点给了可续期的 refresh_token 就能变绿；否则只能维持半自动'
+  }
+  if (code === 'browser-session-only') {
+    return '在 Chrome 里登录一次该站：站点若能给出 refresh_token，就升级为永久自动；拿不到也能继续静默同步撑到期'
+  }
+  if (code === 'short-refresh') {
+    return '填一次账号密码（登录不需要验证码的站）→ 之后到期能自己重登，永久自动'
+  }
+  if (code === 'session-expired') {
+    return '手动重新登录一次（或在 Chrome 登录后点「重新尝试全链」），拿到可续期凭据即变绿'
+  }
+  if (code === 'refresh-dead') {
+    return '填一次账号密码 → 之后靠账号自动重登；或导入一次完整登录响应（含 refresh_token）'
+  }
+  if (code === 'login-failed') {
+    return '核对一次账号密码是否还有效（在站点能正常登录），再点「重新尝试全链」'
+  }
+  if (auto.hasLoginCred !== true) {
+    return '填一次账号密码，或导入一次完整登录响应（含 refresh_token）→ 拿到可续期凭据即变绿'
+  }
+  return '点「重新尝试全链」再试一次；仍失败就手动登录一次后重新导入'
 }
 
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
@@ -3038,11 +3084,14 @@ export function publicProvider(p) {
         ? gradeLongTerm(p, p.longTermProbe.evidence, Boolean(loginCred), Boolean(p.kind === 'sub2api' && refreshTokenEnc))
         : longTermTier(p, autoLogin)
       const ev = (p.longTermProbe && p.longTermProbe.evidence) || null
+      const rootCause = longTermRootCause(p, autoLogin, base.tier, p.longTermProbe)
       return {
         tier: base.tier,
         reason: base.reason,
         // 为什么还不能永久自动：取链条里第一个断了且无替代路的那一环
-        rootCause: longTermRootCause(p, autoLogin, base.tier, p.longTermProbe),
+        rootCause,
+        // 做哪一次动作就能变绿（黄/橙必给，绿不给）
+        action: longTermAction(base.tier, rootCause, autoLogin),
         // 只读校验没做成（超时/限流）：不降档，但如实标「未验证」，别让人误以为已经验过
         note: ev && ev.browser === 'unknown'
           ? '校验未完成（超时/限流），未验证——按不降级处理'

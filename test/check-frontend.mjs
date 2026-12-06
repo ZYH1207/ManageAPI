@@ -357,6 +357,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(sandbox.renewMethodLabel('browser') === '浏览器登录态' && sandbox.renewMethodLabel('long-lived') === '长期令牌', '方法名翻成人话')
     ok(sandbox.renewChainSummary(null) === '', '没跑过链就不写这一行')
   }
+  ok(/怎么变绿：\$\{esc\(p\.longTerm\.action\)\}/.test(app), '黄/橙站渲染「怎么变绿：<一次动作>」一行（绿站不显示）')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(/\.badge\.ok\s*\{/.test(css) && /\.badge\.warn\s*\{/.test(css) && /\.badge\.manual\s*\{/.test(css), '三档颜色都在：绿(ok)/黄(warn)/橙(manual)')
 }

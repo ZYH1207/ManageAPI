@@ -165,6 +165,36 @@ console.log('续期链（用尽一切办法自动续）')
   else bad('同令牌不覆盖', JSON.stringify({ ok: same.ok, exp: stillOld.adminTokenExpiresAt }))
 }
 
+// ── 3.5 临期（pre-expiry）：preExpiry 四态必须由链自己写准
+{
+  // a) refresh 成功 → refreshed
+  scenario.refreshFail = false
+  await seed({ id: 'p-pre-refresh', name: '临期刷新站', adminTokenSource: 'session', refreshToken: 'ref-ok', adminToken: 'old', expiresAt: new Date(Date.now() + 3 * 3600_000).toISOString() })
+  const r1 = await runRenewChain('p-pre-refresh', { reason: 'pre-expiry' })
+  const p1 = await raw('p-pre-refresh')
+  if (r1.ok && p1.preExpiry && p1.preExpiry.phase === 'refreshed') ok('临期 + refresh 成功 → preExpiry=refreshed（到期顺延）')
+  else bad('preExpiry refreshed', JSON.stringify({ ok: r1.ok, pre: p1.preExpiry }))
+
+  // b) 只读得到同一份 → nothing-new，且绝不覆盖现有令牌
+  scenario.refreshFail = true
+  await seed({ id: 'p-pre-same', name: '临期同令牌站', adminTokenSource: 'session', adminToken: `same-${port}`, expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString() })
+  const beforeSame = await raw('p-pre-same')
+  const r2 = await runRenewChain('p-pre-same', { reason: 'pre-expiry', browserSession: () => ({ found: true, source: 'Chrome', tokens: { accessToken: `same-${port}` } }) })
+  const afterSame = await raw('p-pre-same')
+  if (!r2.ok && afterSame.preExpiry && afterSame.preExpiry.phase === 'nothing-new') ok('临期 + 浏览器里还是同一份 → preExpiry=nothing-new')
+  else bad('preExpiry nothing-new', JSON.stringify({ ok: r2.ok, pre: afterSame.preExpiry }))
+  if (JSON.stringify(beforeSame.adminToken) === JSON.stringify(afterSame.adminToken) && beforeSame.adminTokenExpiresAt === afterSame.adminTokenExpiresAt) {
+    ok('nothing-new 时不覆盖令牌与到期时间')
+  } else bad('nothing-new 覆盖', '令牌/到期被改写')
+
+  // c) 浏览器里读到更新的 → browser-updated
+  const r3 = await runRenewChain('p-pre-same', { reason: 'pre-expiry', browserSession: () => ({ found: true, source: 'Chrome', tokens: { accessToken: `browser-fresh-${port}` } }) })
+  const afterUpd = await raw('p-pre-same')
+  if (r3.ok && r3.method === 'browser' && afterUpd.preExpiry && afterUpd.preExpiry.phase === 'browser-updated') {
+    ok('临期 + 浏览器读到更新 → 导入并 preExpiry=browser-updated', JSON.stringify(r3.browser))
+  } else bad('preExpiry browser-updated', JSON.stringify({ method: r3.method, pre: afterUpd.preExpiry }))
+}
+
 // ── 4. one-api/new-api 生成长期令牌
 {
   await seed({ id: 'p-long', name: '长期令牌站', kind: 'new-api', adminTokenSource: 'login', adminToken: 'one-api-token', adminUserId: '1', expiresAt: new Date(Date.now() + 3600_000).toISOString() })

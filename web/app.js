@@ -2778,6 +2778,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             ${renewChainSummary(p.renewChain) ? `<div class="hint" style="margin-top:2px;color:${p.renewChain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)'}">续期链：${esc(renewChainSummary(p.renewChain))}${p.renewChain.at ? ` · ${fmtDateTime(p.renewChain.at)}` : ''}</div>` : ''}
             ${renewChainStepsLines(p.renewChain).map((line) => `<div class="hint" style="margin-top:1px;color:var(--faint);white-space:pre-wrap">${esc(line)}</div>`).join('')}
             ${longTermRootCauseText(p) ? `<div class="hint" style="margin-top:2px;color:var(--manual)">根因：${esc(longTermRootCauseText(p))}</div>` : ''}
+            ${p.longTerm && p.longTerm.action ? `<div class="hint" style="margin-top:2px;color:var(--accent)">怎么变绿：${esc(p.longTerm.action)}</div>` : ''}
             ${longTermBadge(p).note ? `<div class="hint" style="margin-top:2px;color:var(--faint)">${esc(longTermBadge(p).note)}</div>` : ''}
             ${longTermEvidenceText(p.longTermProbe) ? `<div class="hint" style="margin-top:2px;color:var(--faint)">依据：${esc(longTermEvidenceText(p.longTermProbe))}${p.longTermProbe?.at ? ` · ${fmtDateTime(p.longTermProbe.at)}` : ''}</div>` : ''}
             ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
