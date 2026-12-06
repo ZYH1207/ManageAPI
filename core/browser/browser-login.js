@@ -294,7 +294,9 @@ async function realDriver(context) {
   if (!chromePath) throw new Error('没找到可用的 Chrome（可在 settings.chromePath 指定）')
   const profile = profileDirOf(provider.id)
   const port = await freePort()
-  const hidden = !(settings && settings.browserLoginHidden === false)
+  // 默认把窗口显示给人看；只有 browserLoginShowWindow=false 才静默（隐藏启动）
+  const showWindow = !(settings && settings.browserLoginShowWindow === false)
+  const hidden = !showWindow
   const launched = await launchChrome({ chromePath, profile, port, hidden })
   let cdp = null
   try {
@@ -369,8 +371,8 @@ async function realDriver(context) {
         return driveTurnstile(cdp, { timeoutMs: timeoutMs || 60000 })
       },
       async reveal() {
-        // 需要人动手时：挪到屏幕中间 + 置前（平时窗口在屏幕外）
-        return cdp.revealWindow()
+        // 挪到屏幕中间 + 置前 + 按该实例 pid 解隐藏（不碰用户日常 Chrome）
+        return cdp.revealWindow({ pid: launched.pid || null })
       },
       async readText() {
         try {
