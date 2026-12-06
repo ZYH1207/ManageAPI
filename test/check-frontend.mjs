@@ -640,6 +640,35 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes("user: String(data.user || '').trim()"), '登录请求的账号 trim 过')
 }
 
+// ── 验证码类型人工标注（用户要求：人第一次登录就知道类型，标一次别再探）──
+{
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const sel = html.slice(html.indexOf('id="captcha-kind-select"'), html.indexOf('id="captcha-kind-select"') + 900)
+  const values = [...sel.matchAll(/<option value="([^"]*)"/g)].map((m) => m[1])
+  ok(!!sel, '「验证码类型」下拉在网站令牌弹窗里')
+  ok(JSON.stringify(values) === JSON.stringify(['', 'none', 'turnstile', 'image', 'slider', 'altcha']),
+    '下拉六个候选齐全：自动探测 / 无 / Turnstile / 图片点选 / 滑块 / ALTCHA', values.join(','))
+  ok(html.includes('自动探测（默认）') && html.includes('图片 / 点选验证（需要人过）'), '候选项是用户看得懂的话')
+
+  ok(app.includes('const CAPTCHA_KIND_META = {'), '有验证码类型元信息表（标签 + 一句说明）')
+  ok(app.includes("captchaSel.value = String(provider?.captchaKind || '')"), '打开弹窗时按后端 captchaKind 回填（空=自动探测）')
+  ok(app.includes('captchaSel.dataset.prev = captchaSel.value'), '记住原值，供保存失败时回滚')
+
+  const handler = app.slice(app.indexOf("if (event.target.id === 'captcha-kind-select')"), app.indexOf("if (event.target.id === 'captcha-kind-select')") + 1200)
+  ok(handler.includes("api('PATCH', `/api/providers/${providerId}`, { captchaKind: next || null })"),
+    '改选后立刻 PATCH 保存；空值传 null（恢复自动探测）', )
+  ok(handler.includes('const prev = String(sel.dataset.prev ?? \'\')') && handler.includes('sel.value = prev'),
+    '保存失败把下拉恢复回原值')
+  ok(handler.includes('没保存上：${error.message}'), '保存失败显示后端错误原文')
+  ok(handler.includes('refreshCaptchaKindHint()') && handler.includes('render()'), '保存成功后同步提示并重绘')
+  ok(app.includes('已标注为：${info.label}，后台登录不再探测'), '保存成功给一行短反馈')
+
+  ok(app.includes('function captchaNeedsHuman(value)'), '有「只能人过」判定（image/slider/altcha）')
+  ok(app.includes('已标注为「${info.label}」：点它会直接打开窗口并填好账号密码'),
+    '标成需人过时，自动登录按钮 title 改成「直接打开窗口等你过验证」')
+  ok(app.includes("const captchaMark = p.captchaKind ?"), '已标注的站把类型并进卡片 title（不新增行，保持一行摘要）')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

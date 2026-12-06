@@ -1093,6 +1093,20 @@
             <span class="hint" style="margin:0">先试左边；不行再手动过一次</span>
           </div>
           <div class="hint" id="capture-login-status" role="status" hidden></div>
+          <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
+          <div id="captcha-kind-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px">
+            <label style="margin:0;display:flex;align-items:center;gap:8px">验证码类型
+              <select id="captcha-kind-select" name="captchaKind" style="min-width:220px">
+                <option value="">自动探测（默认）</option>
+                <option value="none">没有验证码</option>
+                <option value="turnstile">等待即可自动过（Cloudflare Turnstile）</option>
+                <option value="image">图片 / 点选验证（需要人过）</option>
+                <option value="slider">滑块 / 拼图（需要人过）</option>
+                <option value="altcha">ALTCHA 计算（可自算）</option>
+              </select>
+            </label>
+            <span class="hint" id="captcha-kind-hint" style="margin:0"></span>
+          </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
             <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>

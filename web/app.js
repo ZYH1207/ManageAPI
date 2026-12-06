@@ -2824,7 +2824,9 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           const expiry = tokenExpiryInfo(p)
           const badge = longTermBadge(p)
           // 卡片只放一行结论：根因全文、怎么变绿、续期链每步、错误原文全收进详情弹窗
-          const reasonFull = [badge.reason, longTermRootCauseText(p), p.longTerm?.action, badge.note].filter(Boolean).join(' / ')
+          // 已人工标注验证码类型的站，把标注并进 title（卡片仍只有一行摘要，不新增行）
+          const captchaMark = p.captchaKind ? `已标注验证码类型：${captchaKindInfo(p.captchaKind).label}` : ''
+          const reasonFull = [badge.reason, longTermRootCauseText(p), p.longTerm?.action, badge.note, captchaMark].filter(Boolean).join(' / ')
           return `<div class="prov-tiles">
           <div class="lt-wide" title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组；长期验证这一行是结论，细节点「详情」'))}">
             <span class="k">长期验证</span>
@@ -3588,6 +3590,40 @@ async function runBrowserLogin(providerId, button) {
   }
 }
 
+// ── 验证码类型（人工标注）────────────────────────────────────
+// 用户第一次登录后就知道这站是什么类型，标一次，以后后台登录不再重复探测。
+const CAPTCHA_KIND_META = {
+  '': { label: '自动探测', note: '还没标注：每次登录会先探一次类型（探错会白等，比如把图片验证认成没有）' },
+  none: { label: '没有验证码', note: '已标注为没有验证码，登录不再探测' },
+  turnstile: { label: '等待即可自动过', note: '已标注为 Cloudflare Turnstile：后台浏览器等它自己过，全程不用你动手' },
+  image: { label: '图片 / 点选验证', note: '已标注为需要人过：点「自动登录」会直接打开窗口并填好账号密码，你过完验证就行' },
+  slider: { label: '滑块 / 拼图', note: '已标注为需要人过：点「自动登录」会直接打开窗口并填好账号密码，你拖一下就行' },
+  altcha: { label: 'ALTCHA 计算', note: '已标注为 ALTCHA：程序会自己算，算不出来才交给你' },
+}
+
+function captchaKindInfo(value) {
+  return CAPTCHA_KIND_META[String(value || '')] || CAPTCHA_KIND_META['']
+}
+
+/** 标成「只能人过」的几类：按钮提示要提前说清楚，别让人干等。 */
+function captchaNeedsHuman(value) {
+  return ['image', 'slider', 'altcha'].includes(String(value || ''))
+}
+
+function refreshCaptchaKindHint() {
+  const sel = $('#captcha-kind-select')
+  if (!sel) return
+  const info = captchaKindInfo(sel.value)
+  const hint = $('#captcha-kind-hint')
+  if (hint) hint.textContent = info.note
+  const btn = $('#login-modal')?.querySelector('[data-act="browser-login"]')
+  if (btn) {
+    btn.title = captchaNeedsHuman(sel.value)
+      ? `已标注为「${info.label}」：点它会直接打开窗口并填好账号密码，等你过完验证（不再重复探测）`
+      : '在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链'
+  }
+}
+
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
@@ -3636,6 +3672,14 @@ function openLoginModal(providerId) {
   form.elements.password.placeholder = provider?.hasLoginCred
     ? '已保存（留空即沿用上次密码）'
     : '首次登录请填密码'
+  // 验证码类型回填：库里标了就用标的，没标就是「自动探测」
+  const captchaSel = $('#captcha-kind-select')
+  if (captchaSel) {
+    captchaSel.value = String(provider?.captchaKind || '')
+    captchaSel.dataset.provider = providerId
+    captchaSel.dataset.prev = captchaSel.value
+    refreshCaptchaKindHint()
+  }
   modal.hidden = false
   translateDom(modal)
   setTimeout(() => form.elements.user?.focus(), 60)
@@ -13370,6 +13414,34 @@ document.addEventListener('click', (event) => {
 })
 
 document.addEventListener('change', async (event) => {
+  // 验证码类型标注：改完立刻存库；失败就把下拉恢复回原值并说明原因
+  if (event.target.id === 'captcha-kind-select') {
+    const sel = event.target
+    const providerId = sel.dataset.provider || $('#login-modal')?.dataset.provider
+    if (!providerId) return
+    const next = String(sel.value || '')
+    const prev = String(sel.dataset.prev ?? '')
+    const hint = $('#captcha-kind-hint')
+    sel.disabled = true
+    try {
+      // 空值 = 恢复自动探测，后端要的是 null 而不是空字符串
+      const updated = await api('PATCH', `/api/providers/${providerId}`, { captchaKind: next || null })
+      if (updated && Array.isArray(updated.providers)) state = updated
+      sel.dataset.prev = next
+      const info = captchaKindInfo(next)
+      refreshCaptchaKindHint()
+      if (hint) hint.textContent = `已标注为：${info.label}，后台登录不再探测`
+      render()
+    } catch (error) {
+      sel.value = prev
+      refreshCaptchaKindHint()
+      if (hint) hint.textContent = `没保存上：${error.message}`
+    } finally {
+      sel.disabled = false
+    }
+    return
+  }
+
   // 手动价格对比：基准模型切换。只改内存状态并原地重绘，不重新拉后端数据。
   if (event.target.id === 'pb-compare-base-sel') {
     pbCompareBase = event.target.value
