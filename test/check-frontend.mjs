@@ -542,7 +542,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // 新 phase
   ok(app.includes("phase === 'needs-credentials'"), 'needs-credentials 有分支')
   ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 文案（两处都没有时）')
-  ok(app.includes("phase === 'timeout'") && app.includes('5 分钟内没检测到验证完成，已关闭窗口'), '人工接管超时文案')
+  ok(app.includes("phase === 'timeout'") && app.includes('10 分钟内没检测到验证完成，已关闭窗口'), '人工接管超时文案')
   ok(!app.includes('当前档位：${badge.label}'), '结果行仍保持一句话')
 
   // 「后台浏览器已关闭」只在后端真关了之后才说
@@ -578,7 +578,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 {
   ok(app.includes('result && result.keepOpen === true'), '按 keepOpen 严格判定窗口是否已弹出')
   ok(app.includes('窗口已弹出（标题含「ManageAPI 站点验证」）'), 'keepOpen：让用户在我们弹出的窗口里完成验证')
-  ok(app.includes('5 分钟内有效'), 'keepOpen：说清有效时间')
+  ok(app.includes('最多 10 分钟'), 'keepOpen：说清有效时间')
   ok(app.includes('请改用「打开站点完成验证并自动导入」手动过一次'), '无 keepOpen：才提示改用手动入口')
   {
     // 只有「窗口没留」时才把焦点引到手动入口
@@ -613,10 +613,11 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 交出窗口后前端要自己发现「验证成功」（2026-12，用户实测：验证完网关没反应）
 {
   ok(app.includes('const BROWSER_LOGIN_POLL_MS = 2500'), '交出窗口后每 2.5 秒查一次状态')
-  ok(app.includes('const BROWSER_LOGIN_POLL_MAX_MS = 300000'), '最多等 5 分钟（与后端接管窗口时长一致）')
+  ok(app.includes('const BROWSER_LOGIN_POLL_MAX_MS = 600000'), '最多等 10 分钟（与后端接管窗口时长一致）')
   ok(app.includes('if (keepOpen) startBrowserLoginPoll(providerId, browserLoginBaseline)'), '只有窗口真留给人时才轮询')
   const iPoll = app.indexOf('function startBrowserLoginPoll')
-  const pollSrc = app.slice(iPoll, iPoll + 1800)
+  const iPollEnd = app.indexOf('\nfunction startBrowserLoginPoll', iPoll)
+  const pollSrc = app.slice(iPoll, iPollEnd > iPoll ? iPollEnd : iPoll + 4000)
   ok(pollSrc.includes('captureLoginFingerprint(provider) !== baseline.fingerprint'), '成功判据：令牌指纹变化')
   ok(pollSrc.includes("bl.phase === 'captured' && String(bl.at || '') !== baseline.browserLoginAt"), '旧 captured 不算（必须比对时间戳，否则点击后立刻谎报成功）')
   ok(app.includes("browserLoginAt: (beforeLogin && beforeLogin.browserLogin && beforeLogin.browserLogin.at) || ''"), '基线带上 browserLogin.at')
@@ -787,8 +788,10 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(stageSrc.includes("button.textContent = '同步余额中…'"), '同步余额时按钮改成「同步余额中…」')
   ok(stageSrc.includes("setLongRunCancelVisible('browser-login', false)"), '同步余额时收起「取消后台登录」（登录那步已经结束）')
   const iEnter = fnSrc.indexOf('enterBalanceSyncStage()')
-  const iWait = fnSrc.indexOf('waitBalanceSynced(providerId')
+  const iWait = fnSrc.indexOf('syncBalanceAfterLogin(providerId')
   ok(iEnter > 0 && iWait > iEnter, '先换按钮状态，再去等余额（顺序对）')
+  ok(app.includes('return waitBalanceSynced(providerId, baselineSignature, run)'),
+    'syncBalanceAfterLogin 内部才去等余额（组合关系没断）')
 
   // ② 所有结束路径都收尾：finally 里 endLongRun + 恢复按钮，且余额等待在 try 内
   ok(/\} finally \{[\s\S]{0,160}endLongRun\('browser-login', run\)/.test(fnSrc), 'finally 里一定 endLongRun（异常/超时也跑到）')
@@ -804,6 +807,43 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(fnSrc.includes('renewChainStepsLines(result.chain)'), '每步结果也进 title（悬停可查，正文不糊）')
   ok(/const say = \(line, isError = false, titleText = ''\)/.test(app) && app.includes('if (box) box.title = titleText || line'),
     'say() 支持 title，状态行悬停能看到全文')
+}
+
+// ── 登录后余额必须自己刷出来（用户：得手动刷新页面才看到余额）──
+{
+  const iWait = app.indexOf('async function waitBalanceSynced')
+  const iWaitEnd = app.indexOf('\n}', iWait)
+  const waitSrc = app.slice(iWait, iWaitEnd > iWait ? iWaitEnd : iWait + 1500)
+
+  // ① 不依赖弹窗：整段里不能有「弹窗关了就直接 return」
+  ok(!/login-modal'\)\?\.hidden\)\s*return/.test(waitSrc), '余额轮询不看弹窗开没开（关了也继续盯）')
+  ok(waitSrc.includes('if (run && run.cancelled) return null'), '只有「用户点了取消」才停（其余照常等）')
+  const iPoll = app.indexOf('function startBrowserLoginPoll')
+  const iPollEnd = app.indexOf('\nfunction startBrowserLoginPoll', iPoll)
+  const pollSrc2 = app.slice(iPoll, iPollEnd > iPoll ? iPollEnd : iPoll + 4000)
+  ok(!pollSrc2.includes('watchingModal'), '「等你验证」的轮询也去掉了 watchingModal 提前退出')
+  ok(pollSrc2.includes('syncBalanceAfterLogin(providerId, balanceBaseline)'), '交人验证成功后同样跑余额同步（不只自动登录那条路）')
+
+  // ② autoRefresh 关掉时，登录成功仍强制静默刷一次（只这一次，不改开关）
+  ok(app.includes('async function noteLoginSuccess(') && app.includes("if (!autoRefresh)"),
+    'autoRefresh 关闭时也有补刷分支')
+  ok(/async function noteLoginSuccess\([\s\S]{0,400}api\('GET', '\/api\/state'/.test(app),
+    '补刷就是静默拉一次 /api/state 并 render（不改用户开关）')
+  ok(app.includes('await noteLoginSuccess(providerId)'), '成功分支里确实调用了这条补刷')
+  ok(/lastLoginSuccessAt\.set\(providerId, Date\.now\(\)\)/.test(app), '记下「刚登录成功」的时间戳')
+
+  // ③ 判据包含 balanceCheckedAt / tokenStatus
+  const iSig = app.indexOf('function providerBalanceSignature(')
+  const sigSrc = app.slice(iSig, iSig + 400)
+  ok(sigSrc.includes('balanceCheckedAt'), '余额判据含 balanceCheckedAt（后端异步采集时间）')
+  ok(sigSrc.includes('tokenStatus'), '余额判据含 tokenStatus（令牌恢复也算已更新）')
+
+  // ④ visibilitychange：关掉自动刷新时，刚登录过（5 分钟内）也补刷
+  const iVis = app.indexOf("document.addEventListener('visibilitychange'")
+  const visSrc = app.slice(iVis, iVis + 500)
+  ok(visSrc.includes('lastLoginSuccessAt.values()') && visSrc.includes('5 * 60 * 1000'),
+    '切回页面时：5 分钟内登录过就补一次静默刷新（关掉自动刷新也生效）')
+  ok(visSrc.includes('if (autoRefresh)'), '开着自动刷新时仍走原来的补刷逻辑（没被改坏）')
 }
 
 console.log('')

@@ -3296,7 +3296,7 @@ async function pollCaptureLogin(providerId, baseline, allowStateFallback = true)
  * 「请完成验证」，只有切走再切回来（visibilitychange）才补刷一次——用户实测就是这么被坑的。
  */
 const BROWSER_LOGIN_POLL_MS = 2500
-const BROWSER_LOGIN_POLL_MAX_MS = 300000
+const BROWSER_LOGIN_POLL_MAX_MS = 600000
 let browserLoginPollTimer = null
 
 /** 停表：任何离开「等你验证」的路径都要先停，别留一个没人管的定时器 */
@@ -3308,13 +3308,12 @@ function stopBrowserLoginPoll() {
 function startBrowserLoginPoll(providerId, baseline) {
   stopBrowserLoginPoll()
   const startedAt = Date.now()
-  // 只有弹窗开着才算「还在等」：用户关掉弹窗就不再偷偷轮询
-  const watchingModal = Boolean($('#login-modal') && !$('#login-modal').hidden)
+  // 弹窗关掉也继续盯到出结果：人关弹窗往往正是「验证做完了、去看别处」
+  const balanceBaseline = providerBalanceSignature((state.providers || []).find((p) => p.id === providerId))
   const tick = async () => {
     browserLoginPollTimer = null
-    if (watchingModal && $('#login-modal')?.hidden) return
     if (Date.now() - startedAt >= BROWSER_LOGIN_POLL_MAX_MS) {
-      setCaptureLoginStatus('5 分钟内没检测到验证完成，可再点一次「自动登录」', 'warn')
+      setCaptureLoginStatus('10 分钟内没检测到验证完成，可再点一次「自动登录」', 'warn')
       return
     }
     const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
@@ -3329,7 +3328,16 @@ function startBrowserLoginPoll(providerId, baseline) {
         render()
         const form = document.querySelector('#form-login')
         if (form?.elements?.password) form.elements.password.value = ''
-        setCaptureLoginStatus(`已在窗口里读到令牌并导入${captureExpiryText(provider.adminTokenExpiresAt)}`, 'ok')
+        setCaptureLoginStatus(`已导入${captureExpiryText(provider.adminTokenExpiresAt)}；正在同步余额…`, 'warn')
+        // 交人验证这条路径同样要补刷 + 盯余额，否则卡片一直停在旧数
+        const synced = await syncBalanceAfterLogin(providerId, balanceBaseline)
+        const balanceText = balanceTextOf(synced || (state.providers || []).find((p) => p.id === providerId))
+        setCaptureLoginStatus(
+          synced
+            ? `已导入${captureExpiryText(provider.adminTokenExpiresAt)}；余额 ${balanceText || '已更新'}`
+            : `已导入${captureExpiryText(provider.adminTokenExpiresAt)}；余额还没同步上，可点卡片上的「立即同步」`,
+          synced ? 'ok' : 'warn',
+        )
         return
       }
       if (bl.phase === 'failed' || bl.phase === 'timeout') {
@@ -3484,7 +3492,7 @@ const BROWSER_LOGIN_STATUS_POLL_MS = 2000
 // POST 的超时：新后端立刻返回 starting，感觉不到这 120 秒；
 // 万一还在跑老同步实现，给足时间也不会把一次正常登录误判成「启动失败」。
 const BROWSER_LOGIN_START_TIMEOUT_MS = 120000
-const BROWSER_LOGIN_WAIT_MAX_MS = 300000 // 与后端「交人接管 5 分钟」对齐
+const BROWSER_LOGIN_WAIT_MAX_MS = 600000 // 与后端「交人接管 10 分钟」对齐
 
 const BROWSER_LOGIN_FINAL_PHASES = ['captured', 'needs-manual', 'needs-credentials', 'failed', 'cancelled', 'timeout']
 
@@ -3508,7 +3516,7 @@ async function pollBrowserLoginStatus(providerId, run) {
   while (true) {
     if (run && run.cancelled) return { phase: 'cancelled' }
     if (Date.now() - startedAt > BROWSER_LOGIN_WAIT_MAX_MS) {
-      return { phase: 'failed', reason: '前端等待超时（5 分钟）', detail: '后端可能还在跑；可点「取消后台登录」停掉它，或稍后看状态。' }
+      return { phase: 'failed', reason: '前端等待超时（10 分钟）', detail: '后端可能还在跑；可点「取消后台登录」停掉它，或稍后看状态。' }
     }
     await new Promise((resolve) => setTimeout(resolve, BROWSER_LOGIN_STATUS_POLL_MS))
     let status = null
@@ -3548,7 +3556,8 @@ const BALANCE_SYNC_MAX_MS = 40000
 function providerBalanceSignature(p) {
   if (!p) return ''
   const q = typeof p.quotaRemaining === 'number' ? p.quotaRemaining : 'na'
-  return `${q}|${p.balanceUpdatedAt || p.quotaCheckedAt || ''}`
+  // 后端采集是异步的：余额、采集时间、令牌状态任一变了就算「已更新」
+  return `${q}|${p.balanceCheckedAt || p.balanceUpdatedAt || p.quotaCheckedAt || ''}|${p.tokenStatus || ''}`
 }
 
 function balanceTextOf(p) {
@@ -3557,9 +3566,11 @@ function balanceTextOf(p) {
 }
 
 /** 轮询到该站余额相对点击前发生变化；超时返回 null（不是失败，只是还没同步上）。 */
-async function waitBalanceSynced(providerId, baselineSignature) {
+async function waitBalanceSynced(providerId, baselineSignature, run = null) {
   const startedAt = Date.now()
   while (Date.now() - startedAt < BALANCE_SYNC_MAX_MS) {
+    // 弹窗关不关都要继续：余额是后端异步采到的，人一关弹窗就不刷就是「余额未同步」的真因
+    if (run && run.cancelled) return null
     await new Promise((resolve) => setTimeout(resolve, BALANCE_SYNC_POLL_MS))
     const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
     if (fresh) state = fresh
@@ -3568,6 +3579,31 @@ async function waitBalanceSynced(providerId, baselineSignature) {
     if (p && providerBalanceSignature(p) !== baselineSignature) return p
   }
   return null
+}
+
+// 最近一次登录成功的时间：切回页面时据此补一次静默刷新
+const lastLoginSuccessAt = new Map()
+
+/**
+ * 登录成功之后统一走这里：
+ *  ① autoRefresh 关着也强制静默刷一次（只这一次，不改用户的开关）
+ *  ② 盯着余额，最多 40 秒；弹窗关了也照样盯（余额是后端异步采的）
+ * 返回同步到的 provider，或 null（还没采到）。
+ */
+async function noteLoginSuccess(providerId) {
+  lastLoginSuccessAt.set(providerId, Date.now())
+  if (!autoRefresh) {
+    const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+    if (fresh) {
+      state = fresh
+      render()
+    }
+  }
+}
+
+async function syncBalanceAfterLogin(providerId, baselineSignature, run = null) {
+  await noteLoginSuccess(providerId)
+  return waitBalanceSynced(providerId, baselineSignature, run)
 }
 
 // ── 长流程的可取消状态 ─────────────────────────────────────────
@@ -3724,7 +3760,7 @@ async function runBrowserLogin(providerId, button) {
       if (providerBalanceSignature(now) === baseBalance) {
         enterBalanceSyncStage()
         setCaptureLoginStatus(`${head}；正在同步余额…`, 'warn')
-        const synced = await waitBalanceSynced(providerId, baseBalance)
+        const synced = await syncBalanceAfterLogin(providerId, baseBalance, run)
         const balanceText = balanceTextOf(synced)
         say(
           synced
@@ -3734,6 +3770,8 @@ async function runBrowserLogin(providerId, button) {
           detailTitle,
         )
       } else {
+        // 余额已经是新的：仍然记一次「刚登录过」并按需补刷，保证关掉自动刷新时页面也不落伍
+        await noteLoginSuccess(providerId)
         const balanceText = balanceTextOf(now)
         say(balanceText ? `${head}；余额 ${balanceText}` : head, false, detailTitle)
       }
@@ -3743,7 +3781,7 @@ async function runBrowserLogin(providerId, button) {
       // 不能再把人引到「站点验证」——那是用户日常 Chrome，读不到 sessionStorage 里的令牌（已踩过）。
       const keepOpen = result && result.keepOpen === true
       const line = keepOpen
-        ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，5 分钟内有效${closedNote(now)}`
+        ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，最多 10 分钟${closedNote(now)}`
         : `浏览器没能自动过验证：请改用「打开站点完成验证并自动导入」手动过一次（登录一次就行）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
       if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
@@ -3767,8 +3805,8 @@ async function runBrowserLogin(providerId, button) {
       if (!inlineShown()) toast('已取消，令牌没有改动')
     } else if (phase === 'timeout') {
       // 人工接管超时：窗口已被后端关掉，别再让用户干等
-      setCaptureLoginStatus('5 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
-      if (!inlineShown()) toast('5 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
+      setCaptureLoginStatus('10 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
+      if (!inlineShown()) toast('10 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
     } else {
       const detail = (result && (result.error || result.reason)) || '后台浏览器登录失败'
       setCaptureLoginStatus(`自动登录失败：${detail}`, 'bad')
@@ -4929,8 +4967,15 @@ function setAutoRefresh(next) {
 }
 
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return
   // 回到前台立刻补一次，别让人盯着切走前的旧数据
-  if (document.visibilityState === 'visible' && autoRefresh) void refreshState({ silent: true })
+  if (autoRefresh) {
+    void refreshState({ silent: true })
+    return
+  }
+  // 关掉自动刷新时：刚登录过（5 分钟内）也要补一次——那次的余额是后端后到的
+  const recent = [...lastLoginSuccessAt.values()].some((at) => Date.now() - at < 5 * 60 * 1000)
+  if (recent) void refreshState({ silent: true })
 })
 
 // --------------------------------------------------------------- 忽略模型
