@@ -987,6 +987,8 @@ async function buildState({ light = false } = {}) {
     // 看板第二句（全场冠军行）的档位：与 headlineMode 分开存
     championMode: normalizeDecisionMode(db.settings.championMode),
     dataDir: store.dataDir(),
+    // 「到期需要你验证一次」的结构化通知：两端通知中心直接渲染这一份
+    verifyNotices: inv.verifyNoticesOf(db.providers),
     // 令牌与余额挂在站点上：它们是「一个后台账号一套」，跟下面挂几个 Key 无关
     // 顺序按 sortOrder（站点卡上的上移/下移），没设过的按创建时间兜底
     providers: [...db.providers]

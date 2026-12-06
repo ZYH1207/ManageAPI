@@ -174,6 +174,35 @@ console.log('打开站点 → 过验证 → 自动捡回令牌')
   else bad('清标记', JSON.stringify(cleared.manualVerifyNeeded))
 }
 
+// 6.5 结构化通知：两端通知中心直接渲染 verifyNotices，同周期只有一条，续上后消失
+{
+  await seed({ id: 'p-notice', token: 'z', expiresAt: '2026-12-08T07:43:00.000Z' })
+  await inv.markManualVerify('p-notice', { reason: '站点返回 400：此站需要在官网完成人机验证', expiresAt: '2026-12-08T07:43:00.000Z' })
+  await inv.markManualVerify('p-notice', { reason: '又来一次', expiresAt: '2026-12-08T07:43:00.000Z' })
+  const providers = (await store.readDb()).providers
+  const notices = inv.verifyNoticesOf(providers, Date.parse('2026-12-06T00:00:00Z'))
+  const mine = notices.filter((n) => n.providerId === 'p-notice')
+  if (mine.length === 1) ok('通知中心条目：同站同到期周期只出一条（不重复轰炸）')
+  else bad('通知去重', JSON.stringify(notices))
+  const n = mine[0] || {}
+  if (n.title && n.title.includes('北辰') && n.title.includes('验证一次') && n.action === 'capture-login' && n.providerId === 'p-notice') {
+    ok('通知带标题与 action=capture-login（点一下直达捕获）', n.title)
+  } else bad('通知字段', JSON.stringify(n))
+  if (String(n.desc || '').includes('到期') && String(n.desc || '').includes('只剩')) ok('通知正文含到期时间与剩余天数')
+  else bad('通知正文', String(n.desc))
+  if (!String(n.desc || '').includes('old-token') && !String(n.desc || '').includes('z')) ok('通知正文不含令牌')
+  else bad('通知泄漏', String(n.desc))
+  // 续上之后（capture 成功清标记）→ 通知自己消失
+  await cap.captureLogin('p-notice', {
+    open: false, intervalMs: 5, timeoutMs: 300,
+    readTokens: () => ({ source: 'Chrome', tokens: { accessToken: `notice-after-${base.length}` } }),
+    sameToken: async () => false,
+  })
+  const after = inv.verifyNoticesOf((await store.readDb()).providers)
+  if (!after.some((x) => x.providerId === 'p-notice')) ok('捕获成功后「去验证」通知自动消失（不需要已读）')
+  else bad('通知未消失', JSON.stringify(after))
+}
+
 // 7. 非验证码失败不发「去验证」（走普通失败），isCaptchaError 判定不回归
 {
   if (!inv.isCaptchaError('站点返回 400：此站需要在官网完成人机验证') && !inv.isCaptchaError('ALTCHA_VERIFICATION_FAILED')) bad('验证码识别', '真实验证码没认出来')
