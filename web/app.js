@@ -3646,9 +3646,21 @@ async function runBrowserLogin(providerId, button) {
     const box = $('#capture-login-status')
     return Boolean(box && !box.hidden && box.offsetParent !== null)
   }
-  const say = (line, isError = false) => {
+  // title 放长内容（续期链每步、失败原因原文），正文只留一句结论——截图上那句拼了整条链，太长
+  const say = (line, isError = false, titleText = '') => {
     setCaptureLoginStatus(line, isError ? 'bad' : 'ok')
+    const box = $('#capture-login-status')
+    if (box) box.title = titleText || line
     if (!inlineShown()) toast(line, isError)
+  }
+  // 进入余额同步阶段：按钮别再写「登录中」，取消按钮也收起来（登录那步已经结束了）
+  const enterBalanceSyncStage = () => {
+    if (button) {
+      button.classList.remove('is-busy')
+      button.disabled = false
+      button.textContent = '同步余额中…'
+    }
+    setLongRunCancelVisible('browser-login', false)
   }
   try {
     setCaptureLoginStatus('正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）', 'warn')
@@ -3698,25 +3710,32 @@ async function runBrowserLogin(providerId, button) {
         result && result.chain && result.chain.expiresAt,
       )
       const summary = result && result.chain ? renewChainSummary(result.chain) : ''
-      const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}${closedNote(now)}`
+      // 正文一句话：到期 +（可选）关窗提示；续期链的每步细节收进 title，别糊在脸上
+      const head = `已导入${expiresText}${closedNote(now)}`
+      const detailTitle = [
+        `已自动登录并导入${expiresText}${closedNote(now)}`,
+        summary ? `续期链：${summary}` : '',
+        result && result.chain ? renewChainStepsLines(result.chain).join(' / ') : '',
+      ].filter(Boolean).join('\n')
       // 把面板窗口要回来：那个独立 Chrome 关掉后焦点可能留在别处（浏览器可能拒绝，best-effort）
       try { window.focus() } catch {}
-      say(line, false)
       // 令牌好了但余额要后端异步采一遍才有：这里盯着它，别让人以为「余额未同步」是失败
       const baseBalance = providerBalanceSignature(beforeLogin)
       if (providerBalanceSignature(now) === baseBalance) {
-        setCaptureLoginStatus(`${line}；正在同步余额…`, 'warn')
+        enterBalanceSyncStage()
+        setCaptureLoginStatus(`${head}；正在同步余额…`, 'warn')
         const synced = await waitBalanceSynced(providerId, baseBalance)
         const balanceText = balanceTextOf(synced)
         say(
           synced
-            ? `${line}；余额 ${balanceText || '已更新'}`
-            : `${line}；余额还没同步上，可点卡片上的「立即同步」`,
+            ? `${head}；余额 ${balanceText || '已更新'}`
+            : `${head}；余额还没同步上，可点卡片上的「立即同步」`,
           false,
+          detailTitle,
         )
       } else {
         const balanceText = balanceTextOf(now)
-        if (balanceText) say(`${line}；余额 ${balanceText}`, false)
+        say(balanceText ? `${head}；余额 ${balanceText}` : head, false, detailTitle)
       }
     } else if (phase === 'needs-manual') {
       const now = await reloadProvider()

@@ -775,6 +775,37 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes("if (action === 'cancel-browser-login')"), '取消按钮仍走 cancel 接口')
 }
 
+// ── 流程结束按钮状态 / 正文不拼续期链（用户截图：已经出结果了按钮还在转）──
+{
+  const iFn = app.indexOf('async function runBrowserLogin')
+  const iFnEnd = app.indexOf('\n// ── ', iFn)
+  const fnSrc = app.slice(iFn, iFnEnd > iFn ? iFnEnd : iFn + 12000)
+
+  // ① 进余额同步阶段就把按钮换掉、取消收起，不能还写「登录中」
+  ok(app.includes('const enterBalanceSyncStage = () => {'), '有「进入余额同步阶段」的显式处理')
+  const stageSrc = app.slice(app.indexOf('const enterBalanceSyncStage = () => {'), app.indexOf('const enterBalanceSyncStage = () => {') + 320)
+  ok(stageSrc.includes("button.textContent = '同步余额中…'"), '同步余额时按钮改成「同步余额中…」')
+  ok(stageSrc.includes("setLongRunCancelVisible('browser-login', false)"), '同步余额时收起「取消后台登录」（登录那步已经结束）')
+  const iEnter = fnSrc.indexOf('enterBalanceSyncStage()')
+  const iWait = fnSrc.indexOf('waitBalanceSynced(providerId')
+  ok(iEnter > 0 && iWait > iEnter, '先换按钮状态，再去等余额（顺序对）')
+
+  // ② 所有结束路径都收尾：finally 里 endLongRun + 恢复按钮，且余额等待在 try 内
+  ok(/\} finally \{[\s\S]{0,160}endLongRun\('browser-login', run\)/.test(fnSrc), 'finally 里一定 endLongRun（异常/超时也跑到）')
+  ok(/\} finally \{[\s\S]{0,400}button\.disabled = false[\s\S]{0,200}button\.textContent = originalLabel/.test(fnSrc),
+    'finally 里恢复按钮文字与可用状态（不会永远停在「登录中」）')
+  const iFinally = fnSrc.indexOf('} finally {')
+  ok(iWait > 0 && iFinally > iWait, '余额同步在 try 里，所以它的超时/报错同样会走到 finally 收尾')
+
+  // ③ 正文只留结论，续期链细节进 title
+  ok(fnSrc.includes('const head = `已导入${expiresText}${closedNote(now)}`'), '成功正文收成一句「已导入（到期 X）」')
+  ok(!/const line = `已自动登录并导入\$\{expiresText\}\$\{summary \? `；续期链/.test(app), '正文不再把续期链拼进去')
+  ok(fnSrc.includes('const detailTitle = [') && fnSrc.includes('summary ? `续期链：${summary}` : \'\''), '续期链摘要挪进 title')
+  ok(fnSrc.includes('renewChainStepsLines(result.chain)'), '每步结果也进 title（悬停可查，正文不糊）')
+  ok(/const say = \(line, isError = false, titleText = ''\)/.test(app) && app.includes('if (box) box.title = titleText || line'),
+    'say() 支持 title，状态行悬停能看到全文')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
