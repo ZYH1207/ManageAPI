@@ -3374,7 +3374,7 @@ async function runCaptureLogin(providerId, button) {
       setCaptureLoginStatus(line, reason === 'already-valid' && chainFailed ? 'warn' : 'ok')
       toast(line)
     } else if (phase === 'timeout') {
-      setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。', 'bad')
+      setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」。', 'bad')
       toast('没读到新令牌，可以稍后重试', true)
     } else if (phase === 'cancelled') {
       setCaptureLoginStatus('已取消等待：不再读浏览器登录态。', '')
@@ -3441,13 +3441,20 @@ async function runBrowserLogin(providerId, button) {
       toast(line)
     } else if (phase === 'needs-manual') {
       const now = await reloadProvider()
-      const line = `浏览器没能自动过验证：请点旁边的「打开站点完成验证并自动导入」，手动过一次（登录一次就行）${closedNote(now)}`
+      // keepOpen=true 表示我们自己的窗口已经弹出来并留着：这时必须在「这个窗口」里完成验证，
+      // 不能再把人引到「站点验证」——那是用户日常 Chrome，读不到 sessionStorage 里的令牌（已踩过）。
+      const keepOpen = result && result.keepOpen === true
+      const line = keepOpen
+        ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，5 分钟内有效${closedNote(now)}`
+        : `浏览器没能自动过验证：请改用「打开站点完成验证并自动导入」手动过一次（登录一次就行）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
-      toast('浏览器没能自动过验证，请手动过一次', true)
-      // 把焦点直接引到手动入口，别让用户自己找
-      const manualBtn = document.querySelector('[data-act="capture-login"]')
-      manualBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-      manualBtn?.focus()
+      toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
+      if (!keepOpen) {
+        // 窗口没留：只有这种情况才把焦点引到手动入口
+        const manualBtn = document.querySelector('[data-act="capture-login"]')
+        manualBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        manualBtn?.focus()
+      }
     } else if (phase === 'needs-credentials') {
       // 没有账号密码时后端不会起浏览器，直说下一步做什么
       const line = '先在账号密码区填一次账号密码，才能自动登录（密码只在本机加密保存，不会发给别处）。'

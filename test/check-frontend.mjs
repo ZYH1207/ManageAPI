@@ -561,6 +561,26 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(seg.includes('await withBusy(actionButton'), '用 withBusy 包住（成功/失败/404 都恢复按钮）')
 }
 
+// ── needs-manual 不再把人引去「站点验证」死路（2026-12）──────────────────
+{
+  ok(app.includes('result && result.keepOpen === true'), '按 keepOpen 严格判定窗口是否已弹出')
+  ok(app.includes('窗口已弹出（标题含「ManageAPI 站点验证」）'), 'keepOpen：让用户在我们弹出的窗口里完成验证')
+  ok(app.includes('5 分钟内有效'), 'keepOpen：说清有效时间')
+  ok(app.includes('请改用「打开站点完成验证并自动导入」手动过一次'), '无 keepOpen：才提示改用手动入口')
+  {
+    // 只有「窗口没留」时才把焦点引到手动入口
+    const iGuard = app.indexOf('if (!keepOpen) {')
+    const seg = app.slice(iGuard, iGuard + 320)
+    ok(iGuard > 0 && seg.includes("querySelector('[data-act=\"capture-login\"]')"), '焦点跳转被 !keepOpen 守住（keepOpen 时不误导）')
+  }
+  ok(app.includes('若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」'),
+    '站点验证超时补一句「会话存储读不到、改用自动登录」')
+  // keepOpen 文案里不能出现指向「站点验证」的指引
+  const iKeep = app.indexOf('窗口已弹出（标题含')
+  const iNext = app.indexOf(": `浏览器没能自动过验证", iKeep)
+  ok(iKeep > 0 && iNext > iKeep, '两条文案是三元分支（不是拼在一起）')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
