@@ -24,19 +24,19 @@ import { once } from 'node:events'
 import {
   ApiHttpError, assertAllowed, assertLoopbackBase, buildQueryString,
   daemonRequest, loopbackBaseUrl, validateDaemonPath,
-} from '../dsh-plugin/lib/http.js'
+} from '../../dsh-plugin/lib/http.js'
 import {
   ROUTES, ROUTE_IDS, STATE_MODE, UNAVAILABLE, AVAILABLE, INGEST_CONTRACT, INGEST_PATH,
   sanitizeState, stateQuery, findRoute, findRouteByPath, isPanelQuery,
   materializeDaemonPath, unavailableFor, clampDays,
-} from '../dsh-plugin/lib/routes.js'
+} from '../../dsh-plugin/lib/routes.js'
 import {
   WRITE_RULES, WRITE_ACTIONS, WRITE_UNAVAILABLE, resolveWrite, findWriteRule,
   validateSettingsPayload, materializeWritePath, summarizeWrite, runWrite,
-} from '../dsh-plugin/lib/write-proxy.js'
+} from '../../dsh-plugin/lib/write-proxy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const BASE = resolve(here, '..')
+const BASE = resolve(here, '..', '..')
 const SERVER = join(BASE, 'daemon', 'server.js')
 const passed = []
 async function ok(label, fn) {

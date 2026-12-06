@@ -116,7 +116,7 @@ try {
   const stage = new Section('[1] B–E 阶段检查（顺序执行）')
   const stageChecks = [
     ['B check-manifest', join(BASE, 'test', 'plugin', 'check-manifest.mjs')],
-    ['C check-dsh-plugin-api', join(BASE, 'test', 'check-dsh-plugin-api.mjs')],
+    ['C check-dsh-plugin-api', join(BASE, 'test', 'plugin', 'check-dsh-plugin-api.mjs')],
     ['D check-dsh-host', join(BASE, 'test', 'plugin', 'check-dsh-host.mjs')],
     ['E check-client-contract', join(BASE, 'test', 'plugin', 'check-client-contract.mjs')],
     // N18 全链路启动验收：真执行 apply()/factory()，真打 4319（只读），把「代码写了但没接上」
