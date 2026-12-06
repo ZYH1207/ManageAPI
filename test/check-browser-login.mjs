@@ -43,7 +43,7 @@ const inv = await import(join(root, 'core/model/inventory.js'))
 
 const PASSWORD = 'super-secret-pw-123'
 
-async function seed({ id = 'p1', withCred = true, token = 'old-token' } = {}) {
+async function seed({ id = 'p1', withCred = true, token = 'old-token', extra = {} } = {}) {
   await store.mutate((db) => {
     db.providers = (db.providers || []).filter((p) => p.id !== id)
     db.providers.push({
@@ -59,6 +59,7 @@ async function seed({ id = 'p1', withCred = true, token = 'old-token' } = {}) {
       adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
       loginCred: withCred ? null : undefined,
       tokenStatus: 'ok',
+      ...extra,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     })
@@ -118,6 +119,58 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   const current = await inv.revealAdminToken('p-already')
   if (current === 'already-token') ok('读到的令牌已入库')
   else bad('入库', String(Boolean(current)))
+}
+
+// 1.5 已知要人过验证（captchaKind=image）：不探测、不等 Turnstile，直接把窗口交给人
+{
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-known-image', extra: { captchaKind: 'image' } })
+  let captchaAsked = 0
+  let turnstileAsked = 0
+  const { driver, seen } = fakeDriver({ readTokens: () => null })
+  driver.captchaType = async () => { captchaAsked += 1; return { type: 'none', challenge: '' } }
+  driver.waitTurnstile = async () => { turnstileAsked += 1; return { ok: true } }
+  const t0 = Date.now()
+  const result = await bl.runBrowserLogin('p-known-image', {
+    driver: () => driver, manualTimeoutMs: 80, credential: { user: 'known@example.com', password: PASSWORD },
+  })
+  const ms = Date.now() - t0
+  if (result.phase === 'needs-manual' && result.keepOpen === true && /captcha-known-image/.test(result.reason)) {
+    ok('已知需人工 → 直接交人（reason=captcha-known-image）', result.reason)
+  } else bad('已知需人工交人', JSON.stringify(result))
+  if (captchaAsked === 0) ok('已知需人工 → 不再探测验证码类型（不重复步骤）')
+  else bad('仍在探测', String(captchaAsked))
+  if (turnstileAsked === 0) ok('已知需人工 → 不再白等 Turnstile（用户实测白转 60 秒）')
+  else bad('仍在等 Turnstile', String(turnstileAsked))
+  if (seen.fills === 1) ok('交人前照样把账号密码填好（不用他自己敲）')
+  else bad('填表次数', String(seen.fills))
+  if (ms < 1500) ok('立刻交人，不再转一分钟', `${ms}ms`)
+  else bad('交人耗时', `${ms}ms`)
+  if (bl.knownHardCaptchaOf({ captchaKind: 'slider' }) === 'slider' && bl.knownHardCaptchaOf({ captchaKind: 'turnstile' }) === null && bl.knownHardCaptchaOf({}) === null) {
+    ok('knownHardCaptchaOf 只认 image/slider/altcha（Turnstile 仍走自动过）')
+  } else bad('knownHardCaptchaOf', String(bl.knownHardCaptchaOf({ captchaKind: 'turnstile' })))
+  bl.resetBrowserLoginsForTest()
+}
+
+// 1.6 没标注过的站：验证码组件异步渲染，探测要有耐心（codexpert 实测第一次读成 none）
+{
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-late-captcha' })
+  let calls = 0
+  const { driver } = fakeDriver({ readTokens: () => null })
+  driver.captchaType = async () => {
+    calls += 1
+    return calls < 3 ? { type: 'none', challenge: '' } : { type: 'image', challenge: '' }
+  }
+  const result = await bl.runBrowserLogin('p-late-captcha', {
+    driver: () => driver, manualTimeoutMs: 80, captchaDetectMs: 2000, credential: { user: 'late@example.com', password: PASSWORD },
+  })
+  if (result.phase === 'needs-manual' && /captcha-image/.test(result.reason)) {
+    ok('晚渲染的图片验证码能被探测到（不再一次读成 none 就等 Turnstile）', result.reason)
+  } else bad('耐心探测', JSON.stringify(result))
+  if (calls >= 3) ok('探测是轮询的，不是读一次就下结论', `${calls} 次`)
+  else bad('探测次数', String(calls))
+  bl.resetBrowserLoginsForTest()
 }
 
 // 2. 填表 + Turnstile 通过 → 抓到新令牌

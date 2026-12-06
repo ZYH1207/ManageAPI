@@ -29,6 +29,39 @@ import { CAPTCHA_TYPE_SCRIPT, solveAltcha, altchaSubmitScript } from './altcha.j
 const inflight = new Set()
 const nowIso = () => new Date().toISOString()
 
+/**
+ * 只能由人过的验证码。库里已标注过这类（provider.captchaKind）就别再探一遍：
+ * 用户实测 2026-12-06，codexpert 明明标着 image，运行时却探测成 none，于是它去等
+ * Turnstile 等了 60 秒（面板一直转），窗口还被我 park 在屏幕外——用户原话
+ * 「既然标了需人工辅助，那还磨蹭啥，直接拉起来不就完了」。
+ */
+const HARD_CAPTCHA_KINDS = new Set(['image', 'slider', 'altcha'])
+const CAPTCHA_LABEL = { image: '图片/点选验证', slider: '滑块验证', altcha: 'ALTCHA 计算' }
+
+/** 这个站已知要人过验证吗（用户标注优先，其次 daemon 自动探测写入的 captchaKind） */
+export function knownHardCaptchaOf(provider) {
+  const kind = String((provider && provider.captchaKind) || '').toLowerCase()
+  return HARD_CAPTCHA_KINDS.has(kind) ? kind : null
+}
+
+/**
+ * 探测验证码类型。SPA 站的验证码组件是异步渲染的，一次读往往是 none
+ * （codexpert 实测），所以给它一点时间，默认最多 8 秒。
+ */
+async function detectCaptchaKind(driver, options = {}) {
+  // 驱动没有这个能力（注入的测试驱动/老驱动）→ 直接当没有，别白等
+  if (typeof driver.captchaType !== 'function') return { type: 'none', challenge: '' }
+  const budget = Number(options.captchaDetectMs) > 0 ? Number(options.captchaDetectMs) : 8000
+  const deadline = Date.now() + budget
+  let last = { type: 'none', challenge: '' }
+  for (;;) {
+    last = (await driver.captchaType?.().catch(() => null)) || last
+    if (last && last.type && last.type !== 'none') return last
+    if (Date.now() >= deadline) return last || { type: 'none', challenge: '' }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, Math.max(50, deadline - Date.now()))))
+  }
+}
+
 /** 读页面 localStorage 里的令牌（键名各站不同，复用 pickTokens 归一化） */
 const READ_STORAGE = `(() => {
   const out = [];
@@ -317,7 +350,9 @@ async function realDriver(context) {
   const profile = profileDirOf(provider.id)
   const port = await freePort()
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
-  const showWindow = Boolean(options.forceHidden !== true && settings && settings.browserLoginShowWindow === true)
+  // 已知要人过验证的站：一开始就用可见窗口，省掉 park→reveal 这一圈（也就没有「窗口被扔到屏幕外」）
+  const knownManual = Boolean(options.forceVisible === true)
+  const showWindow = Boolean(knownManual || (options.forceHidden !== true && settings && settings.browserLoginShowWindow === true))
   // 可变：第一次解隐藏成功后置 false，之后任何 reveal 都只挪窗口，绝不再关掉重开
   let hidden = !showWindow
   let launched = null
@@ -703,6 +738,10 @@ export async function runBrowserLogin(providerId, options = {}) {
         detail: '先在账号密码区填一次账号密码：没有凭据不会启动后台浏览器',
       }
     }
+    // 已知这个站要人过验证：一开始就用可见窗口，省掉 park→reveal 那一圈
+    const knownHard = knownHardCaptchaOf(provider)
+    if (knownHard) options.forceVisible = true
+    options.__knownCaptcha = knownHard
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,
       settings: db.settings || {},
@@ -769,8 +808,36 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     options.__credential = credential
 
-    // 3) 先认验证码类型，再决定「自动过」还是「交给人」
-    const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
+    // 3) 已知这个站要人过验证（上次探测到或用户标注）→ 不再探测、不再等验证码自己过，
+    //    直接把窗口给他并填好账号密码。用户实测：标着 image 却在运行时探成 none，
+    //    于是白等 60 秒 Turnstile，窗口还被我 park 在屏幕外，得他自己拖回来。
+    if (knownHard && HARD_CAPTCHA_KINDS.has(knownHard)) {
+      const submittedEarly = await driver.fillAndSubmit(credential.user, credential.password).catch(() => ({ ok: false }))
+      try {
+        await mutate((live) => {
+          const hit = (live.providers || []).find((x) => x && x.id === providerId)
+          if (hit) hit.tokenCaptchaAt = nowIso()
+        })
+      } catch { /* 记不下来不影响本次登录 */ }
+      options.__captchaType = knownHard
+      options.logger?.info?.('[后台登录] 已知需人工验证，跳过探测直接交人', {
+        captchaKind: knownHard,
+        filled: Boolean(submittedEarly && submittedEarly.ok),
+      })
+      return await takeOver({
+        reason: `captcha-known-${knownHard}`,
+        detail: `这个站上次就确认要人工过${CAPTCHA_LABEL[knownHard] || '人机验证'}，已经直接给你打开窗口并填好账号密码`,
+        captchaType: knownHard,
+        driver,
+        providerId,
+        options,
+        existing,
+      })
+    }
+
+    // 4) 没标注过的站才探测。SPA 的验证码组件是异步渲染的，一次读往往就是 none
+    //    （codexpert 实测），给它几秒再下结论
+    const captcha = await detectCaptchaKind(driver, options)
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     // 一旦发现这个站登录要人机验证，就记下来：判档时「有账号密码」不能算自动
     if (captcha.type && captcha.type !== 'none') {
