@@ -176,6 +176,9 @@ try {
   const inv = await import('../core/model/inventory.js')
   const backfilled = await inv.backfillLoginUserNames({ logger: console })
   if (backfilled.updated > 0) console.log(`[凭据迁移] 回填登录用户名 ${backfilled.updated} 个`)
+  // 已知站点的验证码类型回填（只填空的，不覆盖用户手动标注）
+  const captcha = await inv.backfillCaptchaKind({ logger: console })
+  if (captcha.updated > 0) console.log(`[验证码类型] 回填 ${captcha.updated} 个已知站`)
 } catch (error) { console.warn('[凭据迁移] 跳过：', error && error.message ? error.message : error) }
 
 // 启动时扫一遍「我们起的」孤儿 Chrome（只看我们 profile 目录，绝不动用户日常 Chrome）

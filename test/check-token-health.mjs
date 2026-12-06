@@ -549,6 +549,9 @@ try {
       t('background(turnstile)', { kind: 'sub2api', loginCred: 'x', browserLogin: { captchaType: 'turnstile' } }, { browser: 'found-valid' }, 'manual', 'background')
       t('assisted(image)', { kind: 'sub2api', refreshTokenEnc: 'x', browserLogin: { captchaType: 'image' } }, { refresh: 'ok' }, 'manual', 'assisted')
       t('manual(无凭据)', {}, {}, 'manual', 'manual')
+      // 用户手动标注 captchaKind 优先于自动探测的 browserLogin.captchaType
+      t('captchaKind 声明 turnstile 优先(rapid)', { kind: 'sub2api', refreshTokenEnc: 'x', captchaKind: 'turnstile', browserLogin: { captchaType: 'none' } }, { refresh: 'ok' }, 'auto', 'background')
+      t('captchaKind 声明 image 优先(codexpert)', { kind: 'sub2api', refreshTokenEnc: 'x', captchaKind: 'image', browserLogin: { captchaType: 'none' } }, { refresh: 'ok' }, 'auto', 'assisted')
       console.log(`  ✓ tier4 四档各一例（${pass4}/4）`)
     }
   }

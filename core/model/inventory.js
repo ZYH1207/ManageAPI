@@ -206,6 +206,15 @@ export async function updateProvider(id, patch) {
       provider.kindSource = patch.kindSource === 'manual' ? 'manual' : 'auto'
     }
     if (patch.note !== undefined) provider.note = patch.note
+    // 验证码类型（用户可手动标注）：none / turnstile / image / slider / altcha。
+    // 用于四档判档：turnstile 算后台静默，image/slider/altcha 算需人工辅助。
+    if (patch.captchaKind !== undefined) {
+      const CAPTCHA_KINDS = ['none', 'turnstile', 'image', 'slider', 'altcha']
+      if (patch.captchaKind !== null && !CAPTCHA_KINDS.includes(String(patch.captchaKind))) {
+        throw new Error(`未知的验证码类型：${patch.captchaKind}`)
+      }
+      provider.captchaKind = patch.captchaKind === null ? null : String(patch.captchaKind)
+    }
     // 暂停：站点留在网关里，但不接新请求、不探针、不进比价和决策
     if (patch.paused !== undefined) provider.paused = Boolean(patch.paused)
     // 令牌与余额是站点级的：一个后台账号一套，跟下面挂几个 Key 无关
@@ -3139,6 +3148,35 @@ export async function markManualVerify(providerId, { reason, expiresAt } = {}) {
  * 面板账号框就空着。这里解密取出 user 写进 loginUserName（只存用户名，密码仍加密）。
  * 已回填过的跳过；解不开就跳过并 warn，不影响启动。
  */
+/**
+ * 已知站点的验证码类型回填（只填空的，不覆盖用户手动标注）。
+ * 依据实测：北辰/rapid settings/public 里 turnstile_enabled=true；codexpert 需图片/滑块。
+ * 站名匹配是兜底；用户可通过 PATCH captchaKind 覆盖。
+ */
+export async function backfillCaptchaKind({ logger } = {}) {
+  const KNOWN = [
+    { re: /北辰|beichen/i, kind: 'turnstile' },
+    { re: /rapid/i, kind: 'turnstile' },
+    { re: /codexpert/i, kind: 'image' },
+  ]
+  const db = await readDb()
+  let updated = 0
+  for (const p of db.providers || []) {
+    if (!p || p.captchaKind) continue
+    const name = String(p.name || '') + ' ' + String(p.siteUrl || p.baseUrl || '')
+    const hit = KNOWN.find((k) => k.re.test(name))
+    if (!hit) continue
+    await mutate((live) => {
+      const target = (live.providers || []).find((x) => x && x.id === p.id)
+      if (!target || target.captchaKind) return
+      target.captchaKind = hit.kind
+    })
+    updated += 1
+  }
+  if (updated) logger?.info?.(`[验证码类型] 回填 ${updated} 个已知站`)
+  return { updated }
+}
+
 export async function backfillLoginUserNames({ logger } = {}) {
   const db = await readDb()
   const targets = (db.providers || []).filter((p) => p && p.loginCred && !p.loginUserName)
@@ -3197,13 +3235,18 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   const bl = (provider && provider.browserLogin) || {}
   const hardCaptchaTypes = ['image', 'slider', 'altcha']
   const softCaptchaTypes = ['turnstile', 'none']
-  const hardCaptcha = hardCaptchaTypes.includes(String(bl.captchaType || ''))
-    || (Boolean(provider && provider.tokenCaptchaAt) && !softCaptchaTypes.includes(String(bl.captchaType || '')))
+  // 用户手动标注（captchaKind）优先，其次自动登录时记录的 captchaType，最后历史验证码标记。
+  const declared = provider && provider.captchaKind ? String(provider.captchaKind) : ''
+  const detected = bl.captchaType ? String(bl.captchaType) : ''
+  const kind = declared || detected
+  const hardCaptcha = hardCaptchaTypes.includes(kind)
+    || (Boolean(provider && provider.tokenCaptchaAt) && !softCaptchaTypes.includes(kind))
+  const softCaptcha = softCaptchaTypes.includes(kind)
   const refreshOk = ev.refresh === 'ok' || (legacyTier === 'auto' && !hardCaptcha)
   const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
-  if (noCreds && !refreshOk && !bl.captchaType) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
-  if (refreshOk && !hardCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
-  if (softCaptchaTypes.includes(String(bl.captchaType || '')) || (legacyTier === 'auto' && !hardCaptcha)) {
+  if (noCreds && !refreshOk && !kind) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
+  if (refreshOk && !hardCaptcha && !softCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
+  if (softCaptcha || (declared === 'turnstile')) {
     return { tier4: 'background', reason4: '登录的验证码能自动通过：到期前后台自己重登一次，你无感' }
   }
   if (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional') {
@@ -3233,6 +3276,8 @@ export function publicProvider(p) {
     loginUserName: p.loginUserName || null,
     hasRefreshToken: Boolean(refreshTokenEnc),
     hasLoginCred: Boolean(loginCred),
+    // 验证码类型（用户可标注，决定后台静默/需人工辅助分档）
+    captchaKind: p.captchaKind || null,
     // session 导入且没有 refresh_token：只能撑到过期，面板要红字提示
     sessionRenewWarning: p.kind === 'sub2api' && p.adminTokenSource === 'session' && !refreshTokenEnc,
     tokenRenewal,
