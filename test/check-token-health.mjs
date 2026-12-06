@@ -1,0 +1,210 @@
+/**
+ * 令牌续期探测（refresh-only）与「长期验证」状态字段验证。
+ *
+ * 背景：真实站点的账号登录常被人机验证/ALTCHA 拦住（rapid/codexpert 实测 400），
+ * 所以健康检查必须**只测 refresh**，绝不顺带触发登录。本用例钉：
+ *   1. 没有 refresh_token → 直接 no-refresh-token，一个请求都不发
+ *   2. refresh 成功 → 新令牌对落库、状态 ok、method=refresh
+ *   3. refresh 失败 → **不覆盖**现有令牌，只记 tokenRenewError
+ *   4. publicProvider 只出布尔/时间/文案，绝不出密文；session 无 refresh → 警告
+ */
+import http from 'node:http'
+import { createServer } from 'node:net'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const home = await mkdtemp(join(tmpdir(), 'mapi-token-'))
+process.env.MANAGE_API_HOME = home
+
+let failed = 0
+const ok = (cond, label, extra) => {
+  if (cond) console.log(`  ✓ ${label}`)
+  else {
+    failed += 1
+    console.error(`  ✗ ${label}${extra ? `  ← ${extra}` : ''}`)
+  }
+}
+const freePort = () => new Promise((res) => {
+  const s = createServer()
+  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) })
+})
+
+const hits = { refresh: 0, login: 0 }
+const makeSite = ({ refreshOk = true } = {}) => http.createServer((req, res) => {
+  let raw = ''
+  req.on('data', (c) => (raw += c))
+  req.on('end', () => {
+    const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)) }
+    if (req.url.startsWith('/api/v1/auth/refresh')) {
+      hits.refresh += 1
+      if (!refreshOk) return send(400, { success: false, message: 'refresh token expired' })
+      return send(200, { success: true, data: {
+        access_token: 'new-access-token', refresh_token: 'new-refresh-token',
+        expires_in: 3600,
+      } })
+    }
+    if (req.url.startsWith('/api/v1/auth/login')) {
+      hits.login += 1
+      return send(400, { success: false, message: '此站需要在官网完成人机验证' })
+    }
+    return send(404, { error: 'not found' })
+  })
+})
+
+const port = await freePort()
+let site = makeSite({ refreshOk: true })
+await new Promise((r) => site.listen(port, '127.0.0.1', r))
+
+let exit = 1
+try {
+  const store = await import('../core/store/store.js')
+  const inv = await import('../core/model/inventory.js')
+
+  const refreshEnc = await store.encryptSecret('old-refresh-token')
+  const tokenEnc = await store.encryptSecret('old-access-token')
+  const loginEnc = await store.encryptSecret(JSON.stringify({ user: 'u', password: 'p' }))
+  await store.mutate((db) => {
+    db.providers.push({
+      id: 'p_sub', name: '刷新站', baseUrl: `http://127.0.0.1:${port}/v1`, apiBase: `http://127.0.0.1:${port}/v1`,
+      siteUrl: `http://127.0.0.1:${port}`, kind: 'sub2api', adminTokenSource: 'login',
+      adminToken: tokenEnc, refreshTokenEnc: refreshEnc,
+      adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      tokenStatus: 'ok', loginCred: loginEnc,
+    })
+    // 没有 refresh_token 的 session 导入（北辰那种）
+    db.providers.push({
+      id: 'p_session', name: '会话站', baseUrl: `http://127.0.0.1:${port}/v1`, kind: 'sub2api',
+      adminTokenSource: 'session', adminToken: tokenEnc, refreshTokenEnc: null,
+      adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(), tokenStatus: 'ok',
+    })
+    // new-api：不该进健康检查
+    db.providers.push({ id: 'p_new', name: '新站', baseUrl: `http://127.0.0.1:${port}/v1`, kind: 'new-api', adminToken: tokenEnc })
+  })
+
+  console.log('[1] 没有 refresh_token：直接返回，不发任何请求')
+  {
+    const before = { ...hits }
+    const r = await inv.testTokenRenewal('p_session')
+    ok(r.ok === false && r.reason === 'no-refresh-token', `reason=no-refresh-token（实际 ${JSON.stringify(r)}）`)
+    ok(hits.refresh === before.refresh && hits.login === before.login, '一个 HTTP 请求都没发（更不碰登录）')
+  }
+
+  console.log('[2] refresh 成功：新令牌对落库，不触发登录')
+  {
+    const before = { ...hits }
+    const r = await inv.testTokenRenewal('p_sub')
+    ok(r.ok === true && r.method === 'refresh', `ok/method=refresh（实际 ${JSON.stringify(r)}）`)
+    ok(typeof r.expiresAt === 'string' && r.expiresAt.length > 0, '返回新的 expiresAt')
+    ok(hits.login === before.login, '登录接口零请求（只测 refresh）')
+    const db = await store.readDb()
+    const p = db.providers.find((x) => x.id === 'p_sub')
+    ok((await store.decryptSecret(p.adminToken)) === 'new-access-token', 'adminToken 换成新的')
+    ok((await store.decryptSecret(p.refreshTokenEnc)) === 'new-refresh-token', 'refreshToken 一起轮换')
+    ok(p.tokenStatus === 'ok' && !p.tokenRenewError && p.tokenRenewMethod === 'refresh', '状态：ok / 无错误 / method=refresh')
+  }
+
+  console.log('[3] refresh 失败：不覆盖现有令牌，只记原因')
+  {
+    site.close()
+    const port2 = await freePort()
+    const badSite = makeSite({ refreshOk: false })
+    await new Promise((r2) => badSite.listen(port2, '127.0.0.1', r2))
+    await store.mutate((db) => {
+      const p = db.providers.find((x) => x.id === 'p_sub')
+      p.baseUrl = `http://127.0.0.1:${port2}/v1`
+      p.apiBase = p.baseUrl
+      p.tokenRenewError = null
+    })
+    const db0 = await store.readDb()
+    const beforeToken = db0.providers.find((x) => x.id === 'p_sub').adminToken
+    const r = await inv.testTokenRenewal('p_sub')
+    ok(r.ok === false && /expired/.test(String(r.error || '')), `返回底层原文（实际 ${JSON.stringify(r)}）`)
+    const db = await store.readDb()
+    const p = db.providers.find((x) => x.id === 'p_sub')
+    ok(JSON.stringify(p.adminToken) === JSON.stringify(beforeToken), '现有令牌没被覆盖')
+    ok(/expired/.test(String(p.tokenRenewError || '')), 'tokenRenewError 记下原文')
+    badSite.close()
+  }
+
+  console.log('[4] 长期验证状态字段：只给布尔/时间/文案，不含密文')
+  {
+    const fake = {
+      id: 'p_x', name: 'X', kind: 'sub2api', adminTokenSource: 'session',
+      adminToken: { data: 'secret' }, loginCred: null, refreshTokenEnc: null,
+      adminTokenExpiresAt: '2026-12-08T07:43:00+08:00', tokenStatus: 'ok', tokenRenewError: 'x',
+    }
+    const view = inv.publicProvider(fake)
+    ok(!('adminToken' in view) && !('loginCred' in view) && !('refreshTokenEnc' in view), '密文三个字段全部剔除')
+    ok(view.hasRefreshToken === false && view.hasLoginCred === false, 'hasRefreshToken/hasLoginCred 是布尔')
+    ok(view.sessionRenewWarning === true, 'session 且无 refresh → 只撑到过期的警告')
+    ok(view.tokenRenewal === null, 'tokenRenewal=null（不能自动）')
+    const refreshable = inv.publicProvider({ ...fake, refreshTokenEnc: { data: 'r' } })
+    ok(refreshable.tokenRenewal === 'refresh' && refreshable.sessionRenewWarning === false, '有 refresh → tokenRenewal=refresh')
+  }
+
+  console.log('[5] 定时健康检查只覆盖「有 refresh_token 的 sub2api」')
+  {
+    const results = await inv.checkTokenRenewalHealth({ logger: { warn() {}, info() {} } })
+    const ids = results.map((r) => r.providerId)
+    ok(ids.includes('p_sub'), 'p_sub 在探测列表里')
+    ok(!ids.includes('p_session'), '无 refresh 的 session 站不在列表里（不碰登录）')
+    ok(!ids.includes('p_new'), 'new-api 不在列表里')
+  }
+
+  const schedulerSrc = await (await import('node:fs/promises')).readFile(new URL('../daemon/scheduler.js', import.meta.url), 'utf8')
+  ok(/tokenHealthIntervalMinutes/.test(schedulerSrc), '调度器读 tokenHealthIntervalMinutes')
+  ok(/tokenHealthCheckedAt/.test(schedulerSrc), '调度器写独立节流时间戳（不受 relogin 冷却影响）')
+  ok(/checkTokenRenewalHealth/.test(schedulerSrc), '调度器调 checkTokenRenewalHealth')
+
+  console.log('[6] 端点端到端：POST /api/providers/:id/test-renew')
+  {
+    const goodPort = await freePort()
+    const goodSite = makeSite({ refreshOk: true })
+    await new Promise((r2) => goodSite.listen(goodPort, '127.0.0.1', r2))
+    await store.mutate((db) => {
+      const p = db.providers.find((x) => x.id === 'p_sub')
+      p.baseUrl = `http://127.0.0.1:${goodPort}/v1`
+      p.apiBase = p.baseUrl
+      p.refreshTokenEnc = refreshEnc
+    })
+    const appPort = await freePort()
+    const { spawn } = await import('node:child_process')
+    const app = spawn(process.execPath, ['daemon/index.js', '--port', String(appPort)], {
+      cwd: dirname(dirname(fileURLToPath(import.meta.url))),
+      env: { ...process.env, MANAGE_API_HOME: home },
+      stdio: 'ignore',
+    })
+    try {
+      let up = false
+      for (let i = 0; i < 60; i++) {
+        try { if ((await fetch(`http://127.0.0.1:${appPort}/api/health`)).ok) { up = true; break } } catch {}
+        await new Promise((r2) => setTimeout(r2, 250))
+      }
+      ok(up, '临时 daemon 起来了')
+      if (up) {
+        const res = await fetch(`http://127.0.0.1:${appPort}/api/providers/p_sub/test-renew`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        const body = await res.json()
+        ok(res.status === 200 && body.ok === true && body.method === 'refresh', `端点返回 ok/method（实际 ${res.status} ${JSON.stringify(body)}）`)
+        const state = await (await fetch(`http://127.0.0.1:${appPort}/api/state`)).json()
+        const view = (state.providers || []).find((x) => x.id === 'p_session')
+        ok(view && view.sessionRenewWarning === true, 'state 里 session 站带 sessionRenewWarning')
+        const raw = JSON.stringify(state)
+        ok(!raw.includes('old-refresh-token') && !raw.includes('new-refresh-token'), 'state 里不含 refresh_token 原文')
+      }
+    } finally {
+      app.kill('SIGTERM')
+      goodSite.close()
+    }
+  }
+
+  exit = failed === 0 ? 0 : 1
+  console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
+} catch (error) {
+  console.error('✗ 中断：', error?.stack || error)
+} finally {
+  try { site.close() } catch {}
+  await rm(home, { recursive: true, force: true }).catch(() => {})
+}
+process.exit(exit)

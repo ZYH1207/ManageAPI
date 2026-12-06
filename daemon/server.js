@@ -2018,6 +2018,14 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-token$/, async (ctx) => {
   return buildState()
 })
 
+/**
+ * 续期探测：**只测 refresh**，绝不触发账号登录（避免人机验证/ALTCHA 与冷却污染）。
+ * 失败不覆盖现有有效令牌，只把原因写进 tokenRenewError；面板据此画「长期验证」状态。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/test-renew$/, async (ctx) => {
+  return await inv.testTokenRenewal(ctx.params[0])
+})
+
 /** 手动解除「失败率过高」封禁：失败率是统计量，必须留一条申诉通道。 */
 route('POST', /^\/api\/offers\/([\w-]+)\/clear-block$/, async (ctx) => {
   const result = await inv.clearTrafficBlock(ctx.params[0])

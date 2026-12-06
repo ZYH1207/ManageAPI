@@ -2492,6 +2492,8 @@ export async function refreshSiteUnitPrice(providerId) {
 const renewals = new Map()
 export function autoRelogin(providerId) {
   if (renewals.has(providerId)) return renewals.get(providerId)
+  // refresh_token 单次可用：探测在跑时不要再拿同一个去刷
+  if (tokenProbes?.has(providerId)) return Promise.resolve({ ok: false, reason: '此站正在做续期探测，请稍后再试' })
   const pending = renewProviderSession(providerId).finally(() => renewals.delete(providerId))
   renewals.set(providerId, pending)
   return pending
@@ -2621,11 +2623,116 @@ export async function obtainLongLivedToken(providerId) {
   return pending
 }
 
+/**
+ * 续期探测锁：和 autoRelogin 互斥。
+ *
+ * refresh_token 是**旋转式、只能消费一次**的。健康检查与自动续期同时拿同一个
+ * refresh_token 去刷，后到的必然失败，还会把 tokenStatus 打成红的假故障。
+ */
+const tokenProbes = new Map()
+
+/**
+ * 只测 refresh 的续期探测（**绝不触发账号登录**，避免人机验证/冷却污染）。
+ *
+ * 三种结果：
+ *   - 站不是 sub2api / 没有 refresh_token → `{ok:false, reason:'no-refresh-token'}`，不尝试任何登录
+ *   - 刷新成功 → 写回新令牌对、expiresAt、tokenRenewedAt，tokenStatus=ok，返回 `{ok:true, method:'refresh', expiresAt}`
+ *   - 刷新失败 → **不覆盖现有令牌**，只记 tokenRenewError 原文，返回 `{ok:false, error}`
+ *
+ * @param {string} providerId
+ * @returns {Promise<{ok:boolean, method?:string, expiresAt?:string|null, reason?:string, error?:string}>}
+ */
+export async function testTokenRenewal(providerId) {
+  if (tokenProbes.has(providerId)) return { ok: false, reason: '此站正在做续期探测，请稍后再试' }
+  if (renewals.has(providerId)) return { ok: false, reason: '此站正在自动续期，请稍后再试' }
+  const pending = probeRefreshOnly(providerId).finally(() => tokenProbes.delete(providerId))
+  tokenProbes.set(providerId, pending)
+  return pending
+}
+
+async function probeRefreshOnly(providerId) {
+  const db = await readDb()
+  const provider = db.providers.find((p) => p.id === providerId)
+  if (!provider) return { ok: false, reason: '站点不存在' }
+  if (provider.kind !== 'sub2api' || !provider.refreshTokenEnc) {
+    // 北辰那种「只贴了 access_token」的会话就走这里：只说明原因，不去撞登录/验证码
+    return { ok: false, reason: 'no-refresh-token' }
+  }
+  let refreshToken = ''
+  try {
+    refreshToken = await decryptSecret(provider.refreshTokenEnc)
+  } catch {
+    refreshToken = ''
+  }
+  if (!refreshToken) return { ok: false, reason: 'no-refresh-token' }
+  try {
+    const result = await providers.refreshProviderToken({ baseUrl: provider.baseUrl, refreshToken })
+    const tokenEnc = await encryptSecret(result.token)
+    const refreshEnc = result.refreshToken ? await encryptSecret(result.refreshToken) : provider.refreshTokenEnc
+    const saved = await mutate((db2) => {
+      const p = db2.providers.find((x) => x.id === providerId)
+      // 网络期间用户换了令牌/地址/系别 → 不覆盖他的新选择
+      if (!p || ['baseUrl', 'kind', 'adminToken', 'adminTokenSource', 'refreshTokenEnc']
+        .some((key) => JSON.stringify(p[key]) !== JSON.stringify(provider[key]))) return false
+      p.adminToken = tokenEnc
+      p.adminTokenTail = String(result.token).slice(-6)
+      p.refreshTokenEnc = refreshEnc
+      p.adminTokenExpiresAt = result.expiresAt || null
+      p.tokenRenewedAt = nowIso()
+      p.tokenRenewMethod = 'refresh'
+      p.tokenRenewError = null
+      p.tokenStatus = 'ok'
+      p.tokenStatusAt = nowIso()
+      p.tokenStatusMessage = null
+      p.updatedAt = nowIso()
+      return true
+    })
+    if (!saved) return { ok: false, reason: '令牌已被更换，本次探测未覆盖' }
+    clearReloginCooldown(providerId)
+    return { ok: true, method: 'refresh', expiresAt: result.expiresAt || null }
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error)
+    // 只记原因，绝不覆盖仍在有效期内的令牌
+    await mutate((db2) => {
+      const p = db2.providers.find((x) => x.id === providerId)
+      if (!p || JSON.stringify(p.refreshTokenEnc) !== JSON.stringify(provider.refreshTokenEnc)) return
+      p.tokenRenewError = message
+      p.tokenStatusAt = nowIso()
+      p.updatedAt = nowIso()
+    })
+    return { ok: false, error: message }
+  }
+}
+
+/**
+ * 定时「续期健康检查」：对所有「有 refresh_token 的 sub2api 站」做一次 refresh-only 探测。
+ * 到期判断由调度器负责（settings.tokenHealthIntervalMinutes），这里只逐站探测。
+ */
+export async function checkTokenRenewalHealth({ logger = console } = {}) {
+  const db = await readDb()
+  const targets = db.providers.filter((p) => p.kind === 'sub2api' && p.refreshTokenEnc)
+  const results = []
+  for (const provider of targets) {
+    const r = await testTokenRenewal(provider.id).catch((error) => ({ ok: false, error: String(error?.message || error) }))
+    results.push({ providerId: provider.id, providerName: provider.name, ...r })
+    if (!r.ok) logger.warn?.(`[令牌健康] ${provider.name} 刷新失败：${r.error || r.reason || '未知原因'}`)
+  }
+  return results
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
-  return { ...view, hasAdminToken: Boolean(adminToken),
+  return {
+    ...view,
+    hasAdminToken: Boolean(adminToken),
+    // 只给布尔/时间/文案，密文一律不出这个函数
+    hasRefreshToken: Boolean(refreshTokenEnc),
+    hasLoginCred: Boolean(loginCred),
+    // session 导入且没有 refresh_token：只能撑到过期，面板要红字提示
+    sessionRenewWarning: p.kind === 'sub2api' && p.adminTokenSource === 'session' && !refreshTokenEnc,
     tokenRenewal: ['login', 'session'].includes(p.adminTokenSource)
-      ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null) : null }
+      ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null) : null,
+  }
 }
 

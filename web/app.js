@@ -378,6 +378,66 @@ function fmtDateTime(iso) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** 续期方式：refresh=官方刷新令牌 / login=账号重登 / long=官方长期令牌 / manual=手动 / none=未配置 */
+function tokenRenewalKind(p) {
+  if (p?.tokenRenewal === 'refresh') return 'refresh'
+  if (p?.tokenRenewal === 'login') return 'login'
+  if (p?.adminTokenSource === 'long-lived') return 'long'
+  return p?.hasAdminToken ? 'manual' : 'none'
+}
+
+function tokenRenewalBadge(p) {
+  const kind = tokenRenewalKind(p)
+  if (kind === 'refresh') return '<span class="badge ok">自动刷新</span>'
+  if (kind === 'login') return '<span class="badge">账号重登</span>'
+  if (kind === 'long') return '<span class="badge ok">官方长期</span>'
+  if (kind === 'manual') return '<span class="badge warn">仅手动</span>'
+  return '<span class="badge">未配置</span>'
+}
+
+/** 到期四态：有效 / 临期（<24h 黄）/ 已过期 / 未知 */
+function tokenExpiryInfo(p) {
+  const at = Date.parse(p?.adminTokenExpiresAt)
+  if (!Number.isFinite(at)) return { state: 'unknown', label: '到期未知', cls: '', when: '' }
+  const left = at - Date.now()
+  const when = fmtDateTime(p.adminTokenExpiresAt)
+  if (left <= 0) return { state: 'expired', label: '已过期', cls: 'danger', when }
+  if (left < 24 * 3600 * 1000) return { state: 'expiring', label: '临期', cls: 'warn', when }
+  return { state: 'valid', label: '有效', cls: 'ok', when }
+}
+
+/** 上次续期：时间 + 方式 + 成功/失败；失败时错误原文整行显示 */
+function tokenLastRenewText(p) {
+  const bits = []
+  if (p?.tokenRenewedAt) {
+    const method = p.tokenRenewMethod === 'refresh' ? '刷新' : p.tokenRenewMethod === 'login' ? '账号重登' : p.tokenRenewMethod === 'session-import' ? '导入会话' : p.tokenRenewMethod === 'official' ? '官方长期令牌' : (p.tokenRenewMethod || '续期')
+    bits.push(`上次续期 ${fmtDateTime(p.tokenRenewedAt)} · ${method} · 成功`)
+  }
+  if (p?.tokenRenewError) bits.push(`最近失败：${p.tokenRenewError}`)
+  return bits.join('；')
+}
+
+/** 站点区总览：可自动续期 / 仅手动 / 已过期 */
+function tokenHealthSummary(providers) {
+  const list = Array.isArray(providers) ? providers : []
+  if (!list.length) return ''
+  let auto = 0
+  let manual = 0
+  let expired = 0
+  for (const p of list) {
+    if (p?.tokenRenewal) auto += 1
+    else manual += 1
+    if (tokenExpiryInfo(p).state === 'expired') expired += 1
+  }
+  return `长期验证：${auto} 个站可自动续期 / ${manual} 个仅手动 / ${expired} 个已过期（共 ${list.length} 个站）`
+}
+
+function testRenewMessage(result) {
+  if (result?.ok) return `续期探测成功（${result.method === 'refresh' ? '官方刷新' : result.method || '刷新'}）${result.expiresAt ? `，新到期 ${fmtDateTime(result.expiresAt)}` : ''}`
+  if (result?.reason === 'no-refresh-token') return '此站没有刷新令牌（当初只导入了访问令牌）——补导一次完整登录响应（含 refresh_token）才能自动续期'
+  return `续期探测失败：${result?.error || result?.reason || '未知原因'}`
+}
+
 /** 只取时分 HH:mm：给「截至 16:40」这类数据新鲜度用，日期部分没意义 */
 function hmText(iso) {
   const d = new Date(iso)
@@ -2567,16 +2627,22 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           </div>
         </div>
 
-        <div class="prov-tiles">
+        ${(() => {
+          const expiry = tokenExpiryInfo(p)
+          const lastRenew = tokenLastRenewText(p)
+          return `<div class="prov-tiles">
           <div title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组'))}">
             <span class="k">令牌</span>
             <b>${p.hasAdminToken
               ? (p.tokenStatus === 'invalid'
                 ? '<span class="badge danger">已失效</span>'
                 : '<span class="badge ok">已填</span>')
-              : '<span class="badge">未填</span>'}${p.adminTokenSource === 'long-lived' ? '<span class="badge ok">官方长期</span>' : p.tokenRenewal ? `<span class="badge">${p.tokenRenewal === 'refresh' ? '自动刷新' : '自动重登'}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button></b>
+              : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
+            ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
+            ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
           </div>
-        </div>
+        </div>`
+        })()}
 
         <div class="prov-groups">
           <span class="k">${groupNames.length ? `${groupNames.length} 个分组` : '还没有分组'}</span>
@@ -2679,6 +2745,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         <div class="sites-title-block">
           <h3>站点余额与分组</h3>
           <span class="hint">分组倍率来自站点公布的可用渠道</span>
+          <span class="hint">${tokenHealthSummary(state.providers)}</span>
         </div>
         <div class="sites-bar">
           <input id="site-search" type="search" placeholder="${t('搜索站点名或地址')}" value="${esc(siteQuery)}" />
@@ -2801,10 +2868,21 @@ function openLoginModal(providerId) {
   const provider = (state.providers || []).find((p) => p.id === providerId)
   $('#login-modal-title').textContent = `${provider?.name || '站点'} · 网站令牌`
   modal.dataset.provider = providerId
-  const mode = provider?.adminTokenSource === 'long-lived' ? '官方长期令牌（可由站点撤销）'
-    : provider?.tokenRenewal === 'refresh' ? '官方刷新令牌自动续期'
-    : provider?.tokenRenewal === 'login' ? '账号自动重登续期' : provider?.hasAdminToken ? '手动令牌' : '尚未配置'
-  $('#token-session-summary').textContent = `当前：${mode}。${provider?.adminTokenExpiresAt ? `访问令牌到期：${fmtDateTime(provider.adminTokenExpiresAt)}` : '站点未提供到期时间。'}${provider?.tokenRenewedAt ? ` 最近更新：${fmtDateTime(provider.tokenRenewedAt)}` : ''}${provider?.tokenRenewError ? ` 续期提示：${provider.tokenRenewError}` : ''}`
+  const kind = tokenRenewalKind(provider)
+  const mode = kind === 'long' ? '官方长期令牌（可由站点撤销）'
+    : kind === 'refresh' ? '官方刷新令牌自动续期'
+    : kind === 'login' ? '账号自动重登续期'
+    : kind === 'manual' ? '手动令牌（无法自动续期）' : '尚未配置'
+  const expiry = tokenExpiryInfo(provider)
+  const lastRenew = tokenLastRenewText(provider)
+  $('#token-session-summary').textContent = `当前：${mode}。到期：${expiry.label}${expiry.when ? `（${expiry.when}）` : ''}${lastRenew ? `。${lastRenew}` : ''}${provider?.sessionRenewWarning ? '。此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）' : ''}`
+  const renewResult = $('#token-renew-result')
+  if (renewResult) {
+    renewResult.hidden = true
+    renewResult.textContent = ''
+  }
+  const testBtn = modal.querySelector('[data-act="test-renew"]')
+  if (testBtn) testBtn.disabled = !provider?.hasAdminToken
   $('#token-site-link').href = siteOrigin(provider?.baseUrl) || '#'
   $('#browser-login-site-link').href = $('#token-site-link').href
   $('#token-login-error').hidden = true
@@ -11026,6 +11104,31 @@ document.addEventListener('click', async (event) => {
   if (action === 'open-login') {
     const providerId = actionButton.closest('[data-provider]')?.dataset.provider
     if (providerId) openLoginModal(providerId)
+    return
+  }
+
+  if (action === 'test-renew') {
+    // 卡片按钮带 data-provider；弹窗按钮从模态框取。只测 refresh，绝不触发账号登录。
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (!providerId) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', `/api/providers/${providerId}/test-renew`, {})
+        const line = testRenewMessage(result)
+        const box = $('#token-renew-result')
+        if (box && !$('#login-modal')?.hidden) {
+          box.hidden = false
+          box.textContent = line
+          box.style.color = result?.ok ? '' : 'var(--danger)'
+        }
+        toast(line, !result?.ok)
+        state = await api('GET', '/api/state')
+        render()
+        if (!$('#login-modal')?.hidden) openLoginModal(providerId)
+      } catch (error) {
+        toast(error.message, true)
+      }
+    })
     return
   }
 
