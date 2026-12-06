@@ -2623,6 +2623,8 @@ async function renewProviderSession(providerId) {
       const p = db.providers.find((x) => x.id === providerId)
       if (!p || JSON.stringify(p.adminToken) !== JSON.stringify(provider.adminToken)) return
       p.tokenRenewError = message
+      // 验证码历史要留住：这次是验证码，下次哪怕错误是别的，也不能判成「能自动重登」
+      if (isCaptchaError(message)) p.tokenCaptchaAt = nowIso()
       p.updatedAt = nowIso()
     })
     return { ok: false, reason: message }
@@ -2748,6 +2750,7 @@ async function probeRefreshOnly(providerId) {
       const p = db2.providers.find((x) => x.id === providerId)
       if (!p || JSON.stringify(p.refreshTokenEnc) !== JSON.stringify(provider.refreshTokenEnc)) return
       p.tokenRenewError = message
+      if (isCaptchaError(message)) p.tokenCaptchaAt = nowIso()
       p.tokenStatusAt = nowIso()
       p.updatedAt = nowIso()
     })
@@ -2848,11 +2851,14 @@ export function isCaptchaError(message) {
 export function proactiveLoginCandidates(db, now = Date.now()) {
   const out = []
   for (const p of (db && db.providers) || []) {
-    const auto = ['login', 'session'].includes(p.adminTokenSource)
-      ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
-      : null
-    if (!auto) continue
-    const deadline = tokenDeadlineOf(p, auto, now)
+    // 临期主动续期的范围要包括「只有浏览器登录态」的站：它们没有账号也没有 refresh，
+    // 但续期链会重读一次 Chrome——用户这期间在浏览器里刷新过，就能读到新令牌顺延。
+    // 以前这里要求必须有 refresh/账号，正好把它们排除在外，等于放弃了最后一次机会。
+    if (!['login', 'session', 'long-lived'].includes(p.adminTokenSource) && !p.browserSync) continue
+    const selfRenew = ['login', 'session'].includes(p.adminTokenSource)
+      ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : 'browser')
+      : 'browser'
+    const deadline = tokenDeadlineOf(p, selfRenew, now)
     if (!deadline.expiresAt) continue
     if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
     out.push({ id: p.id, name: p.name, level: deadline.level, expiresAt: deadline.expiresAt })
@@ -2891,29 +2897,47 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
   const syncFresh = Number.isFinite(expiresAt) ? expiresAt > now : p && p.tokenStatus === 'ok'
   const browserSynced = Boolean(sync && sync.phase === 'synced' && syncFresh)
 
-  if (auto.hasLoginCred === true && auto.captchaBlocked !== true) {
-    return { tier: 'auto', reason: '有账号密码，可自动重登' }
+  // 口径（用户定）：「手动登录一次之后，能不能永久自动续下去」。
+  // auto 只给「能自我续期的凭据」：有账号密码且不吃验证码 —— 到期能自己重登。
+  // 浏览器登录态 / 短期 refresh 都只是「现在还能撑」，撑不到永久 → 半自动。
+  if (auto.captchaBlocked === true) {
+    return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
+  }
+  if (auto.hasLoginCred === true) {
+    return { tier: 'auto', reason: '有账号密码，可自动重登，之后不用人工' }
   }
   if (browserSynced) {
-    return { tier: 'auto', reason: 'Chrome 登录态可静默同步' }
+    return { tier: 'conditional', reason: '只有浏览器登录态，会话过期要重新登录' }
   }
-  if (auto.captchaBlocked === true) {
-    return { tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站' }
-  }
-  // 同步过但令牌已过期：有 refresh 还能半自动撑一阵，没有就只能重新登录
-  if (sync && sync.phase === 'synced' && !syncFresh) {
-    if (renewal === 'refresh' || auto.canAutoLogin === true) {
-      return { tier: 'conditional', reason: 'Chrome 登录态已过期，只剩 refresh_token，失效后需手动' }
-    }
-    return { tier: 'manual', reason: 'Chrome 登录态已过期，请重新登录该站' }
-  }
-  if (renewal === 'refresh') {
-    return { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' }
+  if (renewal === 'refresh' || (p && p.kind === 'sub2api' && p.refreshTokenEnc)) {
+    return { tier: 'conditional', reason: '只有短期 refresh_token，不能证明能一直轮换' }
   }
   if (auto.canAutoLogin === true) {
-    return { tier: 'conditional', reason: '只存了刷新凭据，失效后需手动' }
+    return { tier: 'conditional', reason: '只有短期续期凭据，不能证明能一直轮换' }
   }
-  return { tier: 'manual', reason: '无凭据，需重新登录' }
+  return { tier: 'manual', reason: '没有任何免人工凭据，需重新登录' }
+}
+
+/**
+ * 按**探测证据**判档：有证据时比「推导」可信，也是唯一能说清「实测能用」的口径。
+ *
+ * auto 只给实测过的自我续期通道：① 账号登录实测成功；② refresh 实测成功（能一轮轮换）；
+ * ③ 有账号密码且没被验证码拦（到期能自己重登）。
+ * 只有浏览器登录态 / 只有短期 refresh → 半自动（会话一过期还得人工）。
+ * 验证码历史一旦留下（tokenCaptchaAt），这站以后永远不判 auto。
+ */
+export function gradeLongTerm(provider, evidence, hasLogin, hasRefresh) {
+  const ev = evidence || {}
+  const captcha = ev.login === 'captcha' || Boolean(provider && provider.tokenCaptchaAt)
+  if (ev.login === 'ok') return { tier: 'auto', reason: '账号登录实测成功，可自动重登' }
+  if (ev.refresh === 'ok') return { tier: 'auto', reason: 'refresh 实测可用，可自动轮换续期' }
+  if (captcha) return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
+  if (hasLogin) return { tier: 'auto', reason: '有账号密码，可自动重登（未实测）' }
+  if (ev.browser === 'found-valid' || ev.browser === 'unknown') {
+    return { tier: 'conditional', reason: '只有浏览器登录态，会话过期要重新登录' }
+  }
+  if (hasRefresh) return { tier: 'conditional', reason: '只有短期 refresh_token，不能证明能一直轮换' }
+  return { tier: 'manual', reason: '没有任何免人工凭据，需重新登录' }
 }
 
 /**
@@ -2937,59 +2961,46 @@ export function longTermRootCause(p, autoLogin, tier, probe) {
   const auto = autoLogin || {}
   const ev = (probe && probe.evidence) || null
   const hasRefresh = Boolean(p && p.kind === 'sub2api' && p.refreshTokenEnc)
-  const syncSynced = Boolean(p && p.browserSync && p.browserSync.phase === 'synced')
+  // 验证码历史一旦留下就永远算被拦：这张站以后不判 auto
+  const captcha = auto.captchaBlocked === true || (ev && ev.login === 'captcha') || Boolean(p && p.tokenCaptchaAt)
 
-  // 1. 登录被验证码拦：最根本无法绕过的一环，站点侧安全设计
-  if (auto.captchaBlocked === true || (ev && ev.login === 'captcha')) {
+  // 验证码：最根本无法绕过的一环（站点侧安全设计）
+  if (captcha) {
     return {
       code: 'captcha-login',
-      text: '站点登录强制人机验证（ALTCHA），程序无法通过——这是站点侧的安全设计，客户端绕不过',
+      text: '站点登录强制人机验证（ALTCHA），程序无法通过——每次重登都得人工过一次，客户端绕不过',
     }
   }
-  // 2. 有账号密码却仍续不上：不是缺凭据，是这次登录被站点拒了
+  // 半自动（黄）：能撑，但撑不到「永久」——只有浏览器登录态，或只有短期 refresh
+  if (tier === 'conditional') {
+    if ((ev && (ev.browser === 'found-valid' || ev.browser === 'unknown'))
+      || (p && p.browserSync && p.browserSync.phase === 'synced')) {
+      return {
+        code: 'browser-session-only',
+        text: '只有浏览器里的登录态：能静默同步续一段时间，但会话本身会过期，过期后还得人工去浏览器重新登录一次',
+      }
+    }
+    return {
+      code: 'short-refresh',
+      text: '只有短期 refresh_token：站点没给可自动重登的账号密码，而 refresh 本身会失效、不能证明能一直轮换',
+    }
+  }
+  // 需手动（橙）：有账号却登不进去 / refresh 死了且没有账号可重登 / 什么都没有
   if (auto.hasLoginCred === true) {
     return {
       code: 'login-failed',
       text: '有账号密码，但登录换不到新令牌（账号失效或被站点拒绝），需要人工确认一次',
     }
   }
-  // 3. refresh 实测/已知失效：刷新这条路彻底断了
-  if (ev && ev.refresh === 'fail') {
+  if (ev && ev.refresh === 'fail' && auto.hasLoginCred !== true) {
     return {
       code: 'refresh-dead',
-      text: 'refresh_token 已失效，且没有账号密码可以自动重登——刷新这条路彻底断了',
+      text: 'refresh_token 已失效，且没有账号密码可以自动重登——刷新的路已经断了，只能人工登录一次',
     }
   }
-  // 4. Chrome 登录态明确失效（401）
-  if (ev && ev.browser === 'found-invalid') {
-    return {
-      code: 'browser-session-invalid',
-      text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登',
-    }
-  }
-  // 5. 老数据没有 probe：靠 browserSync 同步过但令牌已过期这个事实
-  if (!ev && syncSynced) {
-    return tier === 'manual'
-      ? {
-          code: 'browser-session-invalid',
-          text: 'Chrome 登录态已过期，且没有账号密码/refresh 可以自动重登',
-        }
-      : {
-          code: 'refresh-only',
-          text: 'Chrome 登录态已过期，只剩 refresh_token 撑着；它一失效就只能人工登录',
-        }
-  }
-  // 6. 只存了短期 refresh：平时够用，但站点没给可自动重登的账号密码
-  if (hasRefresh || auto.canAutoLogin === true) {
-    return {
-      code: 'refresh-only',
-      text: '站点只发了短期 refresh_token、没有账号密码；refresh 一失效就没有能自动重登的凭据',
-    }
-  }
-  // 7. 什么都没有
   return {
     code: 'no-credentials',
-    text: '没有任何免人工凭据（账号密码 / refresh_token / Chrome 登录态），只能人工登录一次',
+    text: '没有任何免人工凭据（账号密码 / 还活着的 refresh / 浏览器登录态），只能人工登录一次',
   }
 }
 
@@ -3002,7 +3013,8 @@ export function publicProvider(p) {
   const autoLogin = {
     canAutoLogin: Boolean(loginCred) || (p.kind === 'sub2api' && Boolean(refreshTokenEnc)),
     hasLoginCred: Boolean(loginCred),
-    captchaBlocked: isCaptchaError(p.tokenRenewError),
+    // 验证码历史一旦留下就永远算「被拦」：这次错误是别的（比如 refresh invalid）也不翻案
+    captchaBlocked: isCaptchaError(p.tokenRenewError) || Boolean(p.tokenCaptchaAt),
     lastError: p.tokenRenewError || null,
   }
   return {
@@ -3020,14 +3032,16 @@ export function publicProvider(p) {
     autoLogin,
     // 长期验证分档：探测结果优先（有证据就用证据），否则按存量字段推导
     longTerm: (() => {
-      const base = (p.longTermProbe && p.longTermProbe.tier)
-        ? { tier: p.longTermProbe.tier, reason: p.longTermProbe.reason || '' }
+      // 按证据**实时重算**，不沿用库里存的 probe.tier：判档口径改过几次，
+      // 旧 probe 存的是旧代码的结论（秋/rapid 就因此卡在错的档上）。
+      const base = (p.longTermProbe && p.longTermProbe.evidence)
+        ? gradeLongTerm(p, p.longTermProbe.evidence, Boolean(loginCred), Boolean(p.kind === 'sub2api' && refreshTokenEnc))
         : longTermTier(p, autoLogin)
       const ev = (p.longTermProbe && p.longTermProbe.evidence) || null
       return {
         tier: base.tier,
         reason: base.reason,
-        // 为什么还不能全自动：取链条里第一个断了且无替代路的那一环
+        // 为什么还不能永久自动：取链条里第一个断了且无替代路的那一环
         rootCause: longTermRootCause(p, autoLogin, base.tier, p.longTermProbe),
         // 只读校验没做成（超时/限流）：不降档，但如实标「未验证」，别让人误以为已经验过
         note: ev && ev.browser === 'unknown'
@@ -3035,6 +3049,20 @@ export function publicProvider(p) {
           : null,
       }
     })(),
+    // 最近一次「续期链」结果：每步 ✓/✗ 与失败原文（只含文案，不含令牌）
+    renewChain: p.renewChain && typeof p.renewChain === 'object'
+      ? {
+          at: p.renewChain.at || null,
+          reason: p.renewChain.reason || '',
+          final: p.renewChain.final || 'failed',
+          method: p.renewChain.method || null,
+          expiresAt: p.renewChain.expiresAt || null,
+          error: p.renewChain.error || null,
+          steps: Array.isArray(p.renewChain.steps)
+            ? p.renewChain.steps.map((s) => ({ name: s && s.name ? s.name : '', ok: s ? s.ok : null, error: s && s.error ? s.error : null }))
+            : [],
+        }
+      : null,
     // 最近一次自动探测的依据（只含结论与证据标签，不含令牌）
     longTermProbe: p.longTermProbe && typeof p.longTermProbe === 'object'
       ? {

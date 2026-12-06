@@ -336,6 +336,31 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
+// ── 续期链 UI（原版 web）──────────────────────────────────────────
+{
+  ok(app.includes('data-act="renew-chain"') && app.includes('重新尝试全链'), '站点卡有「重新尝试全链」按钮')
+  ok(/\/renew-chain`/.test(app), '按钮打 POST /api/providers/:id/renew-chain')
+  ok(app.includes('function renewChainSummary') && app.includes('function renewChainStepsLines'), 'web 有续期链结果渲染函数')
+  const vm = await import('node:vm')
+  const pick = (name) => new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`).exec(app)
+  const src = [pick('renewMethodLabel'), pick('renewChainSummary'), pick('renewChainStepsLines')].filter(Boolean).map((m) => m[0]).join('\n')
+  if (!src) { failed += 1; console.log('  ✗ 没找到续期链函数') } else {
+    const sandbox = { fmtDateTime: (iso) => `T(${iso})` }
+    vm.createContext(sandbox)
+    vm.runInContext(src, sandbox)
+    const renewed = sandbox.renewChainSummary({ final: 'renewed', method: 'login', expiresAt: '2026-12-09T00:00:00Z' })
+    ok(renewed.includes('已自动续期到') && renewed.includes('账号登录'), '成功：写「已自动续期到 X（账号登录）」', renewed)
+    const failedChain = sandbox.renewChainSummary({ final: 'failed', steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦：ALTCHA' }] })
+    ok(failedChain === '全链失败，卡在：被验证码拦：ALTCHA', '失败：写「全链失败，卡在：<原文>」', failedChain)
+    const lines = sandbox.renewChainStepsLines({ steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦' }, { name: 'refresh 刷新', ok: true, error: null }, { name: '生成长期令牌', ok: null, error: '跳过' }] })
+    ok(lines.length === 3 && lines[0].startsWith('✗') && lines[1].startsWith('✓'), '每步 ✓/✗ + 原文（跳过的用 · ）', JSON.stringify(lines))
+    ok(sandbox.renewMethodLabel('browser') === '浏览器登录态' && sandbox.renewMethodLabel('long-lived') === '长期令牌', '方法名翻成人话')
+    ok(sandbox.renewChainSummary(null) === '', '没跑过链就不写这一行')
+  }
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(/\.badge\.ok\s*\{/.test(css) && /\.badge\.warn\s*\{/.test(css) && /\.badge\.manual\s*\{/.test(css), '三档颜色都在：绿(ok)/黄(warn)/橙(manual)')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

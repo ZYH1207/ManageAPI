@@ -17,7 +17,7 @@
  */
 
 import { findProviderTokens, browserStorageDirs } from './chrome-local-storage.js'
-import { testTokenRenewal, autoRelogin, publicProvider, isCaptchaError } from '../model/inventory.js'
+import { testTokenRenewal, autoRelogin, publicProvider, isCaptchaError, gradeLongTerm } from '../model/inventory.js'
 import { readDb, mutate } from '../store/store.js'
 
 const settle = (phase, tier, reason, evidence, error = null) => ({
@@ -137,32 +137,24 @@ export async function probeLongTerm(providerId, options = {}) {
   const probe = settle('done', tier, reason, evidence)
   await mutate((live) => {
     const p = (live.providers || []).find((x) => x && x.id === providerId)
-    if (p) p.longTermProbe = probe
+    if (!p) return
+    p.longTermProbe = probe
+    // 验证码是「历史事实」：一旦真被拦过就记下来，之后即使当前错误是别的也不判 auto
+    if (evidence.login === 'captcha' && !p.tokenCaptchaAt) p.tokenCaptchaAt = new Date().toISOString()
   })
   return probe
 }
 
-/** 依据证据判档：证据优先于「推导」。 */
+/**
+ * 依据证据判档：证据优先于「推导」。
+ *
+ * 口径已收窄（用户定）：「手动登录一次之后能不能永久自动续下去」。
+ * 所以只有**实测能自我续期**才给 auto——账号登录成功 / refresh 成功 /
+ * 有账号密码且不被验证码拦；只有浏览器登录态或短期 refresh 一律半自动。
+ * 判档实现只有一份（inventory.gradeLongTerm），web、插件、调度器同口径。
+ */
 export function grade(provider, evidence, hasLogin, hasRefresh) {
-  // 顺序即优先级：越靠前的证据越「确定能自助续期」。
-  // 关键：Chrome 登录态有效必须排在「只有 refresh」之前——浏览器那份令牌能用就代表
-  // 能静默同步，不该因为 refresh 探测失败就把它降成半自动（实测踩过）。
-  if (evidence.login === 'ok') return { tier: 'auto', reason: '账号密码可自动重登（已实测）' }
-  if (evidence.login === 'captcha') return { tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站' }
-  if (hasLogin) return { tier: 'auto', reason: '有账号密码，可自动重登（未实测）' }
-  if (evidence.browser === 'found-valid') return { tier: 'auto', reason: 'Chrome 登录态有效，可静默同步' }
-  if (evidence.browser === 'unknown') {
-    // 超时/限流导致的「没验证成」：不降级误伤，标明未验证
-    return { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）' }
-  }
-  if (evidence.refresh === 'ok') {
-    return { tier: 'conditional', reason: '只测到 refresh 正常，没有账号密码——refresh 失效后需手动' }
-  }
-  if (hasRefresh) return { tier: 'conditional', reason: '只存了 refresh_token，且本次探测失败' }
-  if (evidence.browser === 'found-invalid') {
-    return { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站' }
-  }
-  return { tier: 'manual', reason: '没找到登录态、也没有凭据，需手动登录' }
+  return gradeLongTerm(provider, evidence, hasLogin, hasRefresh)
 }
 
 /** 自动探（A+B，不登录）：建站/导入会话/浏览器同步成功后异步调。 */

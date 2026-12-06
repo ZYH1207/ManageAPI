@@ -489,6 +489,36 @@ function longTermEvidenceText(probe) {
   return [browser, refresh, login].filter(Boolean).join(' · ')
 }
 
+/**
+ * 续期链（登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验）的结果怎么讲：
+ * 成功就说「已自动续期到 X」，失败就说「卡在哪一步、原文是什么」——不写「失败了」。
+ */
+function renewMethodLabel(method) {
+  if (method === 'login') return '账号登录'
+  if (method === 'refresh') return 'refresh 刷新'
+  if (method === 'browser') return '浏览器登录态'
+  if (method === 'long-lived') return '长期令牌'
+  return method || '续期'
+}
+
+function renewChainSummary(chain) {
+  if (!chain) return ''
+  if (chain.final === 'renewed') {
+    return chain.expiresAt ? `已自动续期到 ${fmtDateTime(chain.expiresAt)}（${renewMethodLabel(chain.method)}）` : `已续期（${renewMethodLabel(chain.method)}）`
+  }
+  const failed = (chain.steps || []).filter((s) => s.ok === false && s.error)
+  const blocker = failed.length ? failed[failed.length - 1].error : (chain.error || '没有拿到新令牌')
+  return `全链失败，卡在：${blocker}`
+}
+
+/** 每步一行：✓/✗ + 步骤名 + 失败原文（没跑的步骤不显示，免得太长） */
+function renewChainStepsLines(chain) {
+  if (!chain || !Array.isArray(chain.steps)) return []
+  return chain.steps
+    .filter((s) => s && (s.ok !== null || s.error))
+    .map((s) => `${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.name}${s.error ? `：${s.error}` : ''}`)
+}
+
 /** 站点区总览：真正长期 / 半自动 / 需手动 / 已过期 */
 function tokenHealthSummary(providers) {
   const list = Array.isArray(providers) ? providers : []
@@ -2744,7 +2774,9 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
             ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
             ${tokenDeadlineHtml(p)}
-            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span><button class="ghost tiny" data-act="probe-longterm" data-provider="${esc(p.id)}" title="真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button></div>
+            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span><button class="ghost tiny" data-act="renew-chain" data-provider="${esc(p.id)}" title="依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功即顺延">重新尝试全链</button><button class="ghost tiny" data-act="probe-longterm" data-provider="${esc(p.id)}" title="真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button></div>
+            ${renewChainSummary(p.renewChain) ? `<div class="hint" style="margin-top:2px;color:${p.renewChain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)'}">续期链：${esc(renewChainSummary(p.renewChain))}${p.renewChain.at ? ` · ${fmtDateTime(p.renewChain.at)}` : ''}</div>` : ''}
+            ${renewChainStepsLines(p.renewChain).map((line) => `<div class="hint" style="margin-top:1px;color:var(--faint);white-space:pre-wrap">${esc(line)}</div>`).join('')}
             ${longTermRootCauseText(p) ? `<div class="hint" style="margin-top:2px;color:var(--manual)">根因：${esc(longTermRootCauseText(p))}</div>` : ''}
             ${longTermBadge(p).note ? `<div class="hint" style="margin-top:2px;color:var(--faint)">${esc(longTermBadge(p).note)}</div>` : ''}
             ${longTermEvidenceText(p.longTermProbe) ? `<div class="hint" style="margin-top:2px;color:var(--faint)">依据：${esc(longTermEvidenceText(p.longTermProbe))}${p.longTermProbe?.at ? ` · ${fmtDateTime(p.longTermProbe.at)}` : ''}</div>` : ''}
@@ -11529,6 +11561,22 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'renew-chain') {
+    const providerId = actionButton.dataset.provider
+    if (!providerId) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', `/api/providers/${providerId}/renew-chain`)
+        state = result.state || state
+        render()
+        toast(renewChainSummary(result) || (result.ok ? '已续期' : '全链没有拿到新令牌'), !result.ok)
+      } catch (error) {
+        toast(error.message, true)
+      }
+    })
     return
   }
 

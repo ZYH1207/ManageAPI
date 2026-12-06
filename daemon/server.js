@@ -17,6 +17,7 @@ import * as fxLib from '../core/pricing/fx.js'
 import * as inv from '../core/model/inventory.js'
 import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
+import { runRenewChain } from '../core/browser/renew-chain.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2015,6 +2016,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
     // 令牌刚恢复可用：顺手跑一轮该站采集（余额 / 公告 / 分组倍率），
     // 不用等 30 分钟调度——用户看到登录成功时，数据也应该跟着回来
     collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
+    // 手动登录过一次之后要按「现在到底能不能自己续下去」重新判档，而不是沿用旧结论
+    renewAndProbe(ctx.params[0])
     return {
       ...(await buildState()),
       loginResult: { ok: true, kind: result.kind, via: result.via },
@@ -2032,11 +2035,30 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
   }
 })
 
+/**
+ * 手动登录 / 导入会话 / 浏览器同步成功之后的统一收尾：
+ * 先跑一次续期链把能续的都续上，再重探一次把档位与依据更新到最新。
+ * 失败不影响已经成功的登录/导入本身，只记日志。
+ */
+function renewAndProbe(providerId) {
+  runRenewChain(providerId, { reason: 'after-login' })
+    .catch((error) => console.warn?.(`[续期链] ${providerId} 失败：${error.message}`))
+    .finally(() => probeLongTermInBackground(providerId))
+}
+
 /** 从本机浏览器（Chrome 系 Local Storage）静默同步该站登录态；无登录态时不动现有令牌。 */
 route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => {
   const result = await browserSync.syncProviderFromBrowser(ctx.params[0])
   invalidatePricing(ctx.params[0])
-  if (result && result.found) probeLongTermInBackground(ctx.params[0])
+  if (result && result.found) renewAndProbe(ctx.params[0])
+  return { ...result, state: buildState() }
+})
+
+/** 手动「重新尝试全链」：登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
+  const result = await runRenewChain(ctx.params[0], { reason: 'manual' })
+  invalidatePricing(ctx.params[0])
+  probeLongTermInBackground(ctx.params[0])
   return { ...result, state: buildState() }
 })
 
@@ -2056,7 +2078,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
   }
   invalidatePricing(ctx.params[0])
   collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
-  probeLongTermInBackground(ctx.params[0])
+  renewAndProbe(ctx.params[0])
   return buildState()
 })
 
