@@ -95,9 +95,10 @@ try {
   view = (await inv.publicState()).providers[0]
   assert.equal(view.adminTokenSource, 'long-lived')
   assert.equal(view.tokenRenewal, null)
-  assert.equal((await store.readDb()).providers[0].loginCred, null)
+  // 换长期令牌**不**清账号密码（令牌与账号密码是两套东西；清了就等于「填一次就记住」失效）
+  assert.notEqual((await store.readDb()).providers[0].loginCred, null)
   assert.equal((await inv.autoRelogin(site.id)).ok, false)
-  console.log('✓ 官方旧版长期令牌写回、保留真实用户 ID、清除不再需要的密码')
+  console.log('✓ 官方旧版长期令牌写回、保留真实用户 ID、保留已存账号密码')
 
   legacyStatus = 404
   await assert.rejects(() => inv.obtainLongLivedToken(site.id), /后台.*安全验证/)
