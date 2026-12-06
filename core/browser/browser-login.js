@@ -452,6 +452,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           found = null
         }
         if (found && found.tokens && found.tokens.accessToken) {
+          try { options.logger?.info?.('[后台登录] 接管读到令牌', { source: found.source || found.key || 'unknown', tail: String(found.tokens.accessToken).slice(-6), len: String(found.tokens.accessToken).length }) } catch { /* ignore */ }
           await importProviderSession(providerId, {
             access_token: found.tokens.accessToken,
             ...(found.tokens.refreshToken ? { refresh_token: found.tokens.refreshToken } : {}),
