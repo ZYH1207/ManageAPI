@@ -254,6 +254,28 @@ export class Cdp {
    * 把窗口搬到屏幕中间并置前（只在「需要人动手」时调用；平时窗口在屏幕外）。
    * @returns {Promise<boolean>} 有没有成功挪窗
    */
+  /**
+   * 把窗口挪到屏幕外，做完就「看不见它在干活」。
+   *
+   * 实测：`--window-position=-2200,-2200` 在 macOS 上会被 Chrome 夹回来（启动后读到的 bounds 是 0,0，
+   * 等于每次自动登录都在屏幕左上角摆一个 900x700 的窗口）；用 CDP 再设一次能推到 -860（只剩一条缝），
+   * 已经足够不可见，且随时能用 revealWindow 原样挪回来。
+   */
+  async parkWindow({ left = -2200, top = -2200 } = {}) {
+    try {
+      const win = await this.send('Browser.getWindowForTarget', {}, { timeoutMs: 5000 })
+      const windowId = win && win.windowId
+      if (!windowId) return false
+      await this.send('Browser.setWindowBounds', {
+        windowId,
+        bounds: { windowState: 'normal', left, top },
+      }, { timeoutMs: 5000 })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async revealWindow({ left = 120, top = 120, width = 980, height = 760, pid = null } = {}) {
     try {
       const win = await this.send('Browser.getWindowForTarget', {}, { timeoutMs: 5000 })

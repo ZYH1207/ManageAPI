@@ -318,7 +318,8 @@ async function realDriver(context) {
   const port = await freePort()
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
   const showWindow = Boolean(options.forceHidden !== true && settings && settings.browserLoginShowWindow === true)
-  const hidden = !showWindow
+  // 可变：第一次解隐藏成功后置 false，之后任何 reveal 都只挪窗口，绝不再关掉重开
+  let hidden = !showWindow
   let launched = null
   let cdp = null
   launched = await launchChrome({ chromePath, profile, port, hidden })
@@ -326,6 +327,9 @@ async function realDriver(context) {
     onPhase?.('launching')
     await waitForCdpPort(port)
     cdp = await Cdp.connect(await pageTarget(port))
+    // 静默跑：先把窗口推到屏幕外。不用 --window-position 就完事——macOS 会把它夹回 0,0（实测），
+    // 结果每次自动登录都在屏幕左上角摆一个窗口。
+    if (hidden) { try { await cdp.parkWindow() } catch { /* 挪不动就留在原处 */ } }
     const site = String(provider.siteUrl || provider.baseUrl || '').trim()
     const loginUrl = (() => {
       const url = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`)
@@ -350,9 +354,10 @@ async function realDriver(context) {
       }
     }
     const guard = startTitleGuard(cdp, provider.name || provider.id)
-    // 默认让窗口可见（用户要能看到进展）；settings.browserLoginShowWindow=false 才静默
-    if (!(settings && settings.browserLoginShowWindow === false)) {
-      try { await cdp.revealWindow() } catch { /* 挪不动就留在屏幕外 */ }
+    // 只有显式要求「一开始就可见」才把窗口挪出来。默认静默：
+    // 能自动过的站（Turnstile 等）全程不该有窗口闪一下，需要人时才由 takeOver 的 reveal 弹出。
+    if (showWindow) {
+      try { await cdp.revealWindow({ pid: launched.pid || null }) } catch { /* 挪不动就留在屏幕外 */ }
     }
     return {
       async captchaType() {
@@ -408,14 +413,25 @@ async function realDriver(context) {
         } catch { return false }
       },
       async reveal() {
-        // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
-        // 隐藏启动的实例：不指望 AppleScript 解隐藏（macOS 常常不给 osascript 辅助访问权限），
-        // 直接走「起一个可见实例」。可见实例才尝试挪窗口。
-        if (!hidden) {
+        // 1) 首选：就地解隐藏。启动时只是把窗口甩到屏幕外（--window-position=-2200,-2200），
+        //    进程并没有被 -g 隐藏，所以 CDP 能直接把窗口挪回屏幕内（实测可靠，也不需要
+        //    osascript 的辅助访问权限）。**不关实例、不重开**：验证码挑战、已填的表单全都留着。
+        //    之前是「关掉隐藏实例 → 起一个可见实例」，用户实测结果就是窗口一闪没、又弹一个、
+        //    重开的那个表单还没渲染好所以空着（只能手输密码），必须改掉。
+        for (let i = 0; i < 3; i += 1) {
           const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
-          return shown && shown.ok ? { ok: true, mode: 'unhide' } : { ok: false, mode: 'already-visible' }
+          if (shown && shown.ok) {
+            hidden = false
+            if (process.platform === 'darwin') {
+              // 窗口已在屏幕内，再把 Chrome 激活一下让它真的到最前（失败不影响窗口已可见）
+              try { spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.() } catch { /* ignore */ }
+            }
+            return { ok: true, mode: 'unhide' }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 700))
         }
-        // 2) 隐藏实例：关掉它，再起一个可见实例（同 profile 会被 SingletonLock 挡住，必须先关）
+        if (!hidden) return { ok: false, mode: 'already-visible' }
+        // 2) 兜底：就地解隐藏失败（窗口已死/连接断了）才关掉重起一个可见实例——会丢页面状态，只在没办法时走
         try {
           const oldPid = launched.pid || null
           try { await launched.close() } catch { /* 已经退了 */ }
@@ -449,6 +465,7 @@ async function realDriver(context) {
                   } catch (error) { fillError = String(error && error.message ? error.message : error) }
                 }
               }
+              hidden = false
               return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null, refilled: filled, fillError }
             } catch (error) {
               lastError = error
@@ -518,6 +535,9 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     const maxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
     let submitTries = 0
     let lastCheck = 0
+    // 抓到令牌后要标记：finally 里不许再写失败现场（截图/URL/文本），
+    // 否则记录会变成 phase=captured 却挂着「请先完成人机检验」的旧页面文本（实测踩过）
+    let captured = false
     try {
       while (Date.now() < deadline) {
         // 验证码通过后自动补点提交（人工只负责过验证，不必再自己点登录）
@@ -571,15 +591,23 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
               }
             }
           })
+          captured = true
           break
         }
         try { options.logger?.info?.('[后台登录] 接管轮询', { leftMs: deadline - Date.now() }) } catch { /* ignore */ }
         await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
       }
     } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
-      // 超时/没捡到：留一份现场（截图 + URL + 可见文本），方便下次排查
+      // 失败才留现场（截图 + URL + 可见文本）；成功就把旧现场清掉，别让记录自相矛盾
       try {
-        const dbg = await driver.debugShot?.()
+        const dbg = captured ? null : await driver.debugShot?.()
+        if (captured) {
+          await mutate((live) => {
+            const p = (live.providers || []).find((x) => x && x.id === providerId)
+            if (!p || !p.browserLogin) return
+            p.browserLogin = { ...p.browserLogin, debugShot: null, debugUrl: null, debugText: null }
+          })
+        }
         if (dbg) {
           await mutate((live) => {
             const p = (live.providers || []).find((x) => x && x.id === providerId)
@@ -621,8 +649,12 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
  *   expiresAt:string|null, chain:any, detail:string}>}
  */
 export async function runBrowserLogin(providerId, options = {}) {
-  if (inflight.has(providerId)) {
-    const error = new Error('这个站正在用浏览器登录，等它结束再试')
+  // 交接（窗口留给人）期间 inflight 已经被 finally 释放了，但接管循环还在跑：
+  // 只查 inflight 的话用户再点一次就会起第二个 Chrome、第二个轮询循环（实测：窗口「又弹了一个」）。
+  if (inflight.has(providerId) || handoffs.has(providerId)) {
+    const error = new Error(handoffs.has(providerId)
+      ? '这个站正在等你完成一次验证（窗口已经弹出），完成或等它超时再来'
+      : '这个站正在用浏览器登录，等它结束再试')
     error.code = 'BROWSER_LOGIN_BUSY'
     throw error
   }
@@ -915,7 +947,8 @@ export async function runBrowserLogin(providerId, options = {}) {
   }
 }
 
-/** 供测试与排障：清掉并发标记 */
+/** 供测试与排障：清掉并发标记（含「窗口留给人」的交接标记，否则顺序登录会被判 BUSY） */
 export function resetBrowserLoginsForTest() {
   inflight.clear()
+  handoffs.clear()
 }

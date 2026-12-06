@@ -3287,12 +3287,70 @@ async function pollCaptureLogin(providerId, baseline, allowStateFallback = true)
 }
 
 /**
+ * 「自动登录（后台浏览器）」把人交给窗口之后的轮询。
+ *
+ * POST 返回 needs-manual 只代表「窗口已弹出、等你验证」；真正把令牌捡回来的是后端接管循环。
+ * 前端拿到 needs-manual 就撒手的话，用户明明在窗口里验证成功、库里令牌也导入了，面板还停在
+ * 「请完成验证」，只有切走再切回来（visibilitychange）才补刷一次——用户实测就是这么被坑的。
+ */
+const BROWSER_LOGIN_POLL_MS = 2500
+const BROWSER_LOGIN_POLL_MAX_MS = 300000
+let browserLoginPollTimer = null
+
+/** 停表：任何离开「等你验证」的路径都要先停，别留一个没人管的定时器 */
+function stopBrowserLoginPoll() {
+  if (browserLoginPollTimer) clearTimeout(browserLoginPollTimer)
+  browserLoginPollTimer = null
+}
+
+function startBrowserLoginPoll(providerId, baseline) {
+  stopBrowserLoginPoll()
+  const startedAt = Date.now()
+  // 只有弹窗开着才算「还在等」：用户关掉弹窗就不再偷偷轮询
+  const watchingModal = Boolean($('#login-modal') && !$('#login-modal').hidden)
+  const tick = async () => {
+    browserLoginPollTimer = null
+    if (watchingModal && $('#login-modal')?.hidden) return
+    if (Date.now() - startedAt >= BROWSER_LOGIN_POLL_MAX_MS) {
+      setCaptureLoginStatus('5 分钟内没检测到验证完成，可再点一次「自动登录」', 'warn')
+      return
+    }
+    const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+    const provider = fresh ? (fresh.providers || []).find((p) => p.id === providerId) : null
+    if (fresh) state = fresh
+    if (provider) {
+      const bl = provider.browserLogin || {}
+      const captured = captureLoginFingerprint(provider) !== baseline.fingerprint
+        || (bl.phase === 'captured' && String(bl.at || '') !== baseline.browserLoginAt)
+      if (captured) {
+        // 先 render 再写状态行：render 会重建弹窗内容，顺序反了提示就被刷掉
+        render()
+        const form = document.querySelector('#form-login')
+        if (form?.elements?.password) form.elements.password.value = ''
+        setCaptureLoginStatus(`已在窗口里读到令牌并导入${captureExpiryText(provider.adminTokenExpiresAt)}`, 'ok')
+        return
+      }
+      if (bl.phase === 'failed' || bl.phase === 'timeout') {
+        render()
+        setCaptureLoginStatus(`没拿到新令牌：${bl.detail || bl.reason || bl.phase}，可再点一次「自动登录」`, 'bad')
+        return
+      }
+      const leftMin = Math.max(1, Math.ceil((BROWSER_LOGIN_POLL_MAX_MS - (Date.now() - startedAt)) / 60000))
+      setCaptureLoginStatus(`正在等你完成验证…（还剩 ${leftMin} 分钟；验证完会自动刷新）`, 'warn')
+    }
+    browserLoginPollTimer = setTimeout(tick, BROWSER_LOGIN_POLL_MS)
+  }
+  browserLoginPollTimer = setTimeout(tick, BROWSER_LOGIN_POLL_MS)
+}
+
+/**
  * 一键验证捕获：开浏览器 → 你在浏览器里过人机验证并登录 → 读到新令牌自动导入并跑一次续期链。
  * 三态都要落到界面上（waiting / captured / timeout），且**无论哪条路径走出按钮都恢复**。
  * 关掉弹窗即视为取消：不再等、也不再写。
  */
 async function runCaptureLogin(providerId, button) {
   if (!providerId || (button && button.disabled)) return
+  stopBrowserLoginPoll()
   const provider = (state.providers || []).find((p) => p.id === providerId)
   const baseline = captureLoginFingerprint(provider)
   const originalLabel = button ? button.textContent : ''
@@ -3415,6 +3473,15 @@ async function runCaptureLogin(providerId, button) {
  */
 async function runBrowserLogin(providerId, button) {
   if (!providerId || (button && button.disabled)) return
+  // 再来一次就把上一轮的等待停掉，别让两个轮询同时改状态行
+  stopBrowserLoginPoll()
+  const beforeLogin = (state.providers || []).find((p) => p.id === providerId) || null
+  // 基线要带 browserLogin.at：phase='captured' 是**持久字段**，上一次成功留下的那个还在库里，
+  // 只比 phase 的话点击后第一次轮询就会谎报「已导入」（库里现在 codexpert/rapid 都还挂着旧 captured）
+  const browserLoginBaseline = {
+    fingerprint: captureLoginFingerprint(beforeLogin),
+    browserLoginAt: (beforeLogin && beforeLogin.browserLogin && beforeLogin.browserLogin.at) || '',
+  }
   const originalLabel = button ? button.textContent : ''
   if (button) {
     button.disabled = true
@@ -3487,6 +3554,8 @@ async function runBrowserLogin(providerId, button) {
         : `浏览器没能自动过验证：请改用「打开站点完成验证并自动导入」手动过一次（登录一次就行）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
       if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
+      // 窗口留给人了：后端正在每 2 秒读令牌，前端必须自己发现它成功了
+      if (keepOpen) startBrowserLoginPoll(providerId, browserLoginBaseline)
       if (!keepOpen) {
         // 窗口没留：只有这种情况才把焦点引到手动入口
         const manualBtn = document.querySelector('[data-act="capture-login"]')
@@ -10080,6 +10149,7 @@ document.addEventListener('keydown', (event) => {
     const modal = document.getElementById(id)
     if (modal && !modal.hidden) modal.hidden = true
   }
+  stopBrowserLoginPoll()
   // 动态创建的诊断弹窗与通知面板也一并收起
   document.getElementById('diagnose-box')?.remove()
   const notify = $('#notify-panel')

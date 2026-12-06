@@ -596,7 +596,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 自动登录带上输入框里的账号密码（2026-12）────────────────────────────
 {
   const iFn = app.indexOf('async function runBrowserLogin')
-  const fnSrc = app.slice(iFn, iFn + 2600)
+  const fnSrc = app.slice(iFn, iFn + 3400)
   ok(fnSrc.includes("document.querySelector('#form-login')"), '自动登录会读当前登录表单')
   ok(fnSrc.includes('typedCred = typedUser') && fnSrc.includes('{ user: typedUser }'), '只填账号也算一组凭据（沿用已存密码），两样都空才不带')
   ok(fnSrc.includes('typedCred || {}'), '有凭据就带，没有就发空对象（交给库里已保存的）')
@@ -605,6 +605,21 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 只在两处都没有时出现')
   ok(!app.includes('先在账号密码区填一次账号密码，才能自动登录'), '旧误导文案已撤掉')
   ok(app.includes('const inlineShown = () =>') && app.includes('if (!inlineShown()) toast('), '行内已显示时不再弹重复 toast')
+}
+
+// ── 交出窗口后前端要自己发现「验证成功」（2026-12，用户实测：验证完网关没反应）
+{
+  ok(app.includes('const BROWSER_LOGIN_POLL_MS = 2500'), '交出窗口后每 2.5 秒查一次状态')
+  ok(app.includes('const BROWSER_LOGIN_POLL_MAX_MS = 300000'), '最多等 5 分钟（与后端接管窗口时长一致）')
+  ok(app.includes('if (keepOpen) startBrowserLoginPoll(providerId, browserLoginBaseline)'), '只有窗口真留给人时才轮询')
+  const iPoll = app.indexOf('function startBrowserLoginPoll')
+  const pollSrc = app.slice(iPoll, iPoll + 1800)
+  ok(pollSrc.includes('captureLoginFingerprint(provider) !== baseline.fingerprint'), '成功判据：令牌指纹变化')
+  ok(pollSrc.includes("bl.phase === 'captured' && String(bl.at || '') !== baseline.browserLoginAt"), '旧 captured 不算（必须比对时间戳，否则点击后立刻谎报成功）')
+  ok(app.includes("browserLoginAt: (beforeLogin && beforeLogin.browserLogin && beforeLogin.browserLogin.at) || ''"), '基线带上 browserLogin.at')
+  ok(pollSrc.includes("bl.phase === 'failed' || bl.phase === 'timeout'"), '后端判失败/超时也要停表并如实说明')
+  ok(app.split('stopBrowserLoginPoll()').length - 1 >= 4, '停表入口齐全（定义/自动登录入口/捕获入口/Esc 关弹窗）')
+  ok(app.includes('正在等你完成验证…（还剩') && app.includes('验证完会自动刷新'), '等待期间文案是活的（带剩余时间）')
 }
 
 // ── 账号密码「填一次就记住」（2026-12）────────────────────────────────────

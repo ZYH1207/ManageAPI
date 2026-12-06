@@ -593,14 +593,14 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
 
 // 15. 默认让窗口可见 + 15 秒兜底判定
 {
-  // a) 默认（browserLoginShowWindow 未关）→ 启动后就 reveal
+  // a) 默认静默：起完浏览器不挪窗口；只有显式 browserLoginShowWindow=true 才一开始就可见
   await seed({ id: 'p-show' })
   const { driver, seen } = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'show-token', refreshToken: null, expiresAt: futureIso() } }) })
   await bl.runBrowserLogin('p-show', { driver: () => driver, manualTimeoutMs: 50 })
   const srcMain = await (await import('node:fs/promises')).readFile(join(root, 'core/browser/browser-login.js'), 'utf8')
-  if (/browserLoginShowWindow === false/.test(srcMain) && /revealWindow\(\)/.test(srcMain) ) {
-    ok('默认让窗口可见：打开页面后立刻 reveal（browserLoginShowWindow=false 才静默）')
-  } else bad('默认可见', '没找到 showWindow 逻辑或顺序不对')
+  if (/if \(showWindow\) \{[\s\S]{0,160}revealWindow\(/.test(srcMain) && !/browserLoginShowWindow === false/.test(srcMain)) {
+    ok('默认静默：打开页面后不挪窗口，只有显式 showWindow 才一开始就可见')
+  } else bad('默认静默', '打开页面后仍无条件 reveal')
 
   // b) 提交后 15 秒没令牌、页面像验证码 → 立刻交人（不等 5 分钟）
   await seed({ id: 'p-quick' })
@@ -623,10 +623,17 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('按 pid 解隐藏', '没找到 System Events 脚本')
   if (!/open', \['-a', 'Google Chrome'/.test(cdpSrc)) ok('不再用 open -a 激活（那会去激活用户日常 Chrome）')
   else bad('残留 open -a', '还会激活用户实例')
+  if (/async parkWindow\(/.test(cdpSrc)) ok('有 parkWindow：把窗口推到屏幕外（CDP 设一次，macOS 下 --window-position 会被夹回 0,0）')
+  else bad('parkWindow', 'chrome-cdp 没有 parkWindow')
+  if (/if \(hidden\) \{ try \{ await cdp\.parkWindow\(\)/.test(blSrc)) ok('静默启动后立刻 parkWindow（不再在屏幕左上角摆窗口）')
+  else bad('park 调用', '启动后没 park 窗口')
   if (/revealWindow\(\{ pid: launched\.pid/.test(blSrc)) ok('传入的是本实例 pid')
   else bad('pid 传递', '没把 launched.pid 传给 revealWindow')
-  if (/browserLoginShowWindow === false/.test(blSrc) && /const hidden = !showWindow/.test(blSrc)) ok('默认可见（只有显式关掉 showWindow 才隐藏启动）')
+  if (/let hidden = !showWindow/.test(blSrc)) ok('默认静默启动（只有显式 browserLoginShowWindow=true 才一开始就可见）')
   else bad('可见性默认值', '没找到 showWindow 逻辑')
+  // 用户实测：交接时「关掉隐藏实例 → 重开可见实例」会丢页面状态（窗口一闪没、又弹一个、表单空着）
+  if (/for \(let i = 0; i < 3; i \+= 1\)[\s\S]{0,600}hidden = false[\s\S]{0,600}mode: 'unhide'/.test(blSrc)) ok('交接时优先就地解隐藏（不关实例不重开，保留页面状态）')
+  else bad('就地解隐藏', 'reveal() 仍然直接走重开路径')
 }
 
 // 17. 重开成可见实例后自动重填账号密码（不让用户对着空登录页自己敲）
@@ -717,6 +724,9 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   const view = inv.publicProvider(saved)
   if (view.loginUserName === 'remember@example.com' && !JSON.stringify(view).includes(PASSWORD)) ok('publicProvider 只回账号名，密码绝不外露')
   else bad('公开字段', JSON.stringify(view).slice(0, 160))
+
+  // 交接标记是「窗口正留给用户」的锁：同一站顺序再来一次前要先把它清掉（模拟上一次窗口已结束）
+  bl.resetBrowserLoginsForTest()
 
   // 只给账号、不给密码 → 复用已保存的密码
   const { driver: d2, seen } = fakeDriver({
