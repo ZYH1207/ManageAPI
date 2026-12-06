@@ -539,7 +539,7 @@ function tokenHealthSummary(providers) {
 }
 
 function testRenewMessage(result) {
-  if (result?.ok) return `续期探测成功（${result.method === 'refresh' ? '官方刷新' : result.method || '刷新'}）${result.expiresAt ? `，新到期 ${fmtDateTime(result.expiresAt)}` : ''}`
+  if (result?.ok) return `续期探测成功（${result.method === 'refresh' ? '官方刷新' : result.method || '刷新'}）${Number.isFinite(Date.parse(result.expiresAt)) ? `，新到期 ${fmtDateTime(result.expiresAt)}` : ''}`
   if (result?.reason === 'no-refresh-token') return '此站没有刷新令牌（当初只导入了访问令牌）——补导一次完整登录响应（含 refresh_token）才能自动续期'
   return `续期探测失败：${result?.error || result?.reason || '未知原因'}`
 }
@@ -3218,6 +3218,19 @@ function captureLoginFingerprint(p) {
   return [p.adminTokenTail || '', p.adminTokenExpiresAt || '', p.tokenRenewedAt || '', p.adminTokenSource || ''].join('|')
 }
 
+/**
+ * 「（到期 MM-DD HH:mm）」：按顺序挑第一个能解析的时间，解析不出来就整段不写。
+ * 这里必须自己判一次——fmtDateTime 对非法值返回「—」，直接拼就会写成「到期 —」（已踩过）。
+ */
+function captureExpiryText(...candidates) {
+  for (const value of candidates) {
+    if (!value) continue
+    if (!Number.isFinite(Date.parse(value))) continue
+    return `（到期 ${fmtDateTime(value)}）`
+  }
+  return ''
+}
+
 function setCaptureLoginStatus(text, tone = '') {
   const box = $('#capture-login-status')
   if (!box) return
@@ -3334,23 +3347,30 @@ async function runCaptureLogin(providerId, button) {
       }
       render()
       const now = (state.providers || []).find((p) => p.id === providerId) || {}
-      const badge = longTermBadge(now)
-      const summary = chain ? renewChainSummary(chain) : ''
-      const expires = expiresAt || now.adminTokenExpiresAt || null
-      const expiresText = expires ? `（到期 ${fmtDateTime(expires)}）` : ''
-      // reason 是后端的新口径：already-valid=浏览器里本来就有可用令牌（没产生新令牌也算成功），
-      // new-token=读到了新导入的令牌；没有 reason 的老后端保持原来的说法
-      const headline = reason === 'already-valid'
-        ? `浏览器登录态已是最新，令牌可用${expiresText}`
+      // 到期时间三个来源依次回落：后端返回 → state 里的令牌到期 → tokenDeadline；
+      // 哪个都解析不出来就干脆不写这段，绝不显示「到期 —」
+      const expiresText = captureExpiryText(
+        expiresAt,
+        now.adminTokenExpiresAt,
+        now.tokenDeadline && now.tokenDeadline.expiresAt,
+        chain && chain.expiresAt,
+      )
+      const renewedTo = chain && chain.final === 'renewed' && chain.expiresAt
+        ? `，已自动续期到 ${fmtDateTime(chain.expiresAt)}`
+        : ''
+      const chainFailed = Boolean(chain && chain.final === 'failed')
+      // reason 是后端口径：already-valid=浏览器里本来就有可用令牌（没产生新令牌也算成功），
+      // new-token=读到了新导入的令牌；没有 reason 的老后端保持原来的说法。
+      // 一句话说完：到期时间 + 能不能自动续期，别让用户自己拼。
+      const line = reason === 'already-valid'
+        ? chainFailed
+          ? `浏览器登录态可用${expiresText || '（到期时间未知）'}，但不能自动续期——到期后请重登一次`
+          : `浏览器登录态已是最新${expiresText || '（到期时间未知）'}${renewedTo || '，令牌可用'}`
         : reason === 'new-token'
-          ? `已抓到新令牌并自动导入${expiresText}`
-          : `已抓到浏览器里的新令牌并自动导入${expiresText}`
-      setCaptureLoginStatus(`${headline}；当前档位：${badge.label}${summary ? `；续期链：${summary}` : ''}`, 'ok')
-      toast(`${headline}${summary ? ` · ${summary}` : ''}`)
-      // 已经是有效令牌、只是不能续期时，别让用户以为失败了
-      if (chain && chain.final === 'failed' && reason === 'already-valid') {
-        setCaptureLoginStatus(`${headline}；续期链：${summary || '没拿到新的续期凭证'}——令牌还能用，只是不能自动续期。`, 'warn')
-      }
+          ? `已抓到新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
+          : `已抓到浏览器里的新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
+      setCaptureLoginStatus(line, reason === 'already-valid' && chainFailed ? 'warn' : 'ok')
+      toast(line)
     } else if (phase === 'timeout') {
       setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。', 'bad')
       toast('没读到新令牌，可以稍后重试', true)
@@ -11829,7 +11849,7 @@ document.addEventListener('click', async (event) => {
         render()
         // 从详情弹窗点的，就地刷新它（档位/到期/续期链都要跟着变）
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
-        if (result.found && result.ok) toast(`已从浏览器同步${result.source ? `（${result.source}）` : ''}${result.expiresAt ? `，到期 ${fmtDateTime(result.expiresAt)}` : ''}`)
+        if (result.found && result.ok) toast(`已从浏览器同步${result.source ? `（${result.source}）` : ''}${captureExpiryText(result.expiresAt)}`)
         else if (result.found === false) toast('浏览器里没找到该站的登录态：在 Chrome 里登录该站一次即可', true)
         else toast(`同步失败：${result.error || '未知原因'}`, true)
       } catch (error) {
