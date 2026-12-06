@@ -950,6 +950,27 @@ export async function runBrowserLogin(providerId, options = {}) {
         detail: '先在账号密码区填一次账号密码：没有凭据不会启动后台浏览器',
       }
     }
+    // 令牌还新鲜就先别登：这类站是**单点会话**，同一账号再登一次会把刚拿到的令牌顶掉
+    // （用户实测 2026-12-07：16:53 登录成功、17:04 又点了一次，第二次直接把第一枚令牌作废）
+    {
+      const expiresAt = provider.adminTokenExpiresAt ? Date.parse(provider.adminTokenExpiresAt) : NaN
+      const freshEnough = Number.isFinite(expiresAt) && expiresAt - Date.now() > 10 * 60 * 1000
+      if (provider.tokenStatus === 'ok' && freshEnough) {
+        const token = await revealAdminToken(providerId).catch(() => null)
+        const check = token ? await verifyBrowserToken(provider, { accessToken: token }).catch(() => null) : null
+        // verifyBrowserToken 返回的是字符串：'found-valid' | 'found-invalid' | 'unknown'
+        if (check === 'found-valid') {
+          return {
+            phase: 'captured',
+            reason: 'already-valid',
+            captchaType: provider.captchaKind || null,
+            expiresAt: provider.adminTokenExpiresAt,
+            chain: null,
+            detail: '刚才已经登录成功，这枚令牌现在仍然有效，不用再登一次（这个站是单点会话，重复登录会把刚拿到的令牌顶掉）',
+          }
+        }
+      }
+    }
     // 已知这个站要人过验证：一开始就用可见窗口，省掉 park→reveal 那一圈
     const knownHard = knownHardCaptchaOf(provider)
     if (knownHard) options.forceVisible = true

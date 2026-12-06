@@ -1114,6 +1114,27 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('detail 分钟数', '写死了')
 }
 
+// 26. 令牌还新鲜就别再登一次（单点会话站：重复登录会把刚拿到的令牌顶掉）
+{
+  bl.resetBrowserLoginsForTest()
+  const enc = await store.encryptSecret('fresh-token-xyz')
+  await seed({
+    id: 'p-fresh-guard', token: 'fresh-token-xyz',
+    extra: { adminToken: enc, tokenStatus: 'ok', adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString() },
+  })
+  let driverMade = 0
+  const result = await bl.runBrowserLogin('p-fresh-guard', {
+    driver: () => { driverMade += 1; return fakeDriver({ readTokens: () => null }).driver },
+  })
+  if (result.phase === 'captured' && result.reason === 'already-valid' && driverMade === 0) {
+    ok('令牌仍有效时不再起浏览器（避免单点会话互相顶掉）', result.reason)
+  } else bad('不需要再登时仍登录', JSON.stringify({ phase: result.phase, reason: result.reason, driverMade }))
+  const { readFile: rf } = await import('node:fs/promises')
+  const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/check === 'found-valid'/.test(src) && /单点会话/.test(src)) ok('守卫用的是字符串返回值 found-valid，并说明了原因')
+  else bad('守卫返回值', '比较写错或没说明')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

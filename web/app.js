@@ -3461,7 +3461,14 @@ async function runCaptureLogin(providerId, button) {
           ? `已抓到新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
           : `已抓到浏览器里的新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
       setCaptureLoginStatus(line, reason === 'already-valid' && chainFailed ? 'warn' : 'ok')
-      toast(line)
+      // 「打开站点完成验证」成功后同样收工：关框 + 一条悬浮提示
+      const capName = ((state.providers || []).find((p) => p.id === providerId) || {}).name || '这个站'
+      const capModal = $('#login-modal')
+      if (capModal && !capModal.hidden) {
+        capModal.hidden = true
+        delete capModal.dataset.provider
+      }
+      toast(`${capName} 登录成功，令牌已更新${expiresText || ''}`)
     } else if (phase === 'timeout') {
       setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」。', 'bad')
       toast('没读到新令牌，可以稍后重试', true)
@@ -3689,6 +3696,14 @@ async function runBrowserLogin(providerId, button) {
     if (box) box.title = titleText || line
     if (!inlineShown()) toast(line, isError)
   }
+  // 成功就收工：把弹窗关掉，别留个半开的框让人以为没登上
+  const closeModalAfterLoginSuccess = () => {
+    const modal = $('#login-modal')
+    if (!modal || modal.hidden) return
+    modal.hidden = true
+    delete modal.dataset.provider
+  }
+  const stationName = () => ((state.providers || []).find((x) => x.id === providerId) || {}).name || '这个站'
   // 进入余额同步阶段：按钮别再写「登录中」，取消按钮也收起来（登录那步已经结束了）
   const enterBalanceSyncStage = () => {
     if (button) {
@@ -3755,6 +3770,14 @@ async function runBrowserLogin(providerId, button) {
       ].filter(Boolean).join('\n')
       // 把面板窗口要回来：那个独立 Chrome 关掉后焦点可能留在别处（浏览器可能拒绝，best-effort）
       try { window.focus() } catch {}
+      // 成功就收工：先 render 让卡片当场变，再关框，最后一条悬浮提示（留框反而像没登上）
+      // 例外：后端说「读到的令牌站点不认」时不算成功，框要留着让人过验证
+      const tokenRejected = String((result && result.reason) || '') === 'captured-token-invalid'
+      if (!tokenRejected) {
+        render()
+        closeModalAfterLoginSuccess()
+        toast(`${stationName()} 登录成功，令牌已更新${expiresText || ''}`)
+      }
       // 令牌好了但余额要后端异步采一遍才有：这里盯着它，别让人以为「余额未同步」是失败
       const baseBalance = providerBalanceSignature(beforeLogin)
       if (providerBalanceSignature(now) === baseBalance) {
@@ -3769,6 +3792,10 @@ async function runBrowserLogin(providerId, button) {
           false,
           detailTitle,
         )
+        // 框已经关了：余额到了再补一条轻量提示（只成功才弹，失败/超时静默）
+        if (synced && !($('#login-modal') && !$('#login-modal').hidden)) {
+          toast(`${stationName()} 余额已同步${balanceText ? `：${balanceText}` : ''}`)
+        }
       } else {
         // 余额已经是新的：仍然记一次「刚登录过」并按需补刷，保证关掉自动刷新时页面也不落伍
         await noteLoginSuccess(providerId)
