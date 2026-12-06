@@ -397,6 +397,24 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('网络请求失败：'), '网络失败原因写进 #token-login-error')
 }
 
+// ── 一键验证捕获：打开站点 → 人机验证 → 自动导入（2026-12）──────────────
+{
+  ok(html.includes('data-act="capture-login"'), '登录弹窗有「打开站点完成验证并自动导入」按钮')
+  ok(app.includes('/capture-login`'), 'POST 打到 /api/providers/:id/capture-login')
+  ok(app.includes('/capture-login/status'), '优先轮询后端状态端点（权威口径）')
+  ok(app.includes("api('GET', '/api/state'") && app.includes('allowStateFallback'), '状态端点缺失时用 /api/state 指纹兜底')
+  ok(app.includes('CAPTURE_POLL_MS = 2000'), '每 2 秒轮询一次')
+  ok(app.includes('CAPTURE_MAX_WAIT_MS = 180000'), '最多等 3 分钟（180s）就收手')
+  ok(app.includes("phase = 'captured'") && app.includes("phase = 'timeout'"), 'captured / timeout 两态都落到界面')
+  ok(/if \(\$\('#login-modal'\)\?\.hidden\) \{\s*phase = 'cancelled'/.test(app), '关弹窗即取消等待（不再写）')
+  ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（成功/失败/超时/取消都恢复）')
+  ok(app.includes('没读到新令牌'), 'timeout 文案说清下一步怎么办')
+  ok(app.includes('已抓到浏览器里的新令牌并自动导入'), 'captured 文案说清结果与档位')
+  ok(app.includes('function setCaptureLoginStatus') && html.includes('id="capture-login-status"'), '进度状态行容器存在')
+  ok(app.includes('function captureLoginFingerprint'), '比较的是令牌指纹（不把令牌带进前端逻辑）')
+  ok(app.includes("action === 'capture-login'"), '按钮有处理器（点了不会没反应）')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
