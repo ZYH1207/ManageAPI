@@ -1085,7 +1085,7 @@
             <input name="user" required autocomplete="off" />
           </label>
           <label>密码
-            <input name="password" type="password" required autocomplete="off" />
+            <input name="password" type="password" autocomplete="off" placeholder="留空 = 沿用已保存的密码" />
           </label>
           <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>

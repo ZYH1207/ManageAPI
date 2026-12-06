@@ -3409,7 +3409,10 @@ async function runBrowserLogin(providerId, button) {
   const typedUser = String(loginForm?.elements?.user?.value ?? '').trim()
   // 密码不做 trim：合法密码可能有首尾空格，trim 掉就是「密码错」的静默 bug
   const typedPassword = String(loginForm?.elements?.password?.value ?? '')
-  const typedCred = typedUser && typedPassword ? { user: typedUser, password: typedPassword } : null
+  // 只填账号 = 沿用已保存的密码（后端拿 user 配存量密码）；两样都空才完全交给库里
+  const typedCred = typedUser
+    ? (typedPassword ? { user: typedUser, password: typedPassword } : { user: typedUser })
+    : null
   // 弹窗开着时结果已经写在行内了，再弹一条同样的 toast 就是重复刷屏（用户截图里那条红字出现过两次）
   const inlineShown = () => {
     const box = $('#capture-login-status')
@@ -3539,8 +3542,13 @@ function openLoginModal(providerId) {
   modal.querySelector('[data-act="renew-site-token"]').disabled = !provider?.tokenRenewal
   const form = $('#form-login')
   form.dataset.provider = providerId
-  form.elements.user.value = ''
+  // 账号预填（后端只回用户名，密码永远不回前端）；
+  // 密码框留空 = 沿用已保存的密码，用户不用每次重敲
+  form.elements.user.value = provider?.loginUserName || ''
   form.elements.password.value = ''
+  form.elements.password.placeholder = provider?.hasLoginCred
+    ? '已保存（留空即沿用上次密码）'
+    : '首次登录请填密码'
   modal.hidden = false
   translateDom(modal)
   setTimeout(() => form.elements.user?.focus(), 60)
@@ -12722,10 +12730,11 @@ document.addEventListener('submit', async (event) => {
       errBox.hidden = true
       errBox.textContent = ''
     }
+    // 密码留空 = 沿用已保存的密码，所以请求里干脆不带 password（别发空串覆盖掉）
     const doLogin = (confirmUnknown = false) =>
       api('POST', `/api/providers/${providerId}/login`, {
-        user: data.user,
-        password: data.password,
+        user: String(data.user || '').trim(),
+        ...(data.password ? { password: data.password } : {}),
         ...(confirmUnknown ? { confirmUnknown: true } : {}),
       }, null, { timeoutMs: LOGIN_REQUEST_TIMEOUT_MS })
     try {

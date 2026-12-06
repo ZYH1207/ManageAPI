@@ -586,13 +586,31 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   const iFn = app.indexOf('async function runBrowserLogin')
   const fnSrc = app.slice(iFn, iFn + 2600)
   ok(fnSrc.includes("document.querySelector('#form-login')"), '自动登录会读当前登录表单')
-  ok(fnSrc.includes('typedCred = typedUser && typedPassword'), '两个都填了才算一组凭据')
+  ok(fnSrc.includes('typedCred = typedUser') && fnSrc.includes('{ user: typedUser }'), '只填账号也算一组凭据（沿用已存密码），两样都空才不带')
   ok(fnSrc.includes('typedCred || {}'), '有凭据就带，没有就发空对象（交给库里已保存的）')
   ok(!/typedPassword\s*=\s*String\([^)]*\)\.trim\(\)/.test(fnSrc), '密码不 trim（首尾空格是合法密码，trim 会静默登不上）')
   ok(fnSrc.includes('loginForm.elements.password.value = \'\''), '成功后就地清空密码框')
   ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 只在两处都没有时出现')
   ok(!app.includes('先在账号密码区填一次账号密码，才能自动登录'), '旧误导文案已撤掉')
   ok(app.includes('const inlineShown = () =>') && app.includes('if (!inlineShown()) toast('), '行内已显示时不再弹重复 toast')
+}
+
+// ── 账号密码「填一次就记住」（2026-12）────────────────────────────────────
+{
+  const pwTag = (/<input name="password"[^>]*>/.exec(html) || [''])[0]
+  ok(pwTag && !/\srequired/.test(pwTag), '密码框不再是 required（留空=沿用已保存）')
+  ok(pwTag.includes('留空 = 沿用已保存的密码'), '密码框占位写明「留空沿用」')
+  ok(app.includes("form.elements.user.value = provider?.loginUserName || ''"), '打开弹窗预填账号（后端只给用户名）')
+  ok(app.includes("form.elements.password.value = ''") && app.includes("provider?.hasLoginCred"), '密码框始终留空，占位按有无已保存凭据切换')
+  ok(app.includes('已保存（留空即沿用上次密码）'), '有已保存凭据时的占位文案')
+  {
+    const iCred = app.indexOf('const typedCred = typedUser')
+    const seg = app.slice(iCred, iCred + 260)
+    ok(seg.includes('{ user: typedUser }'), '只填账号时只发 user（后端配已存密码）')
+    ok(seg.includes('{ user: typedUser, password: typedPassword }'), '两样都填才带 password')
+  }
+  ok(app.includes("...(data.password ? { password: data.password } : {})"), '「登录并启用续期」空密码时不发 password 字段')
+  ok(app.includes("user: String(data.user || '').trim()"), '登录请求的账号 trim 过')
 }
 
 console.log('')
