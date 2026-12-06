@@ -1773,6 +1773,10 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
     // 漂移监视器（daemon/drift-watcher.js）的可调参数：总开关 / 漂移阈值 /
     // 冷却期 / 试跑窗样本数。只在自动路由开着时工作，这个开关是独立闸门
     if (ctx.body.driftEnabled !== undefined) db.settings.driftEnabled = Boolean(ctx.body.driftEnabled)
+    // 上游不认 reasoning_effort 时，是否剥掉该字段重试一次（默认开）
+    if (ctx.body.reasoningPassthroughFallback !== undefined) {
+      db.settings.reasoningPassthroughFallback = Boolean(ctx.body.reasoningPassthroughFallback)
+    }
     // 登录成功、关掉独立浏览器之后，把用户的 Chrome 还回前台（默认开）
     if (ctx.body.activateBrowserOnLoginDone !== undefined) {
       db.settings.activateBrowserOnLoginDone = Boolean(ctx.body.activateBrowserOnLoginDone)
@@ -6064,6 +6068,51 @@ function authorizeGateway(req, db) {
  * 所以不再 writeHead，并且这次产生的思考增量必须丢掉（否则客户端会看到
  * 两段一模一样的思考，比空回合更让人看不懂）。
  */
+/**
+ * 上游不认 reasoning 参数时的剥字段重试（用户口径：「我们不用管上游有没有，
+ * 只要保证把下游的请求正确转发出去」——插件侧现在无条件声明 low/medium/high/max，
+ * 下游选了就会带 reasoning_effort，而不少中转站/上游根本没过这个字段，直接 400）。
+ *
+ * 只在 400/422 且错误体提到 reasoning/effort 时才动，且只剥这一项、只重试一次、
+ * 复用同一个站点与 Key（绝不因重试换站）。
+ */
+function looksLikeReasoningRejection(status, text) {
+  if (status !== 400 && status !== 422) return false
+  const lower = String(text || '').toLowerCase()
+  if (!lower) return false
+  const mentionsReasoning = /reasoning|effort|thinking/.test(lower)
+  if (!mentionsReasoning) return false
+  return /unsupported|unknown|unrecognized|invalid|not\s+support|不支持|未知|无效|额外|extra/.test(lower)
+}
+
+/** 这个请求体里到底带没带推理字段（没带就别重试，白费一次） */
+function hasReasoningField(body) {
+  if (!body || typeof body !== 'object') return false
+  if (body.reasoning_effort !== undefined) return true
+  if (body.reasoning && typeof body.reasoning === 'object' && body.reasoning.effort !== undefined) return true
+  return false
+}
+
+/** 只剥推理参数，其它一个字段都不动 */
+function stripReasoningFields(body) {
+  const next = { ...body }
+  delete next.reasoning_effort
+  if (next.reasoning && typeof next.reasoning === 'object') {
+    const rest = { ...next.reasoning }
+    delete rest.effort
+    if (Object.keys(rest).length === 0) delete next.reasoning
+    else next.reasoning = rest
+  }
+  return next
+}
+
+async function reasoningFallbackEnabled() {
+  try {
+    const db = await store.readDb()
+    return !(db.settings && db.settings.reasoningPassthroughFallback === false)
+  } catch { return true }
+}
+
 async function streamAttempt({
   candidate,
   body,
@@ -6207,9 +6256,48 @@ async function streamAttempt({
   phase.mark('headers')
 
   if (!upstreamRes.ok) {
-    const text = await upstreamRes.text().catch(() => '')
-    cleanup()
-    return { committed: resume, error: `HTTP ${upstreamRes.status} ${text.slice(0, 500).replace(/\s+/g, ' ')}` }
+    let text = await upstreamRes.text().catch(() => '')
+    // 上游不认推理参数（400/422 + 报错提到 reasoning/effort）→ 剥掉重试一次。
+    // 只动这一个字段、只重试一次、复用同一站点与 Key（绝不换站）。
+    if (hasReasoningField(upstreamBody) && looksLikeReasoningRejection(upstreamRes.status, text)
+      && await reasoningFallbackEnabled()) {
+      const retryBody = stripReasoningFields(upstreamBody)
+      console.log(`[转发] 上游不认 reasoning_effort，已剥掉重试（HTTP ${upstreamRes.status}）`)
+      const retryController = new AbortController()
+      // 沿用同一个 abort 语义：客户端走了/空闲超时照样能掐断这次重试
+      const onRetryAbort = () => { if (!retryController.signal.aborted) retryController.abort() }
+      if (controller.signal.aborted) onRetryAbort()
+      else controller.signal.addEventListener('abort', onRetryAbort, { once: true })
+      try {
+        upstreamRes = await fetch(
+          `${candidate.provider.baseUrl.replace(/\/+$/, '')}${upstreamPathFor(upstreamProtocol)}`,
+          {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: JSON.stringify(retryBody),
+            signal: retryController.signal,
+          },
+        )
+      } catch (error) {
+        cleanup()
+        const cause = error?.cause?.code || error?.code || error?.message || 'unknown'
+        return { committed: resume, error: `连接失败（${cause}）：${candidate.provider.baseUrl}（剥掉 reasoning 后重试）` }
+      } finally {
+        controller.signal.removeEventListener('abort', onRetryAbort)
+      }
+      // 重试仍失败：按第二次的原文返回，不吞错
+      if (!upstreamRes.ok) {
+        const retryText = await upstreamRes.text().catch(() => '')
+        cleanup()
+        return { committed: resume, error: `HTTP ${upstreamRes.status} ${retryText.slice(0, 500).replace(/\s+/g, ' ')}` }
+      }
+      phase.mark('headers')
+      text = ''
+    }
+    if (!upstreamRes.ok) {
+      cleanup()
+      return { committed: resume, error: `HTTP ${upstreamRes.status} ${text.slice(0, 500).replace(/\s+/g, ' ')}` }
+    }
   }
 
   if (!isStream) {
