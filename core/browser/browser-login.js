@@ -375,17 +375,26 @@ async function realDriver(context) {
         // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
         const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
         if (shown && shown.ok) return { ok: true, mode: 'unhide' }
-        // 2) 解隐藏失败（无权限/超时）：关掉隐藏实例，用可见方式重开同一 profile 的登录页
+        // 本来就不是隐藏启动：窗口已经在屏幕上了，挪不动也别杀它
+        if (!hidden) return { ok: false, mode: 'already-visible' }
+        // 2) 解隐藏失败（无权限/超时）：先起一个可见的新实例，**成功之后**才关旧的
         try {
-          await launched.close()
           const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
-          await waitForCdpPort(relaunch.port)
-          const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
-          await cdp2.navigate(loginUrl)
-          cdp = cdp2
-          launched = relaunch
-          await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
-          return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+          try {
+            await waitForCdpPort(relaunch.port)
+            const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
+            await cdp2.navigate(loginUrl)
+            const old = launched
+            cdp = cdp2
+            launched = relaunch
+            try { await old.close() } catch { /* 旧实例关不掉也不影响新的 */ }
+            await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
+            return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+          } catch (error) {
+            // 新实例没起来：别把原来的也弄丢
+            try { await relaunch.close() } catch { /* 已经退了 */ }
+            return { ok: false, mode: 'relaunch-failed', error: String(error && error.message ? error.message : error) }
+          }
         } catch (error) {
           return { ok: false, mode: 'failed', error: String(error && error.message ? error.message : error) }
         }
