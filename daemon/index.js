@@ -171,6 +171,12 @@ const { server, port } = await listen(preferredPort)
 // 故障上报默认打自己：端口可能因占用顺延，必须在 listen 之后注入实际值，
 // 不能写死 4319（否则预览实例的诊断会写进真实实例的库）
 setReportPort(port)
+// 启动时扫一遍「我们起的」孤儿 Chrome（只看我们 profile 目录，绝不动用户日常 Chrome）
+try {
+  const { reapOurChrome } = await import('../core/browser/chrome-reaper.js')
+  const swept = await reapOurChrome({ home: process.env.MANAGE_API_HOME })
+  if (swept && swept.killed > 0) console.log(`[后台浏览器] 启动清理：回收 ${swept.killed} 个残留 Chrome 进程`)
+} catch { /* 扫不掉不影响启动 */ }
 const endpointUrl = `http://${HOST}:${port}/`
 const formalInstance = isFormalInstance({ port, dataDir: dataDir() })
 let domainReady = false
