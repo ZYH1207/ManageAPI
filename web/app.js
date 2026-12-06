@@ -784,6 +784,8 @@ const CAPTURE_POLL_MS = 2000
 const CAPTURE_MAX_WAIT_MS = 180000
 /** 触发这一次捕获的超时：后端只是「开浏览器 + 开始盯」，不该慢；慢了也照样继续轮询 */
 const CAPTURE_START_TIMEOUT_MS = 15000
+/** 后台浏览器登录：真实 Chrome 要起来 + 等 Turnstile 出 token（实测 13.7s 起），给足 2 分钟 */
+const BROWSER_LOGIN_TIMEOUT_MS = 120000
 
 /**
  * options.timeoutMs：给这一条请求加硬超时（AbortController）。
@@ -3376,6 +3378,74 @@ async function runCaptureLogin(providerId, button) {
       toast('没读到新令牌，可以稍后重试', true)
     } else if (phase === 'cancelled') {
       setCaptureLoginStatus('已取消等待：不再读浏览器登录态。', '')
+    }
+  } catch (error) {
+    setCaptureLoginStatus(error.message, 'bad')
+  } finally {
+    if (button) {
+      button.disabled = false
+      button.classList.remove('is-busy')
+      button.textContent = originalLabel
+    }
+  }
+}
+
+/**
+ * 自动登录（后台浏览器）：后端在屏幕外起独立 Chrome、自动填账号密码、等 Turnstile 自己过，
+ * 拿到令牌就导入并跑一次续期链。四态都要落到界面：captured / needs-manual / failed / 超时(含 404 未升级)。
+ * 任何一条路径走出按钮都恢复（finally）。
+ */
+async function runBrowserLogin(providerId, button) {
+  if (!providerId || (button && button.disabled)) return
+  const originalLabel = button ? button.textContent : ''
+  if (button) {
+    button.disabled = true
+    button.classList.add('is-busy')
+    button.textContent = '后台浏览器登录中…'
+  }
+  try {
+    setCaptureLoginStatus('正在后台启动一个独立 Chrome（窗口在屏幕外）自动填账号密码，等 Turnstile 自己过——通常十几秒，最多等 2 分钟。', 'warn')
+    let result = null
+    try {
+      result = await api('POST', `/api/providers/${providerId}/browser-login`, {}, null, { timeoutMs: BROWSER_LOGIN_TIMEOUT_MS })
+    } catch (error) {
+      if (error?.status === 404) {
+        throw new Error('当前网关还没有「自动登录（后台浏览器）」这个能力（升级网关后可用）；可以先点「打开站点完成验证并自动导入」手动过一次。')
+      }
+      if (error?.timeout) {
+        throw new Error('后台浏览器登录超时（2 分钟）：可能 Turnstile 没出 token，或 Chrome 起不来。请点「打开站点完成验证并自动导入」手动过一次。')
+      }
+      throw error
+    }
+    const phase = result?.phase || 'failed'
+    if (phase === 'captured') {
+      // 先刷新 state，再按同一套到期口径说人话（不出现「到期 —」）
+      const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+      if (fresh) state = fresh
+      render()
+      const now = (state.providers || []).find((p) => p.id === providerId) || {}
+      const expiresText = captureExpiryText(
+        result && result.expiresAt,
+        now.adminTokenExpiresAt,
+        now.tokenDeadline && now.tokenDeadline.expiresAt,
+        result && result.chain && result.chain.expiresAt,
+      )
+      const summary = result && result.chain ? renewChainSummary(result.chain) : ''
+      const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}`
+      setCaptureLoginStatus(line, 'ok')
+      toast(line)
+    } else if (phase === 'needs-manual') {
+      const line = '浏览器没能自动过验证：请点旁边的「打开站点完成验证并自动导入」，手动过一次（登录一次就行）。'
+      setCaptureLoginStatus(line, 'warn')
+      toast('浏览器没能自动过验证，请手动过一次', true)
+      // 把焦点直接引到手动入口，别让用户自己找
+      const manualBtn = document.querySelector('[data-act="capture-login"]')
+      manualBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      manualBtn?.focus()
+    } else {
+      const detail = (result && (result.error || result.reason)) || '后台浏览器登录失败'
+      setCaptureLoginStatus(`自动登录失败：${detail}`, 'bad')
+      toast(`自动登录失败：${detail}`, true)
     }
   } catch (error) {
     setCaptureLoginStatus(error.message, 'bad')
@@ -11829,6 +11899,13 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'browser-login') {
+    // 长跑（最多 2 分钟），不套 withBusy：runBrowserLogin 自己在 finally 里恢复按钮
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (providerId) await runBrowserLogin(providerId, actionButton)
     return
   }
 
