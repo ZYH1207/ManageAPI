@@ -30,6 +30,7 @@ import { normalizeAutoRoute } from '../core/gateway/auto-route.js'
 import { admissionOfScore } from '../core/gateway/router.js'
 import { probeEgress } from '../core/gateway/egress.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
+import { runBrowserLogin } from '../core/browser/browser-login.js'
 import { NETWORK_FAILURE } from '../core/fault/failure.js'
 
 const MAX_PER_TICK = 10
@@ -337,6 +338,31 @@ export function startProbeScheduler({
             const ok = Boolean(result && result.ok)
             const why = result && (result.error || (result.steps || []).filter((s) => s.ok === false && s.error).map((s) => s.error)[0])
             logger.info?.(`[续期链] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? `已续期（${result.method}）` : `全链失败——${why || '见步骤'}`}`)
+            // 续期链没成功、但该站存了账号密码且判档不是 auto → 临期试一次「后台浏览器登录」
+            if (!ok) {
+              try {
+                const live = await store.readDb()
+                const provider = (live.providers || []).find((p) => p && p.id === candidate.id)
+                const view = provider ? inv.publicProvider(provider) : null
+                if (provider && inv.shouldAutoBrowserLogin(provider, view && view.longTerm, live.settings)) {
+                  logger.info?.(`[后台登录] ${candidate.name || candidate.id}：临期尝试浏览器自动登录`)
+                  await store.mutate((d) => {
+                    const p = (d.providers || []).find((x) => x && x.id === candidate.id)
+                    if (p) p.browserLoginAuto = { cycle: String(p.adminTokenExpiresAt || ''), at: new Date().toISOString() }
+                  })
+                  const login = await runBrowserLogin(candidate.id, { forceHidden: true })
+                  logger.info?.(`[后台登录] ${candidate.name || candidate.id}：${login.phase}${login.reason ? `（${login.reason}）` : ''}`)
+                  if (!login.ok && login.phase === 'failed') {
+                    await store.mutate((d) => {
+                      const p = (d.providers || []).find((x) => x && x.id === candidate.id)
+                      if (p) p.browserLoginAuto = { ...(p.browserLoginAuto || {}), failedAt: new Date().toISOString() }
+                    })
+                  }
+                }
+              } catch (error) {
+                logger.warn?.(`[后台登录] ${candidate.name || candidate.id} 失败：${error.message}`)
+              }
+            }
             // preExpiry（refreshed / browser-updated / nothing-new / failed）由续期链自己写：
             // 只有链知道浏览器那一步到底「读到更新」还是「读到同一份」，调度器不再猜一遍。
           }
