@@ -16,7 +16,8 @@
  * 安全：只写布尔与文案，绝不落令牌；probe 不覆盖现有令牌（B 走的是「只测不写」那条）。
  */
 
-import { findProviderTokens, browserStorageDirs } from './chrome-local-storage.js'
+import { browserStorageDirs } from './chrome-local-storage.js'
+import { selectUsableSession } from './browser-token-select.js'
 import { testTokenRenewal, autoRelogin, publicProvider, isCaptchaError, gradeLongTerm } from '../model/inventory.js'
 import { readDb, mutate } from '../store/store.js'
 
@@ -89,14 +90,20 @@ export async function probeLongTerm(providerId, options = {}) {
   // 只判「有没有」会把早已 401 的站标成「长期自动」——那是最误导人的标注。
   try {
     const homeDir = options.homeDir || process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || ''
-    const found = findProviderTokens(provider, {
+    const dirs = browserStorageDirs(homeDir).map((item) => item.dir)
+    // 同站可能有多份登录态（北辰：api 子域过期、根域有效）：按到期时间排序后逐个只读校验，
+    // 第一份 2xx 的才算「有可用登录态」，别拿过期那份把好好的站判成失效。
+    const picked = await selectUsableSession(provider, {
       homeDir,
-      dirs: browserStorageDirs(homeDir).map((item) => item.dir),
+      dirs,
+      verify: (p, tokens) => verifyBrowserToken(p, tokens, options),
+      now: options.now,
     })
-    if (!found.found) {
-      evidence.browser = 'not-found'
-    } else {
-      evidence.browser = await verifyBrowserToken(provider, found.tokens, options)
+    if (!picked.found) evidence.browser = 'not-found'
+    else if (picked.usable) evidence.browser = 'found-valid'
+    else evidence.browser = picked.unverified ? 'unknown' : 'found-invalid'
+    if (picked.tried && picked.tried.length > 1) {
+      evidence.browserOrigins = picked.tried.map((t) => ({ origin: t.origin, verdict: t.verdict }))
     }
   } catch {
     evidence.browser = 'n/a'

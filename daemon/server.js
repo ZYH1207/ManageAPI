@@ -18,6 +18,7 @@ import * as inv from '../core/model/inventory.js'
 import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
+import { startCaptureLogin, captureStatus } from '../core/browser/capture-login.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2060,6 +2061,31 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
   invalidatePricing(ctx.params[0])
   probeLongTermInBackground(ctx.params[0])
   return { ...result, state: buildState() }
+})
+
+/**
+ * 打开站点让用户在浏览器里过验证，后台自动把新令牌捡回来。
+ *
+ * 站点（如北辰）登录走 Cloudflare Turnstile，程序登录过不去——但这不该让用户
+ * 去复制粘贴：点一下、浏览器里正常登录、回来什么都不用做。
+ * 立刻返回 waiting（不阻塞 HTTP），前端用下面的 status 轮询。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/capture-login$/, async (ctx) => {
+  try {
+    const started = startCaptureLogin(ctx.params[0], { reason: 'manual' })
+    return { ...started, state: buildState() }
+  } catch (error) {
+    if (error && error.code === 'CAPTURE_BUSY') throw new HttpError(409, error.message)
+    throw new HttpError(400, error && error.message ? error.message : String(error))
+  }
+})
+
+/** 捕获进度：waiting / captured / timeout / idle（只回状态，不含任何令牌） */
+route('GET', /^\/api\/providers\/([\w-]+)\/capture-login\/status$/, async (ctx) => {
+  const status = captureStatus(ctx.params[0])
+  const db = await store.readDb()
+  const provider = (db.providers || []).find((p) => p && p.id === ctx.params[0])
+  return { ...status, provider: provider ? { id: provider.id, name: provider.name } : null }
 })
 
 /** 探测一个站的长期能力：默认只做 A+B（只读 + 只测 refresh），full 才真跑账号登录。 */

@@ -23,7 +23,7 @@
 import { readDb, mutate } from '../store/store.js'
 import {
   autoRelogin, testTokenRenewal, obtainLongLivedToken, importProviderSession,
-  revealAdminToken, isCaptchaError, isRenewBusy,
+  revealAdminToken, isCaptchaError, isRenewBusy, tokenDeadlineOf, markManualVerify,
 } from '../model/inventory.js'
 import { findProviderTokens, browserStorageDirs, toImportSession } from './chrome-local-storage.js'
 import { verifyBrowserToken } from './longterm-probe.js'
@@ -207,6 +207,19 @@ async function runChain(providerId, options) {
   }
 
   const final = method ? 'renewed' : 'failed'
+
+  // 卡在人机验证：临期时主动「喊用户点一下去验证」，不要静默失败。
+  // 只认真的被验证码拦（isCaptchaError / BROWSER_LOGIN_REQUIRED），普通网络失败不打扰用户。
+  if (!method && lastError && (isCaptchaError(lastError) || /BROWSER_LOGIN_REQUIRED|人机验证/.test(String(lastError)))) {
+    const renewal = ['login', 'session'].includes(provider.adminTokenSource)
+      ? (provider.kind === 'sub2api' && provider.refreshTokenEnc ? 'refresh' : provider.loginCred ? 'login' : 'browser')
+      : 'browser'
+    const deadline = tokenDeadlineOf(provider, renewal)
+    const urgent = options.reason === 'pre-expiry' || ['warn', 'urgent'].includes(deadline && deadline.level)
+    if (urgent) {
+      await markManualVerify(providerId, { reason: lastError, expiresAt: deadline && deadline.expiresAt })
+    }
+  }
   const record = {
     at: nowIso(),
     reason: options.reason || 'manual',
