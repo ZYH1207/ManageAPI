@@ -513,6 +513,35 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('captureExpiryText(') && app.includes("result && result.expiresAt"), 'captured 的到期时间走同一套兜底（不出现「到期 —」）')
 }
 
+// ── 后台浏览器：清除配置 / 已关闭提示 / 新 phase 文案（2026-12）──────────
+{
+  ok(html.includes('data-act="clear-browser-profile"'), '有「清除浏览器配置」按钮')
+  const iAdv = html.indexOf('id="token-advanced"')
+  const iProf = html.indexOf('data-act="clear-browser-profile"')
+  const iDetailsEnd = html.indexOf('</details>', iAdv)
+  ok(iProf > iAdv && iProf < iDetailsEnd, '按钮收在高级折叠区里（不占主界面）')
+  ok(app.includes("api('DELETE', `/api/providers/${providerId}/browser-profile`)"), '走 DELETE /api/providers/:id/browser-profile')
+  ok(app.includes('清除这个站的后台浏览器配置'), '点之前有二次确认')
+  ok(app.includes('已清除，下次登录会重新建配置'), '成功提示说清后果')
+  ok(app.includes("action === 'clear-browser-profile'"), '按钮有处理器')
+  ok(app.includes('升级网关后可用') && app.includes('「清除浏览器配置」'), '404 时提示升级网关')
+
+  // 新 phase
+  ok(app.includes("phase === 'needs-credentials'"), 'needs-credentials 有分支')
+  ok(app.includes('先在账号密码区填一次账号密码，才能自动登录'), 'needs-credentials 文案')
+  ok(app.includes("phase === 'timeout'") && app.includes('5 分钟内没检测到验证完成，已关闭窗口'), '人工接管超时文案')
+  ok(!app.includes('当前档位：${badge.label}'), '结果行仍保持一句话')
+
+  // 「后台浏览器已关闭」只在后端真关了之后才说
+  ok(app.includes('now.browserLogin && now.browserLogin.closed === true'), '只在 closed===true 时补这句')
+  ok(app.includes('，后台浏览器已关闭'), '结果行会补「后台浏览器已关闭」')
+  {
+    const iClosed = app.indexOf('const closedNote = (now)')
+    const seg = app.slice(iClosed, iClosed + 240)
+    ok(seg.includes('closed === true'), 'closed 判定用严格等于（避免 unknown 也被当成已关闭）')
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

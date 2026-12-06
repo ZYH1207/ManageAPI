@@ -3418,12 +3418,17 @@ async function runBrowserLogin(providerId, button) {
       throw error
     }
     const phase = result?.phase || 'failed'
-    if (phase === 'captured') {
-      // 先刷新 state，再按同一套到期口径说人话（不出现「到期 —」）
+    // 无论成没成，都刷一次 state：结果行要按 state 里的 browserLogin 说「后台浏览器已关闭」
+    const reloadProvider = async () => {
       const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
       if (fresh) state = fresh
       render()
-      const now = (state.providers || []).find((p) => p.id === providerId) || {}
+      return (state.providers || []).find((p) => p.id === providerId) || {}
+    }
+    // 后端关了 Chrome 才写 closed:true；交人接管期间窗口是留着的，不能谎称已关闭
+    const closedNote = (now) => (now && now.browserLogin && now.browserLogin.closed === true ? '，后台浏览器已关闭' : '')
+    if (phase === 'captured') {
+      const now = await reloadProvider()
       const expiresText = captureExpiryText(
         result && result.expiresAt,
         now.adminTokenExpiresAt,
@@ -3431,17 +3436,28 @@ async function runBrowserLogin(providerId, button) {
         result && result.chain && result.chain.expiresAt,
       )
       const summary = result && result.chain ? renewChainSummary(result.chain) : ''
-      const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}`
+      const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}${closedNote(now)}`
       setCaptureLoginStatus(line, 'ok')
       toast(line)
     } else if (phase === 'needs-manual') {
-      const line = '浏览器没能自动过验证：请点旁边的「打开站点完成验证并自动导入」，手动过一次（登录一次就行）。'
+      const now = await reloadProvider()
+      const line = `浏览器没能自动过验证：请点旁边的「打开站点完成验证并自动导入」，手动过一次（登录一次就行）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
       toast('浏览器没能自动过验证，请手动过一次', true)
       // 把焦点直接引到手动入口，别让用户自己找
       const manualBtn = document.querySelector('[data-act="capture-login"]')
       manualBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       manualBtn?.focus()
+    } else if (phase === 'needs-credentials') {
+      // 没有账号密码时后端不会起浏览器，直说下一步做什么
+      const line = '先在账号密码区填一次账号密码，才能自动登录（密码只在本机加密保存，不会发给别处）。'
+      setCaptureLoginStatus(line, 'warn')
+      toast('先在账号密码区填一次账号密码，才能自动登录', true)
+      document.querySelector('#form-login input[name="user"]')?.focus()
+    } else if (phase === 'timeout') {
+      // 人工接管超时：窗口已被后端关掉，别再让用户干等
+      setCaptureLoginStatus('5 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
+      toast('5 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
     } else {
       const detail = (result && (result.error || result.reason)) || '后台浏览器登录失败'
       setCaptureLoginStatus(`自动登录失败：${detail}`, 'bad')
@@ -11899,6 +11915,29 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'clear-browser-profile') {
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (!providerId) return
+    if (!confirm('清除这个站的后台浏览器配置？\n\n清掉后下次自动登录要重新走一遍（可能又遇到人机验证）；站点的令牌与账号密码都不受影响。')) return
+    await withBusy(actionButton, async () => {
+      try {
+        await api('DELETE', `/api/providers/${providerId}/browser-profile`)
+        const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+        if (fresh) state = fresh
+        render()
+        setCaptureLoginStatus('已清除，下次登录会重新建配置。', 'ok')
+        toast('已清除，下次登录会重新建配置')
+      } catch (error) {
+        if (error?.status === 404) {
+          setCaptureLoginStatus('当前网关还没有「清除浏览器配置」这个能力（升级网关后可用）。', 'bad')
+          return
+        }
+        setCaptureLoginStatus(error.message, 'bad')
+      }
+    })
     return
   }
 
