@@ -29,6 +29,7 @@ import { scoreOffers } from '../core/model/score.js'
 import { normalizeAutoRoute } from '../core/gateway/auto-route.js'
 import { admissionOfScore } from '../core/gateway/router.js'
 import { probeEgress } from '../core/gateway/egress.js'
+import { runRenewChain } from '../core/browser/renew-chain.js'
 import { NETWORK_FAILURE } from '../core/fault/failure.js'
 
 const MAX_PER_TICK = 10
@@ -312,7 +313,7 @@ export function startProbeScheduler({
 
     // ---------------------------------------------------- 临期主动续期（自动登录）
     // 不必等到「5 分钟内到期 / 401 才登」：只要 tokenDeadline 进 warn/urgent 就主动
-    // 试一次（refresh → 失败再账号登录，逻辑在 autoRelogin 里，自带 10 分钟冷却）。
+    // 跑一次完整续期链（登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验）。
     // 独立节流，避免每分钟都去打站点；验证码站的失败由 autoRelogin 记成
     // tokenRenewError，卡片/通知据此改说「只能靠浏览器同步」。
     if (!autoLoginRunning) {
@@ -330,10 +331,26 @@ export function startProbeScheduler({
         try {
           const candidates = inv.proactiveLoginCandidates(db)
           for (const candidate of candidates) {
-            const result = await inv.autoRelogin(candidate.id)
+            // 统一走「续期链」：登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验，
+            // 任一步成即顺延。只试一条路就放弃正是用户抱怨的「还得手动」。
+            const result = await runRenewChain(candidate.id, { reason: 'pre-expiry', logger })
             const ok = Boolean(result && result.ok)
-            const why = result && (result.reason || result.error)
-            logger.info?.(`[自动登录] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? '已续期' : why || '未续期'}`)
+            const why = result && (result.error || (result.steps || []).filter((s) => s.ok === false && s.error).map((s) => s.error)[0])
+            logger.info?.(`[续期链] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? `已续期（${result.method}）` : `全链失败——${why || '见步骤'}`}`)
+            // 写清楚这次临期尝试的结果，面板据此说「浏览器里有更新 / 没有更新 / 失败」
+            try {
+              await store.mutate((d) => {
+                const p = (d.providers || []).find((x) => x && x.id === candidate.id)
+                if (!p) return
+                p.preExpiry = {
+                  phase: ok ? (result.method === 'browser' ? 'browser-updated' : 'refreshed') : (why ? 'failed' : 'nothing-new'),
+                  at: new Date().toISOString(),
+                  detail: ok ? `已续期（${result.method}）` : String(why || '全链没有拿到新令牌'),
+                }
+              })
+            } catch (error) {
+              logger.warn?.(`[续期链] 记录结果失败：${error.message}`)
+            }
           }
         } catch (error) {
           logger.warn?.(`[自动登录] 本轮失败：${error.message}`)

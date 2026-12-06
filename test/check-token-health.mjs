@@ -250,11 +250,13 @@ try {
         { id: 'a', name: '有账号临期', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(10) },
         { id: 'b', name: '只有刷新临期', kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y', adminTokenExpiresAt: iso(10) },
         { id: 'c', name: '三天后', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(100) },
-        { id: 'd', name: '没凭据', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: iso(10) },
+        // d 只有会话令牌、没有账号/refresh：以前被排除，现在必须进候选——
+        // 续期链的最后一次机会就是「过期前重读一次 Chrome」，把它排除等于放弃
+        { id: 'd', name: '只有浏览器会话', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: iso(10) },
       ],
     }
     const ids = inv.proactiveLoginCandidates(db, now).map((c) => c.id)
-    if (ids.join(',') === 'a,b') console.log('  ✓ 只挑「临期且有凭据」的站（a,b），跳过三天后与没凭据')
+    if (ids.join(',') === 'a,b,d') console.log('  ✓ 临期候选：有账号/有 refresh/只有浏览器会话 都要试，跳过三天后（a,b,d）')
     else { failed += 1; console.log(`  ✗ 候选站不对：${ids.join(',')}`) }
 
     const login = inv.publicProvider({ id: 'p', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', adminTokenExpiresAt: iso(10) })
@@ -276,14 +278,20 @@ try {
     const inv = await import('../core/model/inventory.js')
     const base = { kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x' }
     const futureIso = (h) => new Date(Date.now() + h * 3600_000).toISOString()
+    // 新口径：「手动登录一次之后能不能永久自动续下去」。
+    // auto 只给「能自我续期的凭据」（账号密码，且不吃验证码）；浏览器登录态与短期 refresh
+    // 都只是「现在还能撑」→ 半自动；验证码历史 / 什么都没有 → 需手动。
     const cases = [
-      ['有账号密码', { ...base }, 'auto', '有账号密码，可自动重登'],
-      ['只有 refresh_token', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' }, 'conditional', '只存了 refresh_token'],
-      ['无凭据', { kind: 'sub2api', adminTokenSource: 'session' }, 'manual', '无凭据'],
-      ['验证码拦截', { ...base, tokenRenewError: 'ALTCHA_VERIFICATION_FAILED' }, 'manual', '验证码拦截'],
-      // 同步过的站要「令牌还没过期」才算 auto（fixture 给一个未来的到期时间）
-      ['Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
-      ['验证码但 Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), tokenRenewError: '人机验证', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
+      ['有账号密码', { ...base }, 'auto', '有账号密码'],
+      ['只有 refresh_token', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' }, 'conditional', '只有短期 refresh'],
+      ['无凭据', { kind: 'sub2api', adminTokenSource: 'session' }, 'manual', '没有任何免人工凭据'],
+      ['验证码拦截', { ...base, tokenRenewError: 'ALTCHA_VERIFICATION_FAILED' }, 'manual', '人机验证'],
+      // 只有浏览器登录态不再算 auto：会话过期就得重登，属于半自动
+      ['Chrome 已同步（无账号）', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), browserSync: { phase: 'synced' } }, 'conditional', '只有浏览器登录态'],
+      // 验证码历史压过一切：即使浏览器里有登录态，也不能承诺「永久自动」
+      ['验证码但 Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: futureIso(6), tokenRenewError: '人机验证', browserSync: { phase: 'synced' } }, 'manual', '人机验证'],
+      // 验证码历史持久化：当前错误是别的（refresh invalid），也不能判 auto
+      ['验证码历史 + 当前是 refresh invalid', { kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x', tokenRenewError: 'invalid refresh token', tokenCaptchaAt: '2026-12-01T00:00:00Z' }, 'manual', '人机验证'],
     ]
     for (const [name, provider, tier, reasonPart] of cases) {
       const lt = inv.publicProvider(provider).longTerm
@@ -297,13 +305,13 @@ try {
       const mk = (extra) => ({ kind: 'sub2api', adminTokenSource: 'session', ...extra })
       const noneAuto = { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }
       const fresh = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(4) } }), noneAuto, at)
-      if (fresh.tier === 'auto') console.log('  ✓ 同步且未过期 → auto')
+      if (fresh.tier === 'conditional' && fresh.reason.includes('只有浏览器登录态')) console.log('  ✓ 同步且未过期（无账号）→ conditional（只是现在还能撑，不是永久）')
       else { failed += 1; console.log(`  ✗ 同步未过期 — ${JSON.stringify(fresh)}`) }
       const stale = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(-2) } }), noneAuto, at)
-      if (stale.tier === 'manual' && stale.reason.includes('已过期')) console.log('  ✓ 同步已过期 + 无凭据 → manual（Chrome 登录态已过期）')
+      if (stale.tier === 'manual' && stale.reason.includes('没有任何免人工凭据')) console.log('  ✓ 同步已过期 + 无凭据 → manual')
       else { failed += 1; console.log(`  ✗ 同步已过期(无凭据) — ${JSON.stringify(stale)}`) }
       const staleRefresh = inv.longTermTier(mk({ browserSync: { phase: 'synced', expiresAt: iso(-2) }, refreshTokenEnc: 'y' }), { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, at)
-      if (staleRefresh.tier === 'conditional') console.log('  ✓ 同步已过期 + 有 refresh → conditional')
+      if (staleRefresh.tier === 'conditional' && staleRefresh.reason.includes('短期 refresh')) console.log('  ✓ 同步已过期 + 有 refresh → conditional（只剩短期 refresh）')
       else { failed += 1; console.log(`  ✗ 同步已过期(有refresh) — ${JSON.stringify(staleRefresh)}`) }
     }
 
@@ -317,17 +325,21 @@ try {
     const { grade } = await import('../core/browser/longterm-probe.js')
     const inv = await import('../core/model/inventory.js')
     const cases = [
-      ['浏览器登录态有效', { browser: 'found-valid', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
-      ['refresh 正常+有账号', { browser: 'not-found', refresh: 'ok', login: 'untested' }, true, true, 'auto'],
-      ['refresh 正常+无账号', { browser: 'not-found', refresh: 'ok', login: 'n/a' }, false, true, 'conditional'],
+      // auto：只有「能自我续期且实测可用」才给绿
+      ['账号登录实测成功', { browser: 'not-found', refresh: 'n/a', login: 'ok' }, true, false, 'auto'],
+      ['refresh 实测成功（无账号）', { browser: 'not-found', refresh: 'ok', login: 'n/a' }, false, true, 'auto'],
+      ['refresh 实测成功（有账号）', { browser: 'not-found', refresh: 'ok', login: 'untested' }, true, true, 'auto'],
+      ['有账号密码（未实测）', { browser: 'not-found', refresh: 'n/a', login: 'untested' }, true, false, 'auto'],
+      ['浏览器失效但有账号', { browser: 'found-invalid', refresh: 'n/a', login: 'untested' }, true, false, 'auto'],
+      // conditional：能撑但撑不到永久
+      ['只有浏览器登录态', { browser: 'found-valid', refresh: 'n/a', login: 'n/a' }, false, false, 'conditional'],
+      ['只有短期 refresh（探测失败）', { browser: 'not-found', refresh: 'fail', login: 'n/a' }, false, true, 'conditional'],
+      ['校验超时/限流', { browser: 'unknown', refresh: 'n/a', login: 'n/a' }, false, false, 'conditional'],
+      ['登录态有效 + refresh 失败', { browser: 'found-valid', refresh: 'fail', login: 'n/a' }, false, true, 'conditional'],
+      // manual
       ['验证码拦', { browser: 'not-found', refresh: 'fail', login: 'captcha' }, true, true, 'manual'],
       ['什么都没有', { browser: 'not-found', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
       ['浏览器登录态已失效(无凭据)', { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
-      ['浏览器登录态已失效(有账号)', { browser: 'found-invalid', refresh: 'n/a', login: 'untested' }, true, false, 'auto'],
-      ['校验超时/限流', { browser: 'unknown', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
-      // 顺序回归：Chrome 登录态有效必须压过「只有 refresh」
-      ['登录态有效 + refresh 失败(有refresh无账号)', { browser: 'found-valid', refresh: 'fail', login: 'n/a' }, false, true, 'auto'],
-      ['登录态有效 + 无 refresh', { browser: 'found-valid', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
     ]
     for (const [name, evidence, hasLogin, hasRefresh, tier] of cases) {
       const got = grade({}, evidence, hasLogin, hasRefresh)
@@ -358,9 +370,12 @@ try {
           { canAutoLogin: true, hasLoginCred: true, captchaBlocked: true }, 'manual', null, 'captcha-login'],
         ['Chrome 令牌失效+无凭据', { kind: 'sub2api', adminTokenSource: 'session' },
           { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual',
-          { evidence: { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' } }, 'browser-session-invalid'],
-        ['只有 refresh', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' },
-          { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, 'conditional', null, 'refresh-only'],
+          { evidence: { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' } }, 'no-credentials'],
+        ['只有短期 refresh', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' },
+          { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, 'conditional', null, 'short-refresh'],
+        ['只有浏览器登录态', { kind: 'sub2api', adminTokenSource: 'session' },
+          { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'conditional',
+          { evidence: { browser: 'found-valid', refresh: 'n/a', login: 'n/a' } }, 'browser-session-only'],
         ['什么都没', { kind: 'sub2api', adminTokenSource: 'session' },
           { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual', null, 'no-credentials'],
         ['refresh 实测死亡', { kind: 'sub2api', adminTokenSource: 'session' },
@@ -380,8 +395,8 @@ try {
         { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual', null)
       const legacyCond = rc({ kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y', browserSync: { phase: 'synced' } },
         { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, 'conditional', null)
-      if (legacyManual && legacyManual.code === 'browser-session-invalid' && legacyCond && legacyCond.code === 'refresh-only') {
-        console.log('  ✓ 老数据（无 probe）也能判根因：登录态过期→manual / 只剩 refresh→conditional')
+      if (legacyManual && legacyManual.code === 'no-credentials' && legacyCond && legacyCond.code === 'browser-session-only') {
+        console.log('  ✓ 老数据（无 probe）也能判根因：过期无凭据→manual / 只剩浏览器态→conditional')
       } else { failed += 1; console.log(`  ✗ 老数据根因 — ${JSON.stringify([legacyManual, legacyCond])}`) }
       // 长期自动不该有根因；根因文案不能说成「失败了」这种复述
       const autoP = inv.publicProvider({ id: 'a', kind: 'sub2api', loginCred: 'x' })
@@ -398,11 +413,49 @@ try {
       } else { failed += 1; console.log(`  ✗ publicProvider rootCause — ${JSON.stringify(manualP.longTerm)}`) }
       // 只读校验超时/限流：不降档，但要如实标「未验证」
       const unknownP = inv.publicProvider({ id: 'u', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: new Date(Date.now() + 6 * 3600_000).toISOString(), browserSync: { phase: 'synced' }, longTermProbe: { phase: 'done', tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', evidence: { browser: 'unknown', refresh: 'n/a', login: 'n/a' } } })
-      if (unknownP.longTerm.tier === 'auto' && !unknownP.longTerm.rootCause && /未验证/.test(unknownP.longTerm.note || '')) {
-        console.log('  ✓ 校验超时/限流 → 仍是 auto，但标注「未验证」（不误降档）')
+      if (unknownP.longTerm.tier === 'conditional' && /未验证/.test(unknownP.longTerm.note || '')) {
+        console.log('  ✓ 校验超时/限流 → 判半自动（不敢承诺永久），并标注「未验证」')
       } else { failed += 1; console.log(`  ✗ unknown 处理 — ${JSON.stringify(unknownP.longTerm)}`) }
       if (inv.longTermRootCause({ kind: 'sub2api' }, {}, 'auto', null) === null) console.log('  ✓ auto 档不产出根因')
       else { failed += 1; console.log('  ✗ auto 档产出了根因') }
+
+      // 临期主动续期要覆盖「只有浏览器登录态」的站（否则它就失去了最后一次读 Chrome 的机会）
+      {
+        const soon = new Date(Date.now() + 3 * 3600_000).toISOString()
+        const cands = inv.proactiveLoginCandidates({
+          providers: [
+            { id: 'browser-only', name: '浏览器站', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: soon },
+            { id: 'far', name: '还早', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: new Date(Date.now() + 30 * 86400_000).toISOString() },
+            { id: 'none', name: '无凭据', kind: 'sub2api', adminTokenSource: 'manual', adminTokenExpiresAt: soon },
+          ],
+        })
+        const ids = cands.map((c) => c.id)
+        if (ids.includes('browser-only') && !ids.includes('far') && !ids.includes('none')) {
+          console.log('  ✓ 临期候选包含「只有浏览器登录态」的站（过期前还能重读一次 Chrome）', ids.join(','))
+        } else { failed += 1; console.log(`  ✗ 临期候选 — ${JSON.stringify(ids)}`) }
+      }
+
+      // ── stale probe：库里的旧 tier 不能直接用，必须按证据实时重算 ──
+      {
+        const future = new Date(Date.now() + 6 * 3600_000).toISOString()
+        // 旧代码把它算成 auto（当时 Chrome 登录态就等于绿），新口径应为 conditional
+        const stale = inv.publicProvider({
+          id: 'stale', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: future,
+          browserSync: { phase: 'synced' },
+          longTermProbe: { phase: 'done', tier: 'auto', reason: '旧代码的结论', evidence: { browser: 'found-valid', refresh: 'n/a', login: 'n/a' } },
+        })
+        if (stale.longTerm.tier === 'conditional' && stale.longTerm.rootCause && stale.longTerm.rootCause.code === 'browser-session-only') {
+          console.log('  ✓ 库里旧的 probe.tier=auto 不沿用：按证据重算 → conditional')
+        } else { failed += 1; console.log(`  ✗ stale probe — ${JSON.stringify(stale.longTerm)}`) }
+        // 反过来：旧结论是 manual，但证据说账号登录实测成功 → 必须重算成 auto
+        const fresh = inv.publicProvider({
+          id: 'fresh', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'c', adminTokenExpiresAt: future,
+          longTermProbe: { phase: 'done', tier: 'manual', reason: '旧代码的结论', evidence: { browser: 'not-found', refresh: 'n/a', login: 'ok' } },
+        })
+        if (fresh.longTerm.tier === 'auto' && !fresh.longTerm.rootCause) {
+          console.log('  ✓ 旧结论 manual 但证据显示登录实测成功 → 重算为 auto')
+        } else { failed += 1; console.log(`  ✗ 证据翻案 — ${JSON.stringify(fresh.longTerm)}`) }
+      }
       // 我们自己写的「去站点重新登录」引导里带「人机验证」四个字 —— 那不是站点拦了程序。
       // 判成验证码就会把根因从「refresh 被拒」错说成「验证码拦」（实测踩过）。
       {
