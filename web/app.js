@@ -396,6 +396,27 @@ function tokenRenewalBadge(p) {
 }
 
 /** 到期四态：有效 / 临期（<24h 黄）/ 已过期 / 未知 */
+/**
+ * 到期语义的一行话（后端 tokenDeadline 是唯一口径，前端不再重算）：
+ * 能自动续的说「会自动续期」，不能自动续的才是「必须在该时间前重新登录」。
+ */
+function tokenDeadlineLine(p) {
+  const d = p && p.tokenDeadline
+  if (!d || !d.expiresAt) return null
+  const at = fmtDateTime(d.expiresAt)
+  if (d.autoRenewable) return { text: `访问令牌 ${at} 到期，系统会自动续期`, danger: false }
+  return { text: `必须在 ${at} 前在浏览器重新登录该站（当前无法自动续期）`, danger: true }
+}
+
+function tokenDeadlineHtml(p) {
+  const line = tokenDeadlineLine(p)
+  if (!line) return ''
+  const style = line.danger
+    ? 'margin-top:6px;color:var(--danger);font-weight:600'
+    : 'margin-top:6px;color:var(--muted)'
+  return `<div class="hint" style="${style}">${esc(line.text)}</div>`
+}
+
 function tokenExpiryInfo(p) {
   const at = Date.parse(p?.adminTokenExpiresAt)
   if (!Number.isFinite(at)) return { state: 'unknown', label: '到期未知', cls: '', when: '' }
@@ -778,6 +799,25 @@ function buildNotifications() {
       title: t('{name} 余额偏低', { name: p.name }),
       // 金额用真实人民币（站内额度 × 站点单价），币种就是 ¥
       desc: t('剩余 {amount} {currency}，该充值了', { amount: Math.round(realCny * 100) / 100, currency: 'CNY' }),
+    })
+  }
+
+  // 令牌到期（只在 72 小时内出）：能自动续的只是提醒，不能自动续的升为紧急并写明必须重登。
+  // 派生式：续期成功后后端把 tokenDeadline 变回 ok，这条通知自己就消失了，不需要「已读」。
+  for (const p of state.providers || []) {
+    const deadline = p.tokenDeadline
+    if (!deadline || !deadline.expiresAt) continue
+    if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
+    const at = fmtDateTime(deadline.expiresAt)
+    list.push({
+      id: `token:${p.id}:${deadline.level}`,
+      level: deadline.level === 'urgent' ? 'danger' : 'warn',
+      title: deadline.autoRenewable
+        ? t('{name} 的访问令牌即将到期（会自动续期）', { name: p.name })
+        : t('{name} 的访问令牌即将到期，且无法自动续期', { name: p.name }),
+      desc: deadline.autoRenewable
+        ? t('{at} 到期，系统会自动续期，无需处理', { at })
+        : t('必须在 {at} 前到 Chrome 重新登录该站', { at }),
     })
   }
 
@@ -2639,6 +2679,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
                 : '<span class="badge ok">已填</span>')
               : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
             ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
+            ${tokenDeadlineHtml(p)}
             ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
           </div>
         </div>`
