@@ -2810,6 +2810,40 @@ export function tokenDeadlineOf(provider, renewal, now = Date.now()) {
   return { expiresAt, autoRenewable, mustReloginBy, daysLeft, level }
 }
 
+/**
+ * 是否是被验证码/人机验证拦住的登录失败。
+ *
+ * 这类失败不是「账号密码错了」，重试也没用——必须让用户去浏览器登录，
+ * 由 Local Storage 静默同步兜底。文案要分开，否则用户会一直改密码。
+ */
+export function isCaptchaError(message) {
+  return /ALTCHA|人机验证|captcha|verification|turnstile/i.test(String(message || ''))
+}
+
+/**
+ * 到期前就该主动续期的站（warn/urgent 且有自动续期凭据）。
+ *
+ * 为什么不让调度器自己判：这条口径和卡片、通知必须完全一致——都在
+ * tokenDeadlineOf 上算，否则会出现「卡片红了但调度器不动作」这种分裂。
+ *
+ * @param {any} db
+ * @param {number} [now]
+ */
+export function proactiveLoginCandidates(db, now = Date.now()) {
+  const out = []
+  for (const p of (db && db.providers) || []) {
+    const auto = ['login', 'session'].includes(p.adminTokenSource)
+      ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
+      : null
+    if (!auto) continue
+    const deadline = tokenDeadlineOf(p, auto, now)
+    if (!deadline.expiresAt) continue
+    if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
+    out.push({ id: p.id, name: p.name, level: deadline.level, expiresAt: deadline.expiresAt })
+  }
+  return out
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
@@ -2826,6 +2860,13 @@ export function publicProvider(p) {
     tokenRenewal,
     // 到期语义（可自动续 vs 必须重登）+ 预警等级：web 与插件共用这一个口径
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
+    // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
+    autoLogin: {
+      canAutoLogin: Boolean(loginCred) || (p.kind === 'sub2api' && Boolean(refreshTokenEnc)),
+      hasLoginCred: Boolean(loginCred),
+      captchaBlocked: isCaptchaError(p.tokenRenewError),
+      lastError: p.tokenRenewError || null,
+    },
   }
 }
 

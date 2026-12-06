@@ -247,6 +247,14 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     const manual = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false, level: 'urgent' } })
     ok(manual && manual.danger === true && manual.text.includes('必须在') && manual.text.includes('重新登录'), '必须重登：红字 + 具体日期', manual && manual.text)
     ok(sandbox.tokenDeadlineLine({}) === null, '没有到期信息时不出这一行')
+
+    // 三态文案：验证码拦截 / 有凭据但失败 / 完全没凭据
+    const captcha = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false }, autoLogin: { captchaBlocked: true } })
+    ok(captcha && captcha.danger === true && captcha.text.includes('验证码') && captcha.text.includes('Chrome'), '验证码站：说清楚只能浏览器同步', captcha && captcha.text)
+    const retryable = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false }, autoLogin: { canAutoLogin: true } })
+    ok(retryable && retryable.text.includes('测试续期'), '有凭据但失败：指向「测试续期」', retryable && retryable.text)
+    const noCred = sandbox.tokenDeadlineLine({ tokenDeadline: { expiresAt: '2026-12-07T00:00:00Z', autoRenewable: false }, autoLogin: { canAutoLogin: false } })
+    ok(noCred && noCred.text.includes('填写账号密码'), '没凭据：提示先填账号启用自动登录', noCred && noCred.text)
   }
 }
 

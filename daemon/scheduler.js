@@ -85,6 +85,7 @@ export function startProbeScheduler({
   // 账单同步正在跑：翻页慢站一轮要几秒到十几秒，不加锁会被下一分钟的 tick 重入
   let ledgerSyncing = false
   let tokenHealthRunning = false
+  let autoLoginRunning = false
   let browserSyncing = false
   // 出口自检正在跑：三个对照目标并发，通常 < 2 秒，但断网时可能卡满超时
   let egressProbing = false
@@ -305,6 +306,47 @@ export function startProbeScheduler({
             logger.warn?.(`[令牌健康] 记录探测时间失败：${error.message}`)
           }
           tokenHealthRunning = false
+        }
+      }
+    }
+
+    // ---------------------------------------------------- 临期主动续期（自动登录）
+    // 不必等到「5 分钟内到期 / 401 才登」：只要 tokenDeadline 进 warn/urgent 就主动
+    // 试一次（refresh → 失败再账号登录，逻辑在 autoRelogin 里，自带 10 分钟冷却）。
+    // 独立节流，避免每分钟都去打站点；验证码站的失败由 autoRelogin 记成
+    // tokenRenewError，卡片/通知据此改说「只能靠浏览器同步」。
+    if (!autoLoginRunning) {
+      const rawLogin = db.settings.autoLoginIntervalMinutes
+      const loginMinutes =
+        rawLogin === null || rawLogin === undefined || rawLogin === '' ? 15 : Number(rawLogin)
+      const lastLogin = db.settings.autoLoginCheckedAt ? Date.parse(db.settings.autoLoginCheckedAt) : 0
+      const loginDue =
+        Number.isFinite(loginMinutes) &&
+        loginMinutes > 0 &&
+        db.providers.length > 0 &&
+        (!lastLogin || Date.now() - lastLogin >= loginMinutes * 60000)
+      if (loginDue) {
+        autoLoginRunning = true
+        try {
+          const candidates = inv.proactiveLoginCandidates(db)
+          for (const candidate of candidates) {
+            const result = await inv.autoRelogin(candidate.id)
+            const ok = Boolean(result && result.ok)
+            const why = result && (result.reason || result.error)
+            logger.info?.(`[自动登录] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? '已续期' : why || '未续期'}`)
+          }
+        } catch (error) {
+          logger.warn?.(`[自动登录] 本轮失败：${error.message}`)
+        } finally {
+          try {
+            await store.mutate((d) => {
+              d.settings.autoLoginCheckedAt = new Date().toISOString()
+              return d
+            })
+          } catch (error) {
+            logger.warn?.(`[自动登录] 记录时间失败：${error.message}`)
+          }
+          autoLoginRunning = false
         }
       }
     }
