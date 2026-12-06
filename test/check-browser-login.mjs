@@ -728,6 +728,36 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('复用密码', JSON.stringify(seen.passwords.length))
 }
 
+// 21. 老凭据回填 loginUserName（幂等、解不开不抛错）
+{
+  const good = await store.encryptSecret(JSON.stringify({ user: 'old-saved@example.com', password: PASSWORD }))
+  const broken = await store.encryptSecret('not-a-json-credential')
+  await store.mutate((db) => {
+    db.providers = (db.providers || []).filter((p) => !['p-old', 'p-broken', 'p-filled'].includes(p.id))
+    db.providers.push(
+      { id: 'p-old', name: 'p-old', baseUrl: `${base}/v1`, kind: 'sub2api', adminTokenSource: 'login', loginCred: good, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      { id: 'p-broken', name: 'p-broken', baseUrl: `${base}/v1`, kind: 'sub2api', adminTokenSource: 'login', loginCred: broken, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      { id: 'p-filled', name: 'p-filled', baseUrl: `${base}/v1`, kind: 'sub2api', adminTokenSource: 'login', loginCred: good, loginUserName: 'already@example.com', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+    )
+  })
+  const warns = []
+  const first = await inv.backfillLoginUserNames({ logger: { warn: (m) => warns.push(String(m)) } })
+  const after = await store.readDb()
+  const old = after.providers.find((p) => p.id === 'p-old')
+  const filled = after.providers.find((p) => p.id === 'p-filled')
+  if (old && old.loginUserName === 'old-saved@example.com') ok('老凭据能回填 loginUserName（只存用户名）')
+  else bad('回填', JSON.stringify(old && old.loginUserName))
+  if (filled.loginUserName === 'already@example.com' && first.updated >= 1) ok('已回填的站保持原值，其余老凭据被回填（updated≥1）')
+  else bad('幂等', JSON.stringify({ updated: first.updated, name: filled.loginUserName }))
+  const second = await inv.backfillLoginUserNames({ logger: { warn: (m) => warns.push(String(m)) } })
+  if (second.updated === 0) ok('再跑一次不重复解密（updated=0）')
+  else bad('重复迁移', JSON.stringify(second))
+  if (warns.some((w) => w.includes('p-broken'))) ok('解不开的凭据只记 warn、不抛错')
+  else bad('坏凭据容错', JSON.stringify(warns))
+  if (!JSON.stringify(inv.publicProvider(old)).includes(PASSWORD)) ok('回填后 publicProvider 仍不含密码')
+  else bad('密码外露', 'state 里出现密码')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
