@@ -674,6 +674,27 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('凭据保存', 'loginCred 仍为空')
 }
 
+// 19. 还停在登录页就要把窗口留给人（rapid 实测：转半天窗口一闪就没了）
+{
+  await seed({ id: 'p-stay-login' })
+  const { driver } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: true, clicks: 0 }) })
+  driver.readText = async () => ''            // 页面上没有「验证」字样
+  driver.readUrl = async () => 'https://rapidapi.cc/login'
+  const result = await bl.runBrowserLogin('p-stay-login', { driver: () => driver, manualTimeoutMs: 60, quickFallbackMs: 1200 })
+  if (result.phase === 'needs-manual' && result.keepOpen === true && result.reason === 'login-not-completed') {
+    ok('还在 /login 的页面 → 交人并保留窗口（keepOpen=true），不再自己关')
+  } else bad('停在登录页', JSON.stringify(result))
+
+  await seed({ id: 'p-left-login' })
+  const { driver: d2 } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: true, clicks: 0 }) })
+  d2.readText = async () => ''
+  d2.readUrl = async () => 'https://rapidapi.cc/dashboard'
+  const left = await bl.runBrowserLogin('p-left-login', { driver: () => d2, manualTimeoutMs: 60, quickFallbackMs: 1200 })
+  if (left.phase === 'needs-manual' && left.keepOpen === false && left.reason === 'login-not-completed') {
+    ok('已离开登录页（表单都不在）→ 直接失败并留现场，不占用窗口')
+  } else bad('离开登录页', JSON.stringify(left))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

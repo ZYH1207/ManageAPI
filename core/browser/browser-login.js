@@ -687,6 +687,11 @@ export async function runBrowserLogin(providerId, options = {}) {
         if (/人机|验证码|验证|verify|captcha|滑块|拖/i.test(text)) {
           return await manual('captcha-detected', '页面停在验证环节：请在弹出的窗口里完成验证')
         }
+        // 还在登录页/还有密码框 → 窗口留给人，别自己关掉（实测 rapid：转半天窗口一闪就没了）
+        const url = String((await driver.readUrl?.()) || '')
+        if (/\/login|signin|sign-in/i.test(url)) {
+          return await manual('login-not-completed', '页面还停在登录页：请在弹出的窗口里完成验证/登录')
+        }
         const dbg = await driver.debugShot?.().catch(() => null)
         return {
           phase: 'needs-manual',
