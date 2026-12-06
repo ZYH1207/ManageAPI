@@ -2954,7 +2954,8 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
  */
 export function gradeLongTerm(provider, evidence, hasLogin, hasRefresh) {
   const ev = evidence || {}
-  const captcha = ev.login === 'captcha' || Boolean(provider && provider.tokenCaptchaAt)
+  const seenCaptcha = provider && provider.browserLogin && provider.browserLogin.captchaType && provider.browserLogin.captchaType !== 'none'
+  const captcha = ev.login === 'captcha' || Boolean(provider && provider.tokenCaptchaAt) || Boolean(seenCaptcha)
   if (ev.login === 'ok') return { tier: 'auto', reason: '账号登录实测成功，可自动重登' }
   if (ev.refresh === 'ok') return { tier: 'auto', reason: 'refresh 实测可用，可自动轮换续期' }
   if (captcha) return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }

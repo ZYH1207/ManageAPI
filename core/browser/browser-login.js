@@ -683,6 +683,15 @@ export async function runBrowserLogin(providerId, options = {}) {
     // 3) 先认验证码类型，再决定「自动过」还是「交给人」
     const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
+    // 一旦发现这个站登录要人机验证，就记下来：判档时「有账号密码」不能算自动
+    if (captcha.type && captcha.type !== 'none') {
+      try {
+        await mutate((live) => {
+          const hit = (live.providers || []).find((x) => x && x.id === providerId)
+          if (hit) hit.tokenCaptchaAt = nowIso()
+        })
+      } catch { /* 记不下来不影响本次登录 */ }
+    }
     options.__captchaType = captcha.type
     const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options, existing })
 
