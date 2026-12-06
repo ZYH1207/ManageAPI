@@ -521,7 +521,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     'needs-manual 时焦点直接引到手动入口')
   // finally 恢复
   ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（四态都恢复）')
-  ok(app.includes('后台浏览器登录超时（2 分钟）'), '超时文案说清怎么办')
+  ok(app.includes('后台浏览器登录超时（2 分钟）') && app.includes('手动过一次'),
+    '超时文案说清怎么办')
   ok(app.includes('captureExpiryText(') && app.includes("result && result.expiresAt"), 'captured 的到期时间走同一套兜底（不出现「到期 —」）')
 }
 
@@ -596,7 +597,9 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 自动登录带上输入框里的账号密码（2026-12）────────────────────────────
 {
   const iFn = app.indexOf('async function runBrowserLogin')
-  const fnSrc = app.slice(iFn, iFn + 3400)
+  // 用函数边界而不是固定长度：这段代码还在长，写死长度会把后面的断言切掉
+  const iFnEnd = app.indexOf('\n// ── ', iFn)
+  const fnSrc = app.slice(iFn, iFnEnd > iFn ? iFnEnd : iFn + 9000)
   ok(fnSrc.includes("document.querySelector('#form-login')"), '自动登录会读当前登录表单')
   ok(fnSrc.includes('typedCred = typedUser') && fnSrc.includes('{ user: typedUser }'), '只填账号也算一组凭据（沿用已存密码），两样都空才不带')
   ok(fnSrc.includes('typedCred || {}'), '有凭据就带，没有就发空对象（交给库里已保存的）')
@@ -737,6 +740,39 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes("form.dataset.passwordEdited = ''"), '每次打开弹窗重置编辑标记（不会沿用上一次的状态）')
   // 拦截口径没被改坏：仍然只在「框里没有 + 库里也没有」时才拦
   ok(app.includes('if (!typedCred && !beforeLogin?.hasLoginCred)'), '空凭据拦截口径保持：框空且库里没存才拦')
+}
+
+// ── 后台登录改异步：立刻返回、2 秒轮询状态、成功后同步余额 ──
+{
+  const iStart = app.indexOf('// ── 后台登录的异步启动 + 状态轮询')
+  const seg = app.slice(iStart, iStart + 6000)
+  ok(app.includes('const BROWSER_LOGIN_STATUS_POLL_MS = 2000'), '状态轮询间隔 2 秒')
+  ok(app.includes('/browser-login/status'), '轮询读 GET /api/providers/:id/browser-login/status')
+  ok(app.includes('const BROWSER_LOGIN_START_TIMEOUT_MS = 120000'),
+    'POST 超时留足 120 秒：新后端立刻返回、老同步后端也不误判（异步靠 backend 而不是靠掐客户端）')
+  ok(/timeoutMs: BROWSER_LOGIN_START_TIMEOUT_MS/.test(app), 'POST 用启动超时（异步启动契约）')
+  ok(app.includes('function browserLoginStatusResult(status)') && app.includes("['starting', 'running', 'idle'].includes(earlyPhase)"),
+    '兼容两种后端：直接给最终态（老网关/?sync=1）就采用，给 starting/running 才轮询')
+  ok(app.includes('正在启动独立浏览器…'), '点完立刻有「正在启动独立浏览器…」文案')
+  ok(app.includes('独立浏览器已启动，正在加载登录页'), '启动后文案进到「加载登录页」阶段')
+  ok(app.includes('BROWSER_LOGIN_FINAL_PHASES = [\'captured\', \'needs-manual\', \'needs-credentials\', \'failed\', \'cancelled\', \'timeout\']'),
+    'status 的最终态集合齐全（captured/needs-manual/needs-credentials/failed/cancelled/timeout）')
+  const dispatch = app.slice(app.indexOf("const phase = result?.phase"), app.indexOf("const phase = result?.phase") + 9000)
+  ok(dispatch.includes("phase === 'captured'") && dispatch.includes("phase === 'needs-manual'") &&
+      dispatch.includes("phase === 'needs-credentials'") && dispatch.includes("phase === 'cancelled'") &&
+      dispatch.includes("phase === 'timeout'"), '最终态都接到现有分支（成功/交人/无凭据/取消/超时/失败）')
+
+  // 余额同步
+  ok(app.includes('function waitBalanceSynced(') && app.includes('正在同步余额…'), '成功后进入余额同步轮询并显示「正在同步余额…」')
+  ok(app.includes('const BALANCE_SYNC_POLL_MS = 2000') && app.includes('const BALANCE_SYNC_MAX_MS = 40000'), '余额轮询 2 秒一次、最多 40 秒')
+  ok(app.includes('余额还没同步上，可点卡片上的「立即同步」'), '余额没等到时给下一步，不谎报成功也不报失败')
+  ok(app.includes('function providerBalanceSignature(') && app.includes('providerBalanceSignature(p) !== baselineSignature'),
+    '比的是余额指纹（数值+更新时间），不是无条件等')
+  ok(app.includes('try { window.focus() } catch {}'), '成功后 best-effort 把面板窗口要回来（失败忽略）')
+
+  // 取消在这条异步流程里仍可用
+  ok(seg.includes('if (run && run.cancelled) return { phase: \'cancelled\' }'), '轮询里检查取消标志（点了取消立刻收手）')
+  ok(app.includes("if (action === 'cancel-browser-login')"), '取消按钮仍走 cancel 接口')
 }
 
 console.log('')

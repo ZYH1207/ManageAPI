@@ -3477,6 +3477,99 @@ async function runCaptureLogin(providerId, button) {
  * 拿到令牌就导入并跑一次续期链。四态都要落到界面：captured / needs-manual / failed / 超时(含 404 未升级)。
  * 任何一条路径走出按钮都恢复（finally）。
  */
+// ── 后台登录的异步启动 + 状态轮询 ────────────────────────────────
+// 后端 POST 现在**立刻**返回 { phase:'starting' }，真正的流程在后台跑；
+// 前端每 2 秒读一次 status，不再在请求上干等十几秒（用户实测「点完 10 多秒才有反应」）。
+const BROWSER_LOGIN_STATUS_POLL_MS = 2000
+// POST 的超时：新后端立刻返回 starting，感觉不到这 120 秒；
+// 万一还在跑老同步实现，给足时间也不会把一次正常登录误判成「启动失败」。
+const BROWSER_LOGIN_START_TIMEOUT_MS = 120000
+const BROWSER_LOGIN_WAIT_MAX_MS = 300000 // 与后端「交人接管 5 分钟」对齐
+
+const BROWSER_LOGIN_FINAL_PHASES = ['captured', 'needs-manual', 'needs-credentials', 'failed', 'cancelled', 'timeout']
+
+/** 从 status 响应里取最终结果；还在跑就返回 null。 */
+function browserLoginStatusResult(status) {
+  if (!status || typeof status !== 'object') return null
+  const inner = status.result && typeof status.result === 'object' ? status.result : null
+  const phase = (inner && inner.phase) || status.phase || ''
+  if (inner && BROWSER_LOGIN_FINAL_PHASES.includes(String(inner.phase || ''))) return inner
+  if (BROWSER_LOGIN_FINAL_PHASES.includes(String(phase))) return inner || { phase }
+  return null
+}
+
+/**
+ * 轮询直到出最终态。取消（run.cancelled）或超过 5 分钟就收手。
+ * 启动阶段文案要能看出在干嘛：启动中 → 加载登录页 → 等待你验证 → 已导入。
+ */
+async function pollBrowserLoginStatus(providerId, run) {
+  const startedAt = Date.now()
+  let sawRunning = false
+  while (true) {
+    if (run && run.cancelled) return { phase: 'cancelled' }
+    if (Date.now() - startedAt > BROWSER_LOGIN_WAIT_MAX_MS) {
+      return { phase: 'failed', reason: '前端等待超时（5 分钟）', detail: '后端可能还在跑；可点「取消后台登录」停掉它，或稍后看状态。' }
+    }
+    await new Promise((resolve) => setTimeout(resolve, BROWSER_LOGIN_STATUS_POLL_MS))
+    let status = null
+    try {
+      status = await api('GET', `/api/providers/${providerId}/browser-login/status`, null, null, { timeoutMs: 8000 })
+    } catch (error) {
+      if (error?.status === 404) {
+        throw new Error('当前网关还没有「后台浏览器登录状态」这个能力（升级网关后可用）；可以先点「打开站点完成验证并自动导入」手动过一次。')
+      }
+      // 单次读失败不算失败：继续轮，直到出最终态或超时
+      continue
+    }
+    if (run && run.cancelled) return { phase: 'cancelled' }
+    const done = browserLoginStatusResult(status)
+    if (done) return done
+    const phase = String(status?.phase || '')
+    if (phase === 'running' || phase === 'starting') {
+      sawRunning = true
+      // 已经在跑 = 浏览器起了、正在加载登录页；连续两次还在 running 就把话说得更具体
+      setCaptureLoginStatus(
+        sawRunning && Date.now() - startedAt > 8000
+          ? '独立浏览器已启动，正在加载登录页并尝试自动过验证…（要你动手时会弹到屏幕中间）'
+          : '正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）',
+        'warn',
+      )
+    }
+  }
+}
+
+/**
+ * 登录成功后余额不会立刻就有（后端是异步触发采集），所以这里短暂轮询到余额变化为止。
+ * 用户实测「登录完显示余额未同步」就是卡在这一步：令牌好了但卡片还是旧数。
+ */
+const BALANCE_SYNC_POLL_MS = 2000
+const BALANCE_SYNC_MAX_MS = 40000
+
+function providerBalanceSignature(p) {
+  if (!p) return ''
+  const q = typeof p.quotaRemaining === 'number' ? p.quotaRemaining : 'na'
+  return `${q}|${p.balanceUpdatedAt || p.quotaCheckedAt || ''}`
+}
+
+function balanceTextOf(p) {
+  if (!p || typeof p.quotaRemaining !== 'number') return ''
+  return `${priceSym()}${money(dispAmount(p.quotaRemaining, p))}`
+}
+
+/** 轮询到该站余额相对点击前发生变化；超时返回 null（不是失败，只是还没同步上）。 */
+async function waitBalanceSynced(providerId, baselineSignature) {
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < BALANCE_SYNC_MAX_MS) {
+    await new Promise((resolve) => setTimeout(resolve, BALANCE_SYNC_POLL_MS))
+    const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+    if (fresh) state = fresh
+    render()
+    const p = (state.providers || []).find((x) => x.id === providerId) || null
+    if (p && providerBalanceSignature(p) !== baselineSignature) return p
+  }
+  return null
+}
+
 // ── 长流程的可取消状态 ─────────────────────────────────────────
 // 「自动登录（后台浏览器）」（最多 2 分钟）与「打开站点完成验证」（最多 3 分钟）
 // 都是一次不可中断的长等待——用户误点或发现填错账号密码时必须能立刻停下。
@@ -3558,10 +3651,12 @@ async function runBrowserLogin(providerId, button) {
     if (!inlineShown()) toast(line, isError)
   }
   try {
-    setCaptureLoginStatus('正在后台启动一个独立 Chrome（窗口在屏幕外）自动填账号密码，等 Turnstile 自己过——通常十几秒，最多等 2 分钟。', 'warn')
+    setCaptureLoginStatus('正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）', 'warn')
     let result = null
+    let started = null
     try {
-      result = await api('POST', `/api/providers/${providerId}/browser-login`, typedCred || {}, null, { timeoutMs: BROWSER_LOGIN_TIMEOUT_MS })
+      // 异步启动：后端应该立刻回 { phase:'starting' }，不在请求上等浏览器起好
+      started = await api('POST', `/api/providers/${providerId}/browser-login`, typedCred || {}, null, { timeoutMs: BROWSER_LOGIN_START_TIMEOUT_MS })
     } catch (error) {
       if (error?.status === 404) {
         throw new Error('当前网关还没有「自动登录（后台浏览器）」这个能力（升级网关后可用）；可以先点「打开站点完成验证并自动导入」手动过一次。')
@@ -3570,6 +3665,17 @@ async function runBrowserLogin(providerId, button) {
         throw new Error('后台浏览器登录超时（2 分钟）：可能 Turnstile 没出 token，或 Chrome 起不来。请点「打开站点完成验证并自动导入」手动过一次。')
       }
       throw error
+    }
+    // 老网关（或 ?sync=1）会直接给最终态；新网关给 starting/running，需要自己轮询
+    result = browserLoginStatusResult(started)
+    if (!result) {
+      const earlyPhase = String((started && started.phase) || '')
+      if (earlyPhase && !['starting', 'running', 'idle'].includes(earlyPhase)) {
+        result = started
+      } else {
+        setCaptureLoginStatus('独立浏览器已启动，正在加载登录页…（要你动手验证时会弹到屏幕中间）', 'warn')
+        result = await pollBrowserLoginStatus(providerId, run)
+      }
     }
     const phase = result?.phase || 'failed'
     // 无论成没成，都刷一次 state：结果行要按 state 里的 browserLogin 说「后台浏览器已关闭」
@@ -3593,7 +3699,25 @@ async function runBrowserLogin(providerId, button) {
       )
       const summary = result && result.chain ? renewChainSummary(result.chain) : ''
       const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}${closedNote(now)}`
+      // 把面板窗口要回来：那个独立 Chrome 关掉后焦点可能留在别处（浏览器可能拒绝，best-effort）
+      try { window.focus() } catch {}
       say(line, false)
+      // 令牌好了但余额要后端异步采一遍才有：这里盯着它，别让人以为「余额未同步」是失败
+      const baseBalance = providerBalanceSignature(beforeLogin)
+      if (providerBalanceSignature(now) === baseBalance) {
+        setCaptureLoginStatus(`${line}；正在同步余额…`, 'warn')
+        const synced = await waitBalanceSynced(providerId, baseBalance)
+        const balanceText = balanceTextOf(synced)
+        say(
+          synced
+            ? `${line}；余额 ${balanceText || '已更新'}`
+            : `${line}；余额还没同步上，可点卡片上的「立即同步」`,
+          false,
+        )
+      } else {
+        const balanceText = balanceTextOf(now)
+        if (balanceText) say(`${line}；余额 ${balanceText}`, false)
+      }
     } else if (phase === 'needs-manual') {
       const now = await reloadProvider()
       // keepOpen=true 表示我们自己的窗口已经弹出来并留着：这时必须在「这个窗口」里完成验证，
