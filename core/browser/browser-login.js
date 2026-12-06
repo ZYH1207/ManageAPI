@@ -16,7 +16,7 @@
  * 同站并发直接拒；Chrome 进程在 finally 里必定回收。
  */
 
-import { readDb, mutate, decryptSecret } from '../store/store.js'
+import { readDb, mutate, decryptSecret, encryptSecret } from '../store/store.js'
 import { importProviderSession, isCaptchaError } from '../model/inventory.js'
 import { runRenewChain } from './renew-chain.js'
 import { pickTokens } from './chrome-local-storage.js'
@@ -585,8 +585,11 @@ export async function runBrowserLogin(providerId, options = {}) {
         detail: '后台浏览器登录已在设置里关闭：请点「去验证」手动登录一次，或把设置里的开关打开',
       }
     }
-    // 硬规则：没有账号密码就不启动浏览器（别在没凭据时瞎开 Chrome）
-    if (!provider.loginCred) {
+    const supplied = options.credential && options.credential.user && options.credential.password
+      ? { user: String(options.credential.user).trim(), password: String(options.credential.password) }
+      : null
+    // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器
+    if (!provider.loginCred && !supplied) {
       return {
         phase: 'needs-credentials',
         reason: 'no-credentials',
@@ -644,12 +647,14 @@ export async function runBrowserLogin(providerId, options = {}) {
       if (!Number.isFinite(exp) || exp > Date.now()) return await adopt(existing.tokens, 'already-logged-in')
     }
 
-    // 2) 没有账号密码 → 只能让用户手动
-    if (!provider.loginCred) {
+    // 2) 没有账号密码（库里没有、本次也没带）→ 只能让用户手动
+    if (!provider.loginCred && !supplied) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '这个站没存账号密码，请先在面板填一次，或点「去验证」手动登录' }
     }
-    let credential = null
-    try { credential = JSON.parse(await decryptSecret(provider.loginCred)) } catch { credential = null }
+    let credential = supplied
+    if (!credential && provider.loginCred) {
+      try { credential = JSON.parse(await decryptSecret(provider.loginCred)) } catch { credential = null }
+    }
     if (!credential || !credential.user || !credential.password) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
@@ -751,7 +756,18 @@ export async function runBrowserLogin(providerId, options = {}) {
         detail: `页面提交了但没拿到新令牌（可能账号密码不对、验证码没被接受、或被风控）${hint ? `；页面提示：${hint}` : ''}`,
       }
     }
-    return await adopt(after.tokens, 'login-submitted')
+    const done = await adopt(after.tokens, 'login-submitted')
+    // 本次带上来的账号密码，成功后就存下来（下次不必再输）；明文只在内存里
+    if (supplied) {
+      try {
+        const enc = await encryptSecret(JSON.stringify(supplied))
+        await mutate((live) => {
+          const p = (live.providers || []).find((x) => x && x.id === providerId)
+          if (p) p.loginCred = enc
+        })
+      } catch { /* 存不下不影响本次登录结果 */ }
+    }
+    return done
   } catch (error) {
     const message = String(error && error.message ? error.message : error)
     const captcha = isCaptchaError(message)

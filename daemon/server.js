@@ -2092,7 +2092,10 @@ route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => 
  */
 route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
   try {
-    const result = await runBrowserLogin(ctx.params[0], { logger: console })
+    // 允许把「当前输入框里的账号密码」直接带过来（不必先点「登录并启用续期」保存）
+    const body = ctx.body || {}
+    const credential = body.user && body.password ? { user: body.user, password: body.password } : null
+    const result = await runBrowserLogin(ctx.params[0], { logger: console, credential })
     return { ...result, state: buildState() }
   } catch (error) {
     if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)

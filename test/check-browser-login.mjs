@@ -643,6 +643,38 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('失败原因', '没回传')
 }
 
+// 18. 本次请求带的账号密码也认（不用先点「登录并启用续期」保存）
+{
+  // 库里没存凭据，但这次带了 → 不再返回 needs-credentials
+  await store.mutate((db) => {
+    db.providers = (db.providers || []).filter((p) => p.id !== 'p-supplied')
+    db.providers.push({
+      id: 'p-supplied', name: 'p-supplied', baseUrl: `${base}/v1`, siteUrl: base, kind: 'sub2api',
+      kindSource: 'manual', adminTokenSource: 'login', adminToken: null, loginCred: null,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    })
+  })
+  const { driver, seen } = fakeDriver({
+    readTokens: (n) => (n === 1 ? null : { tokens: { accessToken: 'supplied-token', refreshToken: 'ref-s', expiresAt: futureIso() } }),
+    fillAndSubmit: () => ({ ok: true }),
+  })
+  driver.captchaType = async () => ({ type: 'none', challenge: '' })
+  const result = await bl.runBrowserLogin('p-supplied', {
+    driver: () => driver,
+    manualTimeoutMs: 50,
+    credential: { user: 'someone@example.com', password: PASSWORD },
+  })
+  if (result.phase === 'captured') ok('本次带入的账号密码可直接用于自动登录（不再要 needs-credentials）')
+  else bad('带入凭据', JSON.stringify(result))
+  if (seen.passwords.length && seen.passwords.every((x) => x === PASSWORD)) ok('填表用的是本次带入的密码')
+  else bad('密码来源', String(seen.passwords.length))
+  if (!JSON.stringify(result).includes(PASSWORD)) ok('返回值不含密码')
+  else bad('泄漏密码', '结果里出现密码')
+  const saved = await store.readDb().then((db) => db.providers.find((p) => p.id === 'p-supplied'))
+  if (saved && saved.loginCred) ok('成功后把本次凭据加密保存（下次不用再输）')
+  else bad('凭据保存', 'loginCred 仍为空')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
