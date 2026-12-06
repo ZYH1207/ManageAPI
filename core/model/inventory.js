@@ -938,6 +938,55 @@ export async function syncOffers(providerId, credentialId, models, group = '') {
 }
 
 /**
+ * 把站点 `/v1/models` 抽出的能力事实落到 `provider.modelMeta`（幂等）。
+ *
+ * 形状：`provider.modelMeta = { [upstreamModelId]: { contextWindow?, maxTokens?, inputModalities?, updatedAt } }`
+ *
+ * 为什么放在 provider 上而不是 offer 上：能力是「模型 + 站」的事实（同一个模型在
+ * 不同站可能报不同窗口），而 offer 是「分组」维度，一个站多个分组会重复存同一份事实。
+ * 按 providerId + 上游模型名存，聚合时再按 canonical modelKey 归并。
+ *
+ * 该字段可缺省：老库没有就当空；**不改变 DB_VERSION**——纯新增可选字段，读时缺省、
+ * 写时幂等，没有任何旧数据需要变换，不必为此触发整库备份/版本迁移。
+ *
+ * @param {string} providerId
+ * @param {Array<{id:string,contextWindow?:number,maxTokens?:number,inputModalities?:string[]}>} entries
+ * @returns {Promise<{updated:number}>}
+ */
+export async function recordModelMeta(providerId, entries) {
+  if (!providerId || !Array.isArray(entries) || entries.length === 0) return { updated: 0 }
+  return mutate((db) => {
+    const provider = db.providers.find((p) => p.id === providerId)
+    if (!provider) return { updated: 0 }
+    const meta = provider.modelMeta && typeof provider.modelMeta === 'object' ? { ...provider.modelMeta } : {}
+    let updated = 0
+    for (const entry of entries) {
+      const id = entry && String(entry.id || '').trim()
+      if (!id) continue
+      const fact = {}
+      if (Number.isInteger(entry.contextWindow) && entry.contextWindow > 0) fact.contextWindow = entry.contextWindow
+      if (Number.isInteger(entry.maxTokens) && entry.maxTokens > 0) fact.maxTokens = entry.maxTokens
+      if (Array.isArray(entry.inputModalities) && entry.inputModalities.length > 0) {
+        fact.inputModalities = entry.inputModalities.slice()
+      }
+      if (Object.keys(fact).length === 0) {
+        // 站点这次什么事实都没给 → 删掉旧记录，避免拿过期元数据冒充「事实」
+        if (meta[id]) {
+          delete meta[id]
+          updated += 1
+        }
+        continue
+      }
+      fact.updatedAt = nowIso()
+      meta[id] = fact
+      updated += 1
+    }
+    provider.modelMeta = meta
+    return { updated }
+  })
+}
+
+/**
  * 某把 Key 名下一条供给都没有时，用这把 Key 自己拉一次 /v1/models 把行建出来。
  *
  * 为什么需要：分组是「识别」出来的，模型是「同步」出来的，两件事各管一半。
@@ -965,6 +1014,8 @@ export async function importCredentialModels(provider, credential, group, { time
     const apiKey = await revealSecret(credential.id)
     if (!apiKey) throw new Error('Key 解密失败，可能是 master.key 被替换过')
     const listed = await providers.listModels({ baseUrl: provider.baseUrl, apiKey, timeoutMs })
+    // 顺手把站点自报的能力事实落库（拿不到就什么都不写，不影响导入）
+    await recordModelMeta(provider.id, listed.entries)
     const saved = await syncOffers(provider.id, credential.id, listed.models, name)
     return { imported: saved.added, skipped: false, error: null }
   } catch (error) {

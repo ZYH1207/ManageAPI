@@ -23,7 +23,7 @@ import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
 import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
-import { displayNamesOf, collectVisionModels, shapeModelEntry } from '../core/model/models-meta.js'
+import { displayNamesOf, collectVisionModels, collectModelFacts, shapeModelEntry } from '../core/model/models-meta.js'
 import {
   classifyFailure,
   trafficDelta,
@@ -2178,7 +2178,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
           apiKey,
           timeoutMs: syncTimeoutMs,
         })
-        return { credential, models: result.models }
+        return { credential, models: result.models, entries: result.entries || [] }
       } catch (error) {
         return { credential, error: error.message || String(error) }
       }
@@ -2190,6 +2190,15 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   const perKey = []
   let added = 0
   let removedTotal = 0
+
+  // 站点自报的模型能力事实（上下文窗口 / 最大输出 / 图片）落库。多把 Key 通常返回同一份，
+  // 重复 id 由 recordModelMeta 按 providerId+模型名幂等覆盖，后写覆盖前写也无妨（同站同值）。
+  const allEntries = []
+  for (const row of fetched) {
+    if (row.error) continue
+    for (const entry of row.entries || []) allEntries.push(entry)
+  }
+  if (allEntries.length > 0) await inv.recordModelMeta(provider.id, allEntries)
 
   for (const row of fetched) {
     if (row.error) {
@@ -7969,12 +7978,14 @@ async function handleProxy(req, res, url) {
     const scores = scoresFor(db)
     const benchmarks = await bench.readBenchmarks()
     const split = splitOffers(inv.routeableOffers(db), benchmarks)
-    // 模型元数据（显示名 / 图片能力）：DS Bot 的「发现模型」会读 name 与
-    // input_modalities 回填模型列表。上下文窗口与 max_tokens 库里没有可信来源，
-    // 刻意不写——编一个数字比不写更糟（客户端会照着它发超长请求）。
+    // 模型元数据（显示名 / 上下文 / 最大输出 / 输入模态）：DS Bot 的「发现模型」
+    // 会读 name 与 input_modalities 回填模型列表。
+    // 取值优先级：models.dev 官方目录（model-capabilities.json）> 站点自报 > 不写。
+    // 拿不到就**一个字段都不写**——编一个数字比不写更糟（客户端会照着它发超长请求）。
     const metaCtx = {
       displayNames: displayNamesOf([...split.paid, ...split.free]),
       visionModels: collectVisionModels(db),
+      modelFacts: collectModelFacts(db),
     }
     const shape = (m, ownedBy, prefix = '') => shapeModelEntry(m, { ownedBy, prefix, metaCtx })
 

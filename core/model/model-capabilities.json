@@ -1,0 +1,1947 @@
+{
+  "source": "/tmp/catalog-snap.json",
+  "sourceUrl": "https://models.dev/api.json",
+  "digest": "sha256:bdda23b34a8d1186ede7fe90",
+  "fetchedAt": "2026-12-04",
+  "modelCount": 175,
+  "models": {
+    "claude-fable-5": {
+      "provider": "anthropic",
+      "modelId": "claude-fable-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-09"
+    },
+    "claude-fable-5-1": {
+      "provider": "anthropic",
+      "modelId": "claude-fable-5-1",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-01"
+    },
+    "claude-fable-5-2": {
+      "provider": "anthropic",
+      "modelId": "claude-fable-5-2",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-09"
+    },
+    "claude-haiku-4-5": {
+      "provider": "anthropic",
+      "modelId": "claude-haiku-4-5",
+      "source": "models.dev",
+      "contextWindow": 200000,
+      "maxTokens": 64000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-10-15"
+    },
+    "claude-haiku-4-5-20251001": {
+      "provider": "anthropic",
+      "modelId": "claude-haiku-4-5-20251001",
+      "source": "models.dev",
+      "contextWindow": 200000,
+      "maxTokens": 64000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-10-15"
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic",
+      "modelId": "claude-haiku-5-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-07"
+    },
+    "claude-opus-4-5": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-4-5",
+      "source": "models.dev",
+      "contextWindow": 200000,
+      "maxTokens": 64000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-11-24"
+    },
+    "claude-opus-4-5-20251101": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-4-5-20251101",
+      "source": "models.dev",
+      "contextWindow": 200000,
+      "maxTokens": 64000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-11-24"
+    },
+    "claude-opus-4-6": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-4-6",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-13"
+    },
+    "claude-opus-4-7": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-4-7",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-16"
+    },
+    "claude-opus-4-8": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-4-8",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-28"
+    },
+    "claude-opus-5": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-24"
+    },
+    "claude-opus-5-5": {
+      "provider": "anthropic",
+      "modelId": "claude-opus-5-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-22"
+    },
+    "claude-sonnet-4-6": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-4-6",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-13"
+    },
+    "claude-sonnet-5": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-30"
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "modelId": "claude-sonnet-5-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-28"
+    },
+    "deepseek-flash": {
+      "provider": "deepseek",
+      "modelId": "deepseek-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 393216,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-17"
+    },
+    "deepseek-v4-flash": {
+      "provider": "deepseek",
+      "modelId": "deepseek-v4-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 393216,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-17"
+    },
+    "deepseek-v4-flash-vision": {
+      "provider": "deepseek",
+      "modelId": "deepseek-v4-flash-vision-exp",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 393216,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-17"
+    },
+    "deepseek-v4-pro": {
+      "provider": "deepseek",
+      "modelId": "deepseek-v4-pro",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 393216,
+      "lastUpdated": "2026-08-22"
+    },
+    "gemini-2-5-flash": {
+      "provider": "google",
+      "modelId": "gemini-2.5-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-06-17"
+    },
+    "gemini-2-5-flash-image": {
+      "provider": "google",
+      "modelId": "gemini-2.5-flash-image",
+      "source": "models.dev",
+      "contextWindow": 65536,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-10-02"
+    },
+    "gemini-2-5-flash-lite": {
+      "provider": "google",
+      "modelId": "gemini-2.5-flash-lite",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-07-22"
+    },
+    "gemini-2-5-flash-preview-tts": {
+      "provider": "google",
+      "modelId": "gemini-2.5-flash-preview-tts",
+      "source": "models.dev",
+      "contextWindow": 8192,
+      "maxTokens": 16384,
+      "lastUpdated": "2025-05-01"
+    },
+    "gemini-2-5-pro": {
+      "provider": "google",
+      "modelId": "gemini-2.5-pro",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-06-17"
+    },
+    "gemini-2-5-pro-preview-tts": {
+      "provider": "google",
+      "modelId": "gemini-2.5-pro-preview-tts",
+      "source": "models.dev",
+      "contextWindow": 8192,
+      "maxTokens": 16384,
+      "lastUpdated": "2025-05-01"
+    },
+    "gemini-3-1-flash-image": {
+      "provider": "google",
+      "modelId": "gemini-3.1-flash-image",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-28"
+    },
+    "gemini-3-1-flash-lite": {
+      "provider": "google",
+      "modelId": "gemini-3.1-flash-lite",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-07"
+    },
+    "gemini-3-1-flash-lite-image": {
+      "provider": "google",
+      "modelId": "gemini-3.1-flash-lite-image",
+      "source": "models.dev",
+      "contextWindow": 65536,
+      "maxTokens": 4096,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-30"
+    },
+    "gemini-3-1-flash-live": {
+      "provider": "google",
+      "modelId": "gemini-3.1-flash-live-preview",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-26"
+    },
+    "gemini-3-1-flash-tts": {
+      "provider": "google",
+      "modelId": "gemini-3.1-flash-tts-preview",
+      "source": "models.dev",
+      "contextWindow": 8192,
+      "maxTokens": 16384,
+      "lastUpdated": "2026-04-15"
+    },
+    "gemini-3-1-pro": {
+      "provider": "google",
+      "modelId": "gemini-3.1-pro-preview",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-19"
+    },
+    "gemini-3-1-pro-preview-customtools": {
+      "provider": "google",
+      "modelId": "gemini-3.1-pro-preview-customtools",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-19"
+    },
+    "gemini-3-5-flash": {
+      "provider": "google",
+      "modelId": "gemini-3.5-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-19"
+    },
+    "gemini-3-5-flash-lite": {
+      "provider": "google",
+      "modelId": "gemini-3.5-flash-lite",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-21"
+    },
+    "gemini-3-5-live-translate": {
+      "provider": "google",
+      "modelId": "gemini-3.5-live-translate-preview",
+      "source": "models.dev",
+      "contextWindow": 16384,
+      "maxTokens": 16384,
+      "lastUpdated": "2026-06-09"
+    },
+    "gemini-3-6-flash": {
+      "provider": "google",
+      "modelId": "gemini-3.6-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-21"
+    },
+    "gemini-3-7-flash": {
+      "provider": "google",
+      "modelId": "gemini-3.7-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-13"
+    },
+    "gemini-3-8-flash": {
+      "provider": "google",
+      "modelId": "gemini-3.8-flash",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-02"
+    },
+    "gemini-3-flash": {
+      "provider": "google",
+      "modelId": "gemini-3-flash-preview",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-12-17"
+    },
+    "gemini-3-pro-image": {
+      "provider": "google",
+      "modelId": "gemini-3-pro-image",
+      "source": "models.dev",
+      "contextWindow": 65536,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-28"
+    },
+    "gemini-4-argon": {
+      "provider": "google",
+      "modelId": "gemini-4-argon",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-13"
+    },
+    "gemini-4-carbon": {
+      "provider": "google",
+      "modelId": "gemini-4-carbon",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-10"
+    },
+    "gemini-4-hydrogen": {
+      "provider": "google",
+      "modelId": "gemini-4-hydrogen",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-12"
+    },
+    "gemini-4-neon": {
+      "provider": "google",
+      "modelId": "gemini-4-neon",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-18"
+    },
+    "gemini-embedding-001": {
+      "provider": "google",
+      "modelId": "gemini-embedding-001",
+      "source": "models.dev",
+      "contextWindow": 2048,
+      "maxTokens": 1,
+      "lastUpdated": "2025-07-14"
+    },
+    "gemini-embedding-2": {
+      "provider": "google",
+      "modelId": "gemini-embedding-2",
+      "source": "models.dev",
+      "contextWindow": 8192,
+      "maxTokens": 1,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-22"
+    },
+    "gemini-flash": {
+      "provider": "google",
+      "modelId": "gemini-flash-latest",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-02"
+    },
+    "gemini-flash-lite": {
+      "provider": "google",
+      "modelId": "gemini-flash-lite-latest",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-21"
+    },
+    "gemini-pro": {
+      "provider": "google",
+      "modelId": "gemini-pro-latest",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-19"
+    },
+    "glm-4-32b-0414-128k": {
+      "provider": "zai",
+      "modelId": "glm-4-32b-0414-128k",
+      "source": "models.dev",
+      "contextWindow": 128000,
+      "maxTokens": 16384,
+      "lastUpdated": "2025-04-14"
+    },
+    "glm-4-5": {
+      "provider": "zai",
+      "modelId": "glm-4.5",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 98304,
+      "lastUpdated": "2025-07-28"
+    },
+    "glm-4-5-air": {
+      "provider": "zai",
+      "modelId": "glm-4.5-air",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 98304,
+      "lastUpdated": "2025-07-28"
+    },
+    "glm-4-5-flash": {
+      "provider": "zai",
+      "modelId": "glm-4.5-flash",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 98304,
+      "lastUpdated": "2025-07-28"
+    },
+    "glm-4-5v": {
+      "provider": "zai",
+      "modelId": "glm-4.5v",
+      "source": "models.dev",
+      "contextWindow": 64000,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-08-11"
+    },
+    "glm-4-6": {
+      "provider": "zai",
+      "modelId": "glm-4.6",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2025-09-30"
+    },
+    "glm-4-6v": {
+      "provider": "zai",
+      "modelId": "glm-4.6v",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-12-08"
+    },
+    "glm-4-6v-flash": {
+      "provider": "zai",
+      "modelId": "glm-4.6v-flash",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-12-08"
+    },
+    "glm-4-7": {
+      "provider": "zai",
+      "modelId": "glm-4.7",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2025-12-22"
+    },
+    "glm-4-7-flash": {
+      "provider": "zai",
+      "modelId": "glm-4.7-flash",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-01-19"
+    },
+    "glm-4-7-flashx": {
+      "provider": "zai",
+      "modelId": "glm-4.7-flashx",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-01-19"
+    },
+    "glm-5": {
+      "provider": "zai",
+      "modelId": "glm-5",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-02-12"
+    },
+    "glm-5-1": {
+      "provider": "zai",
+      "modelId": "glm-5.1",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-04-07"
+    },
+    "glm-5-2": {
+      "provider": "zai",
+      "modelId": "glm-5.2",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-06-13"
+    },
+    "glm-5-3": {
+      "provider": "zai",
+      "modelId": "glm-5.3",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-08-14"
+    },
+    "glm-5-3-flash": {
+      "provider": "zai",
+      "modelId": "glm-5.3-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-26"
+    },
+    "glm-5-3-flashx": {
+      "provider": "zai",
+      "modelId": "glm-5.3-flashx",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-18"
+    },
+    "glm-5-3-flashx-legal": {
+      "provider": "zai",
+      "modelId": "glm-5.3-flashx-legal",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-02"
+    },
+    "glm-5-4": {
+      "provider": "zai",
+      "modelId": "glm-5.4",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-23"
+    },
+    "glm-5-turbo": {
+      "provider": "zai",
+      "modelId": "glm-5-turbo",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-03-16"
+    },
+    "glm-5v-turbo": {
+      "provider": "zai",
+      "modelId": "glm-5v-turbo",
+      "source": "models.dev",
+      "contextWindow": 202752,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-01"
+    },
+    "gpt-4-1": {
+      "provider": "openai",
+      "modelId": "gpt-4.1",
+      "source": "models.dev",
+      "contextWindow": 1047576,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-04-14"
+    },
+    "gpt-4-1-mini": {
+      "provider": "openai",
+      "modelId": "gpt-4.1-mini",
+      "source": "models.dev",
+      "contextWindow": 1047576,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-04-14"
+    },
+    "gpt-4o": {
+      "provider": "openai",
+      "modelId": "gpt-4o",
+      "source": "models.dev",
+      "contextWindow": 128000,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2024-08-06"
+    },
+    "gpt-4o-2024-08-06": {
+      "provider": "openai",
+      "modelId": "gpt-4o-2024-08-06",
+      "source": "models.dev",
+      "contextWindow": 128000,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2024-08-06"
+    },
+    "gpt-4o-2024-11-20": {
+      "provider": "openai",
+      "modelId": "gpt-4o-2024-11-20",
+      "source": "models.dev",
+      "contextWindow": 128000,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2024-11-20"
+    },
+    "gpt-4o-mini": {
+      "provider": "openai",
+      "modelId": "gpt-4o-mini",
+      "source": "models.dev",
+      "contextWindow": 128000,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2024-07-18"
+    },
+    "gpt-5": {
+      "provider": "openai",
+      "modelId": "gpt-5",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-08-07"
+    },
+    "gpt-5-1": {
+      "provider": "openai",
+      "modelId": "gpt-5.1",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-11-13"
+    },
+    "gpt-5-2": {
+      "provider": "openai",
+      "modelId": "gpt-5.2",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-12-11"
+    },
+    "gpt-5-2-pro": {
+      "provider": "openai",
+      "modelId": "gpt-5.2-pro",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-12-11"
+    },
+    "gpt-5-3-codex": {
+      "provider": "openai",
+      "modelId": "gpt-5.3-codex",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-05"
+    },
+    "gpt-5-4": {
+      "provider": "openai",
+      "modelId": "gpt-5.4",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-05"
+    },
+    "gpt-5-4-mini": {
+      "provider": "openai",
+      "modelId": "gpt-5.4-mini",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-17"
+    },
+    "gpt-5-4-nano": {
+      "provider": "openai",
+      "modelId": "gpt-5.4-nano",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-17"
+    },
+    "gpt-5-4-pro": {
+      "provider": "openai",
+      "modelId": "gpt-5.4-pro",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-05"
+    },
+    "gpt-5-5": {
+      "provider": "openai",
+      "modelId": "gpt-5.5",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-23"
+    },
+    "gpt-5-5-pro": {
+      "provider": "openai",
+      "modelId": "gpt-5.5-pro",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-23"
+    },
+    "gpt-5-6": {
+      "provider": "openai",
+      "modelId": "gpt-5.6",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-09"
+    },
+    "gpt-5-6-luna": {
+      "provider": "openai",
+      "modelId": "gpt-5.6-luna",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-09"
+    },
+    "gpt-5-6-sol": {
+      "provider": "openai",
+      "modelId": "gpt-5.6-sol",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-09"
+    },
+    "gpt-5-6-terra": {
+      "provider": "openai",
+      "modelId": "gpt-5.6-terra",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-09"
+    },
+    "gpt-5-mini": {
+      "provider": "openai",
+      "modelId": "gpt-5-mini",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-08-07"
+    },
+    "gpt-5-nano": {
+      "provider": "openai",
+      "modelId": "gpt-5-nano",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-08-07"
+    },
+    "gpt-5-pro": {
+      "provider": "openai",
+      "modelId": "gpt-5-pro",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 272000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-10-06"
+    },
+    "gpt-6-1-sol": {
+      "provider": "openai",
+      "modelId": "gpt-6.1-sol",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-29"
+    },
+    "gpt-6-1-sol-healthcare": {
+      "provider": "openai",
+      "modelId": "gpt-6.1-sol-healthcare",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-24"
+    },
+    "gpt-6-1-terra": {
+      "provider": "openai",
+      "modelId": "gpt-6.1-terra",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-26"
+    },
+    "gpt-6-2-astra": {
+      "provider": "openai",
+      "modelId": "gpt-6.2-astra",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-17"
+    },
+    "gpt-6-2-astra-healthcare": {
+      "provider": "openai",
+      "modelId": "gpt-6.2-astra-healthcare",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-24"
+    },
+    "gpt-6-2-sol": {
+      "provider": "openai",
+      "modelId": "gpt-6.2-sol",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-17"
+    },
+    "gpt-6-2-sol-healthcare": {
+      "provider": "openai",
+      "modelId": "gpt-6.2-sol-healthcare",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-24"
+    },
+    "gpt-6-astra": {
+      "provider": "openai",
+      "modelId": "gpt-6-astra",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-04"
+    },
+    "gpt-6-astra-healthcare": {
+      "provider": "openai",
+      "modelId": "gpt-6-astra-healthcare",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-24"
+    },
+    "gpt-6-luna": {
+      "provider": "openai",
+      "modelId": "gpt-6-luna",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-22"
+    },
+    "gpt-6-sol": {
+      "provider": "openai",
+      "modelId": "gpt-6-sol",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-22"
+    },
+    "gpt-daybreak-blue": {
+      "provider": "openai",
+      "modelId": "gpt-daybreak-blue-latest",
+      "source": "models.dev",
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-07"
+    },
+    "gpt-daybreak-red": {
+      "provider": "openai",
+      "modelId": "gpt-daybreak-red-latest",
+      "source": "models.dev",
+      "contextWindow": 400000,
+      "maxTokens": 128000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-07"
+    },
+    "gpt-image-2": {
+      "provider": "openai",
+      "modelId": "gpt-image-2",
+      "source": "models.dev",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-21"
+    },
+    "grok-4-20-0309-non-reasoning": {
+      "provider": "xai",
+      "modelId": "grok-4.20-0309-non-reasoning",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 30000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-09"
+    },
+    "grok-4-20-0309-reasoning": {
+      "provider": "xai",
+      "modelId": "grok-4.20-0309-reasoning",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 30000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-09"
+    },
+    "grok-4-20-multi-agent-0309": {
+      "provider": "xai",
+      "modelId": "grok-4.20-multi-agent-0309",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 30000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-09"
+    },
+    "grok-4-3": {
+      "provider": "xai",
+      "modelId": "grok-4.3",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 30000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-17"
+    },
+    "grok-4-5": {
+      "provider": "xai",
+      "modelId": "grok-4.5",
+      "source": "models.dev",
+      "contextWindow": 500000,
+      "maxTokens": 500000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-08"
+    },
+    "grok-4-6": {
+      "provider": "xai",
+      "modelId": "grok-4.6",
+      "source": "models.dev",
+      "contextWindow": 500000,
+      "maxTokens": 500000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-12"
+    },
+    "grok-4-7": {
+      "provider": "xai",
+      "modelId": "grok-4.7",
+      "source": "models.dev",
+      "contextWindow": 500000,
+      "maxTokens": 500000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-21"
+    },
+    "grok-imagine-image": {
+      "provider": "xai",
+      "modelId": "grok-imagine-image",
+      "source": "models.dev",
+      "contextWindow": 16000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-01-28"
+    },
+    "grok-imagine-video": {
+      "provider": "xai",
+      "modelId": "grok-imagine-video",
+      "source": "models.dev",
+      "contextWindow": 1024,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-01-28"
+    },
+    "grok-imagine-video-1-5": {
+      "provider": "xai",
+      "modelId": "grok-imagine-video-1.5",
+      "source": "models.dev",
+      "contextWindow": 1024,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-30"
+    },
+    "grok-imagine-video-1-5-lite": {
+      "provider": "xai",
+      "modelId": "grok-imagine-video-1.5-lite",
+      "source": "models.dev",
+      "contextWindow": 1024,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-01"
+    },
+    "kimi-k2-6": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k2.6",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-20"
+    },
+    "kimi-k2-7-code": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k2.7-code",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-12"
+    },
+    "kimi-k2-7-code-highspeed": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k2.7-code-highspeed",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-12"
+    },
+    "kimi-k3": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k3",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-16"
+    },
+    "kimi-k3-1-pro": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k3.1-pro",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-23"
+    },
+    "kimi-k3-1-pro-highspeed": {
+      "provider": "moonshotai",
+      "modelId": "kimi-k3.1-pro-highspeed",
+      "source": "models.dev",
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-23"
+    },
+    "minimax-m2": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2025-10-27"
+    },
+    "minimax-m2-1": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2.1",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2025-12-23"
+    },
+    "minimax-m2-5": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2.5",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-02-12"
+    },
+    "minimax-m2-5-highspeed": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2.5-highspeed",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-02-13"
+    },
+    "minimax-m2-7": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2.7",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-03-18"
+    },
+    "minimax-m2-7-highspeed": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M2.7-highspeed",
+      "source": "models.dev",
+      "contextWindow": 204800,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-03-18"
+    },
+    "minimax-m3": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M3",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 524288,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-25"
+    },
+    "minimax-m3-1-flash": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M3.1-Flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 524288,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-10-19"
+    },
+    "minimax-m4": {
+      "provider": "minimax",
+      "modelId": "MiniMax-M4",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-12-03"
+    },
+    "qwen-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 32768,
+      "lastUpdated": "2025-07-28"
+    },
+    "qwen-flash-character": {
+      "provider": "alibaba",
+      "modelId": "qwen-flash-character",
+      "source": "models.dev",
+      "contextWindow": 32768,
+      "maxTokens": 32768,
+      "lastUpdated": "2026-01-13"
+    },
+    "qwen-max": {
+      "provider": "alibaba",
+      "modelId": "qwen-max",
+      "source": "models.dev",
+      "contextWindow": 32768,
+      "maxTokens": 8192,
+      "lastUpdated": "2025-01-25"
+    },
+    "qwen-mt-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen-mt-flash",
+      "source": "models.dev",
+      "contextWindow": 16384,
+      "maxTokens": 8192,
+      "lastUpdated": "2025-11-11"
+    },
+    "qwen-mt-lite": {
+      "provider": "alibaba",
+      "modelId": "qwen-mt-lite",
+      "source": "models.dev",
+      "contextWindow": 16384,
+      "maxTokens": 8192,
+      "lastUpdated": "2025-11-19"
+    },
+    "qwen-mt-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen-mt-plus",
+      "source": "models.dev",
+      "contextWindow": 16384,
+      "maxTokens": 8192,
+      "lastUpdated": "2025-01"
+    },
+    "qwen-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen-plus",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 32768,
+      "lastUpdated": "2025-09-11"
+    },
+    "qwen-plus-character": {
+      "provider": "alibaba",
+      "modelId": "qwen-plus-character",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 32768,
+      "lastUpdated": "2026-01-30"
+    },
+    "qwen-plus-character-ja": {
+      "provider": "alibaba",
+      "modelId": "qwen-plus-character-ja",
+      "source": "models.dev",
+      "contextWindow": 8192,
+      "maxTokens": 512,
+      "lastUpdated": "2024-01"
+    },
+    "qwen-vl-ocr": {
+      "provider": "alibaba",
+      "modelId": "qwen-vl-ocr",
+      "source": "models.dev",
+      "contextWindow": 38192,
+      "maxTokens": 8192,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-04-13"
+    },
+    "qwen3-5-122b-a10b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-122b-a10b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-23"
+    },
+    "qwen3-5-27b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-27b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-23"
+    },
+    "qwen3-5-35b-a3b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-35b-a3b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-23"
+    },
+    "qwen3-5-397b-a17b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-397b-a17b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-15"
+    },
+    "qwen3-5-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-23"
+    },
+    "qwen3-5-omni-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-omni-flash",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-30"
+    },
+    "qwen3-5-omni-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-omni-plus",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-03-30"
+    },
+    "qwen3-5-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen3.5-plus",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-02-16"
+    },
+    "qwen3-6-27b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.6-27b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-22"
+    },
+    "qwen3-6-35b-a3b": {
+      "provider": "alibaba",
+      "modelId": "qwen3.6-35b-a3b",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-17"
+    },
+    "qwen3-6-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.6-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-27"
+    },
+    "qwen3-6-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen3.6-plus",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-04-02"
+    },
+    "qwen3-7-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.7-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-07-15"
+    },
+    "qwen3-7-max": {
+      "provider": "alibaba",
+      "modelId": "qwen3.7-max",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "lastUpdated": "2026-05-21"
+    },
+    "qwen3-7-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen3.7-plus",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-06-04"
+    },
+    "qwen3-8-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.8-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-26"
+    },
+    "qwen3-8-max": {
+      "provider": "alibaba",
+      "modelId": "qwen3.8-max",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-08-03"
+    },
+    "qwen3-8-omni-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3.8-omni-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-09-17"
+    },
+    "qwen3-asr-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3-asr-flash",
+      "source": "models.dev",
+      "contextWindow": 53248,
+      "maxTokens": 4096,
+      "lastUpdated": "2025-09-08"
+    },
+    "qwen3-coder-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3-coder-flash",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "lastUpdated": "2025-07-28"
+    },
+    "qwen3-omni-flash": {
+      "provider": "alibaba",
+      "modelId": "qwen3-omni-flash",
+      "source": "models.dev",
+      "contextWindow": 65536,
+      "maxTokens": 16384,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-09-15"
+    },
+    "qwen3-vl-30b-a3b": {
+      "provider": "alibaba",
+      "modelId": "qwen3-vl-30b-a3b",
+      "source": "models.dev",
+      "contextWindow": 131072,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-04"
+    },
+    "qwen3-vl-plus": {
+      "provider": "alibaba",
+      "modelId": "qwen3-vl-plus",
+      "source": "models.dev",
+      "contextWindow": 262144,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-09-23"
+    },
+    "qwen4-35b-a3b": {
+      "provider": "alibaba",
+      "modelId": "qwen4-35b-a3b",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-12-04"
+    },
+    "qwen4-max": {
+      "provider": "alibaba",
+      "modelId": "qwen4-max",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-11-16"
+    },
+    "step-1o-turbo-vision": {
+      "provider": "stepfun",
+      "modelId": "step-1o-turbo-vision",
+      "source": "models.dev",
+      "contextWindow": 32768,
+      "maxTokens": 32768,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2025-01-21"
+    },
+    "step-3-5-flash": {
+      "provider": "stepfun",
+      "modelId": "step-3.5-flash",
+      "source": "models.dev",
+      "contextWindow": 256000,
+      "maxTokens": 256000,
+      "lastUpdated": "2026-02-13"
+    },
+    "step-3-5-flash-2603": {
+      "provider": "stepfun",
+      "modelId": "step-3.5-flash-2603",
+      "source": "models.dev",
+      "contextWindow": 256000,
+      "maxTokens": 256000,
+      "lastUpdated": "2026-04-02"
+    },
+    "step-3-7-flash": {
+      "provider": "stepfun",
+      "modelId": "step-3.7-flash",
+      "source": "models.dev",
+      "contextWindow": 256000,
+      "maxTokens": 256000,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-05-29"
+    },
+    "step-5": {
+      "provider": "stepfun",
+      "modelId": "step-5",
+      "source": "models.dev",
+      "contextWindow": 1000000,
+      "maxTokens": 65536,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "lastUpdated": "2026-12-01"
+    }
+  }
+}
