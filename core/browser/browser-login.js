@@ -294,11 +294,12 @@ async function realDriver(context) {
   if (!chromePath) throw new Error('没找到可用的 Chrome（可在 settings.chromePath 指定）')
   const profile = profileDirOf(provider.id)
   const port = await freePort()
-  // 默认把窗口显示给人看；只有 browserLoginShowWindow=false 才静默（隐藏启动）
-  const showWindow = !(settings && settings.browserLoginShowWindow === false)
+  // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
+  const showWindow = Boolean(settings && settings.browserLoginShowWindow === true)
   const hidden = !showWindow
-  const launched = await launchChrome({ chromePath, profile, port, hidden })
+  launched = await launchChrome({ chromePath, profile, port, hidden })
   let cdp = null
+  let launched = null
   try {
     onPhase?.('launching')
     await waitForCdpPort(port)
@@ -371,8 +372,23 @@ async function realDriver(context) {
         return driveTurnstile(cdp, { timeoutMs: timeoutMs || 60000 })
       },
       async reveal() {
-        // 挪到屏幕中间 + 置前 + 按该实例 pid 解隐藏（不碰用户日常 Chrome）
-        return cdp.revealWindow({ pid: launched.pid || null })
+        // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
+        const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
+        if (shown && shown.ok) return { ok: true, mode: 'unhide' }
+        // 2) 解隐藏失败（无权限/超时）：关掉隐藏实例，用可见方式重开同一 profile 的登录页
+        try {
+          await launched.close()
+          const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
+          await waitForCdpPort(relaunch.port)
+          const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
+          await cdp2.navigate(loginUrl)
+          cdp = cdp2
+          launched = relaunch
+          await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
+          return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+        } catch (error) {
+          return { ok: false, mode: 'failed', error: String(error && error.message ? error.message : error) }
+        }
       },
       async readText() {
         try {
