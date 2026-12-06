@@ -413,6 +413,48 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('function setCaptureLoginStatus') && html.includes('id="capture-login-status"'), '进度状态行容器存在')
   ok(app.includes('function captureLoginFingerprint'), '比较的是令牌指纹（不把令牌带进前端逻辑）')
   ok(app.includes("action === 'capture-login'"), '按钮有处理器（点了不会没反应）')
+  // 后端新口径 reason：already-valid / new-token / timeout 三种说法
+  ok(app.includes("reason === 'already-valid'") && app.includes('浏览器登录态已是最新'), 'already-valid：说「已是最新，令牌可用」')
+  ok(app.includes("reason === 'new-token'") && app.includes('已抓到新令牌并自动导入'), 'new-token：说「已抓到新令牌并自动导入」')
+  ok(app.includes('只是不能自动续期'), '令牌能用但续期链失败时，如实说明「不能用来自动续期」而不是报失败')
+  ok(app.includes('expiresAt = started.expiresAt || null') && app.includes('const expires = expiresAt || now.adminTokenExpiresAt'), '到期时间优先取后端返回值，缺了才回落本地字段')
+  // 详情弹窗的独立「立即同步」快捷入口
+  {
+    const start = app.indexOf('function openLongTermModal')
+    const modalSrc = app.slice(start, start + 4000)
+    ok(modalSrc.includes('data-act="sync-browser"'), '详情弹窗里有独立「立即同步」入口')
+    ok(modalSrc.includes('立即同步'), '入口文案是「立即同步」')
+    ok(app.includes("if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)"), '同步完就地刷新详情弹窗')
+    ok(app.includes('/sync-from-browser'), '立即同步直调 sync-from-browser（不等新登录）')
+  }
+}
+
+// ── 「网站令牌」弹窗：首选在上、少见收起（2026-12）──────────────────────
+{
+  const iLogin = html.indexOf('id="form-login"')
+  const iAdv = html.indexOf('id="token-advanced"')
+  ok(iLogin > 0 && iAdv > 0 && iLogin < iAdv, '账号登录表单排在令牌导入之前（首选方式在最上面）')
+  const detailsTag = (/<details id="token-advanced"[^>]*>/.exec(html) || [''])[0]
+  ok(detailsTag && !/\sopen[\s>=]/.test(detailsTag), '令牌导入默认收起（<details> 无 open）')
+  ok(app.includes("advanced.open = false"), '每次打开弹窗都把折叠区收回')
+  ok(app.includes("advanced.open = true"), '从详情跳「导入/长期令牌」时先展开折叠区（否则跳不过去）')
+  ok(html.includes('已经拿到令牌？'), '折叠区标题说明「需要时再展开」')
+  // 优先方式里紧跟一个轻量入口，不再占一大块
+  const iCapture = html.indexOf('data-act="capture-login"')
+  ok(iCapture > iLogin && iCapture < iAdv, '「打开站点完成验证并自动导入」紧随账号登录之后')
+  const capBlock = html.slice(iLogin, iAdv)
+  ok(!/padding:10px 12px;border:1px dashed/.test(capBlock), '验证入口不再是大边框块（一行小字+按钮）')
+  // 输入框：2 行、不撑满
+  const ta = (/<textarea name="session"[^>]*>/.exec(html) || [''])[0]
+  ok(/rows="2"/.test(ta), '令牌输入框 3 行减到 2 行')
+  ok(/max-width:420px/.test(ta), '令牌输入框宽度不撑满（max-width 420）')
+  // 冗长说明收敛
+  ok(!html.includes('如何取得登录响应'), '「如何取得登录响应」整段删掉')
+  // 底部四个按钮仍在
+  for (const label of ['取消', '测试续期', '立即续期', '登录并启用续期']) {
+    ok(capBlock.includes(label), `底部按钮还在：${label}`)
+  }
+  ok(app.includes("if (providerId) await runCaptureLogin(providerId, actionButton)") || app.includes('runCaptureLogin('), '验证入口仍走 capture-login')
 }
 
 console.log('')

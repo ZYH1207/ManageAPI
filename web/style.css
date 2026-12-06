@@ -1403,6 +1403,12 @@ a.icon-btn:hover { text-decoration: none; }
   color: var(--muted); font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* 令牌导入/长期令牌：底部折叠区（默认收起），不跟首选方式抢版面 */
+.token-advanced { margin-top:14px; padding-top:12px; border-top:1px solid var(--border); }
+.token-advanced > summary { cursor:pointer; font-size:12px; color:var(--muted); }
+.token-advanced > summary:hover { color:var(--text); }
+.token-advanced textarea { resize:vertical; }
+
 /* 「长期令牌 / 续期」详情弹窗：分区罗列，排障时才点进来 */
 #longterm-modal .modal-body { display: flex; flex-direction: column; gap: 14px; }
 .lt-section { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
