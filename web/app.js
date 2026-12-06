@@ -6190,8 +6190,6 @@ function renderDecision() {
         ${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}
       </button>
     </div>
-    <p class="hint">排序按上面的「决策侧重」。拖动整行（或最左边的把手）能改默认先后（没勾选时按这个派活）；点一下整行就是勾它为当前使用——顺序不动，再点一下取消勾选。勾选 &gt; 拖的先后 &gt; 自动排序。</p>
-    <p class="hint">${t('注意：<b>同一个模型在不同站的状态是各自独立的</b>（A 站健康、B 站掉包很正常），所以这里按「站 × 模型」逐条评估，状态下方会写明具体原因。')}</p>
     ${mergedHint}`}
     ${blocks ||
     (decisionOnlyAdmitted && hiddenCandidates
@@ -8112,7 +8110,6 @@ function renderGateway() {
 
   const keyBlock = `
     <h3 class="section-title">API Keys</h3>
-    <p class="hint">给每个客户端单独一把 Key，用量才能分开统计；哪一把泄露了，单独轮换即可。</p>
     <div class="table-wrap">
       <table>
         <thead><tr>
@@ -8322,7 +8319,7 @@ function openGatewayModelAccess(id) {
           <label class="gw-model-enable"><input type="checkbox" name="enabled"${access.enabled ? ' checked' : ''}>${t('启用自选模型')}</label>
           <strong><span data-gw-selected-count>${selectedModels.size}</span> ${t('个模型')}</strong>
         </div>
-        <p class="hint">${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}</p>
+        <p class="hint" title="${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}">${t('只列未忽略的模型')}</p>
         <div class="gw-model-tree">${treeHtml}</div>
       </div>
       <div class="modal-foot"><button type="button" class="ghost" data-act="close-gw-model-access">${t('取消')}</button><button type="submit" class="primary">${t('保存模型')}</button></div>
@@ -9567,7 +9564,6 @@ function renderBenchmark() {
   ])].sort((a, b) => a.localeCompare(b))
 
   view.innerHTML = `
-    <p class="hint">基准价是「倍率」的换算参照。三条路：从站点导入中转站基准价、以此站已填价为准、或载入内置的厂商官方参考价。</p>
     <div class="card" id="price-calibrate-card">
       <div class="card-head">
         <b>从账单校准（只读）</b>
