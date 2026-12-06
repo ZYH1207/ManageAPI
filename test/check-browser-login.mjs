@@ -759,6 +759,29 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('密码外露', 'state 里出现密码')
 }
 
+// 22. 临期调度：该不该自动跑后台登录（频率/开关/档位）
+{
+  const base = { loginCred: 'x', adminTokenExpiresAt: '2026-12-07T08:00:00Z' }
+  if (inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('临期 + 有账号 + 非 auto → 该跑后台登录')
+  else bad('该跑', 'false')
+  if (!inv.shouldAutoBrowserLogin(base, { tier: 'auto' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('auto 档不跑（能自续不需要登录）')
+  else bad('auto 不跑', 'true')
+  if (!inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, { browserLoginOnExpiry: false }, Date.parse('2026-12-06T20:00:00Z'))) ok('开关 browserLoginOnExpiry=false 时不跑')
+  else bad('开关', 'true')
+  if (!inv.shouldAutoBrowserLogin({ ...base, loginCred: null }, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('没账号密码不跑')
+  else bad('无凭据', 'true')
+  const ran = { ...base, browserLoginAuto: { cycle: '2026-12-07T08:00:00Z', at: '2026-12-06T10:00:00Z' } }
+  if (!inv.shouldAutoBrowserLogin(ran, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('同一到期周期只跑一次')
+  else bad('周期去重', 'true')
+  const failed = { ...base, browserLoginAuto: { cycle: 'old', failedAt: '2026-12-06T18:00:00Z' } }
+  if (!inv.shouldAutoBrowserLogin(failed, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('失败后 6 小时内不再试')
+  else bad('冷却', 'true')
+  const { readFile: rf } = await import('node:fs/promises')
+  const sched = await rf(join(root, 'daemon/scheduler.js'), 'utf8')
+  if (/runBrowserLogin\(candidate\.id, \{ forceHidden: true \}\)/.test(sched)) ok('调度器在临期链失败后调用 browser-login（隐藏模式）')
+  else bad('调度接线', '没找到调用')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

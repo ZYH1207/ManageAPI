@@ -3163,6 +3163,26 @@ export async function backfillLoginUserNames({ logger } = {}) {
   return { updated, scanned: targets.length }
 }
 
+/**
+ * 临期要不要自动跑「后台浏览器登录」。
+ *
+ * 只看三个条件：有账号密码、档位不是 auto（能自续的站不需要登录）、开关没关；
+ * 再加频率限制：**同一到期周期只跑一次**，失败后 6 小时内不再试（避免反复开浏览器）。
+ */
+export function shouldAutoBrowserLogin(provider, longTerm, settings, now = Date.now()) {
+  if (!provider || !provider.loginCred) return false
+  if (settings && settings.browserLoginOnExpiry === false) return false
+  if (longTerm && longTerm.tier === 'auto') return false
+  const cycle = String(provider.adminTokenExpiresAt || '')
+  const last = provider.browserLoginAuto || null
+  if (last && String(last.cycle || '') === cycle && cycle) return false
+  if (last && last.failedAt) {
+    const failedAt = Date.parse(last.failedAt)
+    if (Number.isFinite(failedAt) && now - failedAt < 6 * 3600_000) return false
+  }
+  return true
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p

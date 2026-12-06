@@ -295,7 +295,7 @@ async function realDriver(context) {
   const profile = profileDirOf(provider.id)
   const port = await freePort()
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
-  const showWindow = Boolean(settings && settings.browserLoginShowWindow === true)
+  const showWindow = Boolean(options.forceHidden !== true && settings && settings.browserLoginShowWindow === true)
   const hidden = !showWindow
   let launched = null
   let cdp = null
@@ -463,6 +463,8 @@ const handoffs = new Set()
  */
 async function takeOver({ reason, detail, captchaType, driver, providerId, options, existing }) {
   handoffs.add(providerId)
+  // 记下「需要你验证一次」，通知中心据此提醒（同一到期周期只记一次）
+  try { await markManualVerify(providerId, { reason: detail || '登录需要人机验证', expiresAt: options.__expiresAt || null }) } catch { /* 记不下不影响 */ }
   // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
   try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
   const envWait = Number(process.env.MANAGE_API_MANUAL_TIMEOUT_MS)
