@@ -380,6 +380,57 @@ export function findProviderTokens(provider, options = {}) {
   return { found: false, origin, browser: '', tokens: null }
 }
 
+function sameSite(a, b) {
+  if (!a || !b) return false
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`)
+}
+
+/**
+ * 收集**所有**同站 origin 的令牌（不是只取第一个匹配的）。
+ *
+ * 为什么必须这样：北辰在 Chrome 里有两份登录态——`api.beichenapi.com` 那份早就过期，
+ * `beichenapi.com` 那份还活着且带 refresh_token。只按 baseUrl 的 origin 取第一个，
+ * 就会拿到过期那份、报「401 校验失败」，而有效令牌明明就在旁边。
+ *
+ * @returns {Array<{origin:string, browser:string, tokens:any, expiresAt:string|null}>}
+ */
+export function findAllProviderTokens(provider, options = {}) {
+  const host = providerOrigin(provider)
+  if (!host) return []
+  const entriesByDir = options.entriesByDir instanceof Map ? options.entriesByDir : new Map()
+  const dirs = Array.isArray(options.dirs) && options.dirs.length > 0
+    ? options.dirs
+    // 注入的条目（测试/离线）没有对应真实目录：直接按注入的 key 走
+    : entriesByDir.size > 0
+      ? [...entriesByDir.keys()]
+      : browserStorageDirs(options.homeDir || process.env.HOME || '').map((item) => item.dir)
+  const byOrigin = new Map()
+  for (const dir of dirs) {
+    const entries = entriesByDir.get(dir) || readStorageEntries(dir)
+    for (const entry of entries) {
+      const entryHost = normalizeOrigin(entry.origin)
+      if (!sameSite(entryHost, host)) continue
+      const key = normalizeOrigin(entry.origin)
+      const bucket = byOrigin.get(key) || { origin: normalizeOrigin(entry.origin), rawOrigin: entry.origin, browser: dirNameOf(dir), entries: [] }
+      bucket.entries.push(entry)
+      byOrigin.set(key, bucket)
+    }
+  }
+  const out = []
+  for (const bucket of byOrigin.values()) {
+    const tokens = pickTokens(bucket.entries)
+    if (!tokens) continue
+    out.push({
+      origin: bucket.origin,
+      rawOrigin: bucket.rawOrigin,
+      browser: bucket.browser,
+      tokens,
+      expiresAt: tokens.expiresAt || null,
+    })
+  }
+  return out
+}
+
 function dirNameOf(dir) {
   const match = /Application Support\/(.+?)\//.exec(String(dir || ''))
   return match ? match[1] : String(dir || '')

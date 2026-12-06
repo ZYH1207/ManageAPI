@@ -12,8 +12,9 @@
  * - 任何返回值都不含 token 原文（只有来源、到期、错误原因）。
  */
 
-import { findProviderTokens, toImportSession, browserStorageDirs } from './chrome-local-storage.js'
+import { findAllProviderTokens, browserStorageDirs } from './chrome-local-storage.js'
 import { importProviderSession } from '../model/inventory.js'
+import { selectUsableSession, sortCandidates } from './browser-token-select.js'
 import { readDb, mutate } from '../store/store.js'
 
 /** 允许测试/开发用别的 home（不影响真实用户目录）。 */
@@ -38,11 +39,14 @@ export async function syncProviderFromBrowser(providerId) {
   const provider = (db.providers || []).find((p) => p && p.id === providerId)
   if (!provider) return { ok: false, found: false, source: '', expiresAt: null, error: '站点不存在' }
 
-  const storage = findProviderTokens(provider, {
+  // 同站可能有**多份**登录态（北辰：api 子域那份已过期、根域那份还有效），
+  // 所以收集所有匹配 origin，按「未过期最新 → 无到期时间 → 已过期」逐个只读校验，
+  // 第一个 2xx 的胜出。只取第一个匹配就会抓到过期那份、报 401（实测踩过）。
+  const picked = await selectUsableSession(provider, {
     homeDir: browserHome(),
     dirs: browserStorageDirs(browserHome(), extraDirs(db.settings)).map((item) => item.dir),
   })
-  if (!storage.found) {
+  if (!picked.found) {
     await mutate((live) => {
       const p = (live.providers || []).find((x) => x && x.id === providerId)
       if (!p) return
@@ -50,8 +54,24 @@ export async function syncProviderFromBrowser(providerId) {
     })
     return { ok: true, found: false, source: '', expiresAt: null, error: null }
   }
+  if (!picked.usable) {
+    // 全部校验失败（或全部超时）：不覆盖现有令牌，只如实记原因
+    const message = picked.message || '浏览器里的登录态都不可用'
+    await mutate((live) => {
+      const p = (live.providers || []).find((x) => x && x.id === providerId)
+      if (!p) return
+      p.browserSync = {
+        phase: 'failed',
+        at: new Date().toISOString(),
+        error: message,
+        source: (picked.tried || []).map((t) => t.origin).join('、'),
+      }
+    })
+    return { ok: false, found: true, source: '', expiresAt: null, error: message }
+  }
 
-  const session = toImportSession(storage.tokens)
+  const storage = picked
+  const session = picked.session
   if (!session) {
     return { ok: true, found: false, source: '', expiresAt: null, error: null }
   }
@@ -66,19 +86,19 @@ export async function syncProviderFromBrowser(providerId) {
         phase: 'synced',
         at: new Date().toISOString(),
         error: null,
-        source: storage.browser,
+        source: storage.source || picked.source || "",
         expiresAt: expiresAt || p.adminTokenExpiresAt || null,
       }
     })
-    return { ok: true, found: true, source: storage.browser, expiresAt, error: null }
+    return { ok: true, found: true, source: storage.source || picked.source || "", expiresAt, error: null }
   } catch (error) {
     const message = String(error && error.message ? error.message : error)
     await mutate((live) => {
       const p = (live.providers || []).find((x) => x && x.id === providerId)
       if (!p) return
-      p.browserSync = { phase: 'failed', at: new Date().toISOString(), error: message, source: storage.browser }
+      p.browserSync = { phase: 'failed', at: new Date().toISOString(), error: message, source: storage.source || picked.source || "" }
     })
-    return { ok: false, found: true, source: storage.browser, expiresAt: null, error: message }
+    return { ok: false, found: true, source: storage.source || picked.source || "", expiresAt: null, error: message }
   }
 }
 
@@ -87,15 +107,18 @@ export async function probeBrowserSession(providerId) {
   const db = await readDb()
   const provider = (db.providers || []).find((p) => p && p.id === providerId)
   if (!provider) return { found: false, browser: '', hasRefresh: false, origin: '' }
-  const storage = findProviderTokens(provider, {
+  // 同站可能有多份：按「未过期最新 → 无到期时间 → 已过期」给出最该用的那份（只读，不校验不导入）
+  const candidates = sortCandidates(findAllProviderTokens(provider, {
     homeDir: browserHome(),
     dirs: browserStorageDirs(browserHome(), extraDirs(db.settings)).map((item) => item.dir),
-  })
+  }))
+  const best = candidates[0] || null
   return {
-    found: storage.found,
-    browser: storage.browser,
-    hasRefresh: Boolean(storage.tokens && storage.tokens.refreshToken),
-    origin: storage.origin,
+    found: Boolean(best),
+    browser: best ? best.browser : '',
+    hasRefresh: Boolean(best && best.tokens && best.tokens.refreshToken),
+    origin: best ? best.origin : '',
+    candidates: candidates.map((c) => ({ origin: c.origin, expiresAt: c.expiresAt, hasRefresh: Boolean(c.tokens && c.tokens.refreshToken) })),
   }
 }
 
@@ -105,11 +128,11 @@ export async function probeAllProviders() {
   const out = []
   for (const provider of db.providers || []) {
     if (!provider || !provider.id) continue
-    const storage = findProviderTokens(provider, {
+    const candidates = findAllProviderTokens(provider, {
       homeDir: browserHome(),
       dirs: browserStorageDirs(browserHome(), extraDirs(db.settings)).map((item) => item.dir),
     })
-    out.push({ id: provider.id, found: storage.found, browser: storage.browser })
+    out.push({ id: provider.id, found: candidates.length > 0, browser: candidates[0] ? candidates[0].browser : '' })
   }
   return out
 }
