@@ -441,15 +441,34 @@ function tokenLastRenewText(p) {
  * 长期验证分档的展示元信息（后端 longTerm 是唯一口径）：
  * auto=真正无人值守（绿）/ conditional=半自动（黄）/ manual=需手动（红）。
  */
+/**
+ * 档位归一成四档：silent（完全自动）/ background（后台静默登录）/ assisted（需人工辅助）/ manual（需手动）。
+ * 优先读新字段 tier4；老 daemon 只有三档 tier，按 auto→silent、conditional→assisted、其余→manual 折算。
+ * 这是唯一定档口径——徽章、总览、通知都从这里取，别在各处再写一遍判断。
+ */
+function longTermTier(p) {
+  const lt = (p && p.longTerm) || {}
+  const t4 = lt.tier4
+  if (t4 === 'silent' || t4 === 'background' || t4 === 'assisted' || t4 === 'manual') return t4
+  const tier = lt.tier
+  if (tier === 'auto') return 'silent'
+  if (tier === 'conditional') return 'assisted'
+  return 'manual'
+}
+
 function longTermBadge(p) {
-  const tier = (p && p.longTerm && p.longTerm.tier) || 'manual'
-  const reason = (p && p.longTerm && p.longTerm.reason) || ''
-  const rootCause = (p && p.longTerm && p.longTerm.rootCause) || null
-  const note = (p && p.longTerm && p.longTerm.note) || ''
-  // 颜色即结论：绿=长期自动、黄=半自动、橙=必须手动（红留给「已失效」，不混用）
-  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason, rootCause: null, note }
-  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason, rootCause, note }
-  return { label: '需手动', cls: 'manual', reason, rootCause, note }
+  const lt = (p && p.longTerm) || {}
+  const tier = longTermTier(p)
+  const hasTier4 = Boolean(lt.tier4)
+  // 新后端给 reason4（四档专用原因）；老后端退回 reason
+  const reason = (hasTier4 ? lt.reason4 : lt.reason) || ''
+  const rootCause = lt.rootCause || null
+  const note = lt.note || ''
+  // 颜色即结论：绿=完全自动、蓝=后台静默登录、黄=需人工辅助、橙=需手动（红留给「已失效」，不混用）
+  if (tier === 'silent') return { label: hasTier4 ? '完全自动' : '长期自动', cls: 'ok', tier, reason, rootCause: null, note }
+  if (tier === 'background') return { label: '后台静默登录', cls: 'background', tier, reason, rootCause, note }
+  if (tier === 'assisted') return { label: hasTier4 ? '需人工辅助' : '半自动', cls: 'warn', tier, reason, rootCause, note }
+  return { label: '需手动', cls: 'manual', tier, reason, rootCause, note }
 }
 
 /**
@@ -524,18 +543,20 @@ function shortText(text, max = 30) {
 function tokenHealthSummary(providers) {
   const list = Array.isArray(providers) ? providers : []
   if (!list.length) return ''
-  let auto = 0
-  let conditional = 0
+  let silent = 0
+  let background = 0
+  let assisted = 0
   let manual = 0
   let expired = 0
   for (const p of list) {
-    const tier = (p && p.longTerm && p.longTerm.tier) || 'manual'
-    if (tier === 'auto') auto += 1
-    else if (tier === 'conditional') conditional += 1
+    const tier = longTermTier(p)
+    if (tier === 'silent') silent += 1
+    else if (tier === 'background') background += 1
+    else if (tier === 'assisted') assisted += 1
     else manual += 1
     if (tokenExpiryInfo(p).state === 'expired') expired += 1
   }
-  return `长期验证：${auto} 个真正长期 / ${conditional} 个半自动 / ${manual} 个需手动${expired ? ` / ${expired} 个已过期` : ''}（共 ${list.length} 个站）`
+  return `长期验证：${silent} 完全自动 / ${background} 后台静默 / ${assisted} 需人工辅助 / ${manual} 需手动${expired ? ` / ${expired} 已过期` : ''}（共 ${list.length} 个站）`
 }
 
 function testRenewMessage(result) {
@@ -930,13 +951,13 @@ function buildNotifications() {
     const deadline = p.tokenDeadline
     if (!deadline || !deadline.expiresAt) continue
     if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
-    // 真正长期（无人值守）的站不打扰：只有半自动/需手动才提醒
-    if (p.longTerm && p.longTerm.tier === 'auto') continue
+    // 完全自动（无人值守）的站不打扰：另外三档才提醒
+    if (longTermTier(p) === 'silent') continue
     const at = fmtDateTime(deadline.expiresAt)
     list.push({
       id: `token:${p.id}:${deadline.level}`,
       level: deadline.level === 'urgent' ? 'danger' : 'warn',
-      title: p.longTerm && p.longTerm.tier === 'manual'
+      title: longTermTier(p) === 'manual'
         ? t('{name} 需手动续期：访问令牌即将到期', { name: p.name })
         : deadline.autoRenewable
         ? t('{name} 的访问令牌即将到期（会自动续期）', { name: p.name })
@@ -12085,7 +12106,8 @@ document.addEventListener('click', async (event) => {
         render()
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         const probe = result.probe || {}
-        toast(`检测完成：${probe.tier === 'auto' ? '长期自动' : probe.tier === 'conditional' ? '半自动' : '需手动'}（${probe.reason || ''}）`)
+        const probed = longTermBadge({ longTerm: { tier4: probe.tier4, tier: probe.tier, reason4: probe.reason4, reason: probe.reason } })
+        toast(`检测完成：${probed.label}（${probed.reason || ''}）`)
       } catch (error) {
         toast(error.message, true)
       }

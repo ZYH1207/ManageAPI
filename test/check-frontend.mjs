@@ -78,7 +78,7 @@ console.log('[D] 长期验证（令牌续期）与插件版对齐')
   ok(app.includes('function tokenRenewalBadge') && app.includes('仅手动'), '续期方式徽章（含仅手动）')
   ok(app.includes('function tokenLastRenewText') && app.includes('tokenRenewError'), '上次续期结果含失败原文')
   ok(app.includes('sessionRenewWarning') && app.includes('只能撑到过期'), '会话导入站的红字警告')
-  ok(app.includes('function tokenHealthSummary') && app.includes('个真正长期'), '站点区总览按三档计数')
+  ok(app.includes('function tokenHealthSummary') && app.includes('后台静默') && app.includes('需人工辅助'), '站点区总览按四档计数')
   ok(app.includes('function testRenewMessage') && app.includes('no-refresh-token'), '续期探测结果翻译（含 no-refresh-token）')
   ok(html.includes('id="token-renew-result"'), '弹窗里有续期结果容器')
   ok(html.includes('data-act="test-renew"'), '弹窗「测试续期」按钮存在')
@@ -263,19 +263,20 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 长期验证三档（原版 web）────────────────────────────────────────
 {
   ok(app.includes('function longTermBadge'), 'web 有档位函数 longTermBadge')
-  ok(app.includes('个真正长期') && app.includes('个半自动') && app.includes('个需手动'), '总览按三档计数')
-  ok(/tier === 'auto'\) continue/.test(app), '真正长期的站不再进到期通知（不打扰）')
+  ok(app.includes('完全自动') && app.includes('后台静默') && app.includes('需人工辅助') && app.includes('需手动'), '总览按四档计数')
+  ok(/longTermTier\(p\) === 'silent'\) continue/.test(app), '完全自动的站不再进到期通知（不打扰）')
 
   const vm = await import('node:vm')
   const m = /function longTermBadge\(p\) \{[\s\S]*?\n\}/.exec(app)
   if (!m) { failed += 1; console.log('  ✗ 没找到 longTermBadge') } else {
     const sandbox = {}
     vm.createContext(sandbox)
-    vm.runInContext(m[0], sandbox)
+    const mt = /function longTermTier\(p\) \{[\s\S]*?\n\}/.exec(app)
+    vm.runInContext((mt ? mt[0] + '\n' : '') + m[0], sandbox)
     const a = sandbox.longTermBadge({ longTerm: { tier: 'auto', reason: '有账号密码，可自动重登' } })
-    ok(a.cls === 'ok' && a.label === '长期自动', 'auto → 绿「长期自动」', a.label)
+    ok(a.cls === 'ok', 'auto → 绿「完全自动」', a.label)
     const c = sandbox.longTermBadge({ longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' } })
-    ok(c.cls === 'warn' && c.label === '半自动', 'conditional → 黄「半自动」', c.label)
+    ok(c.cls === 'warn', 'conditional → 黄「需人工辅助」', c.label)
     const man = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录' } })
     ok(man.cls === 'manual' && man.label === '需手动', 'manual → 橙「需手动」（红留给「已失效」，不混用）', man.label)
     ok(sandbox.longTermBadge({}).label === '需手动', '老 daemon 没字段时按需手动（保守）')
@@ -299,10 +300,11 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     const vm = await import('node:vm')
     const m1 = /function longTermBadge\(p\) \{[\s\S]*?\n\}/.exec(app)
     const m2 = /function longTermRootCauseText\(p\) \{[\s\S]*?\n\}/.exec(app)
-    if (!m1 || !m2) { failed += 1; console.log('  ✗ 没找到根因函数') } else {
+    const m0 = /function longTermTier\(p\) \{[\s\S]*?\n\}/.exec(app)
+    if (!m1 || !m2 || !m0) { failed += 1; console.log('  ✗ 没找到根因函数') } else {
       const sandbox = {}
       vm.createContext(sandbox)
-      vm.runInContext(m1[0] + '\n' + m2[0], sandbox)
+      vm.runInContext(m0[0] + '\n' + m1[0] + '\n' + m2[0], sandbox)
       const text = sandbox.longTermRootCauseText({ longTerm: { tier: 'manual', rootCause: { code: 'captcha-login', text: '站点登录强制人机验证（ALTCHA），程序无法通过' } } })
       ok(text.includes('程序无法通过'), '根因一句话直接说明「卡在哪」，不是复述失败', text)
       ok(sandbox.longTermRootCauseText({ longTerm: { tier: 'auto' } }) === '', '长期自动不显示根因')

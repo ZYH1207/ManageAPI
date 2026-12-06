@@ -1908,6 +1908,8 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 .ig-child .mono { color: var(--muted); }
 /* 「免费 N」徽章：免费紫（与免费分组的 .vchip-free 同款），图标和文字基线对齐 */
 .badge.info { background: var(--info-soft); color: var(--info); }
+/* 长期验证四档之「后台静默登录」：蓝（复用 --info token，不写裸色值） */
+.badge.background { background: var(--info-soft); color: var(--info); }
 .badge.prov-free {
   display: inline-flex; align-items: center; gap: 4px;
   background: var(--vendor-free-soft); color: var(--vendor-free);
