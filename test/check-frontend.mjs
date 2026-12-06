@@ -912,6 +912,202 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     '站点验证成功后也关框 + 弹「登录成功，令牌已更新」')
 }
 
+// ── 批量忽略 / 通配 / 对外放行（模型一多了要能一次处理）──
+{
+  // 抓函数源码：真跑，不做字符串永真断言
+  const extractFn = (name) => {
+    const start = app.indexOf(name)
+    if (start < 0) return ''
+    const rest = app.slice(start + name.length)
+    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
+    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
+  }
+  const globSrc = extractFn('function igGlobMatch')
+  ok(globSrc.length > 0, '找到 igGlobMatch 源码（下面按真函数跑）')
+  const igGlobMatch = new Function(`${globSrc}; return igGlobMatch`)()
+  ok(igGlobMatch('qwen*', 'qwen-2.5-max') === true && igGlobMatch('qwen*', 'deepseek-4.1-flash') === false,
+    '通配 qwen* 命中 qwen 开头、不命中别的')
+  ok(igGlobMatch('*-preview', 'k3-preview') === true && igGlobMatch('*-preview', 'k3') === false, '通配 *-preview 命中后缀')
+  ok(igGlobMatch('QWEN*', 'qwen-2.5') === true, '通配大小写不敏感')
+  ok(igGlobMatch('a.b*c', 'axbZZc') === false && igGlobMatch('a.b*c', 'a.bXXXXc') === true, '通配里的 . 按字面量、不当正则')
+  ok(igGlobMatch('', 'anything') === false, '空模式不命中任何模型')
+
+  // 组装四个动作函数，注入桩
+  const actionsSrc = [
+    extractFn('async function bulkIgnoreChecked'),
+    extractFn('async function ignoreByGlob'),
+    extractFn('async function exposeOnlyChecked'),
+    extractFn('async function exposeReset'),
+  ].join('\n')
+  ok(actionsSrc.includes('bulkIgnoreChecked') && actionsSrc.includes('exposeOnlyChecked'), '四个动作函数源码齐')
+  const build = (overrides = {}) => {
+    const calls = []
+    const toasts = []
+    const state = { settings: { ignoredModels: ['old-model'] } }
+    const params = {
+      api: async (m, p, b) => { calls.push({ m, p, b }); return { settings: { ignoredModels: [] } } },
+      state,
+      confirm: () => true,
+      toast: (msg) => toasts.push(String(msg)),
+      knownModels: () => [
+        { id: 'qwen-2.5', display: 'qwen-2.5', names: ['qwen-2.5'] },
+        { id: 'qwen-3', display: 'qwen-3', names: ['qwen-3'] },
+        { id: 'k3-preview', display: 'k3-preview', names: ['k3-preview'] },
+      ],
+      openIgnoredModels: () => {},
+      render: () => {},
+      identityOf: (n) => String(n || '').toLowerCase(),
+      $: (sel) => (sel === '#ig-glob' ? { value: (overrides.glob || '') } : null),
+      igChecked: new Set(overrides.checked || []),
+      igGlob: '',
+      igFilter: 'all',
+    }
+    // 真实现：用同一份 globSrc 里取出来的 igGlobMatch
+    params.igGlobHits = (pattern, rows) =>
+      (rows || []).filter(
+        (row) =>
+          igGlobMatch(pattern, row.id) ||
+          igGlobMatch(pattern, row.display) ||
+          (row.names || []).some((n) => igGlobMatch(pattern, n)),
+      )
+    const factory = new Function(
+      ...Object.keys(params),
+      `${actionsSrc}
+       return { bulkIgnoreChecked, ignoreByGlob, exposeOnlyChecked, exposeReset }`,
+    )
+    const fns = factory(...Object.values(params))
+    return { ...fns, calls, toasts, params }
+  }
+
+  // ① 勾选后批量忽略：请求体带所选模型
+  {
+    const t1 = build({ checked: ['qwen-2.5', 'k3-preview'] })
+    await t1.bulkIgnoreChecked(true)
+    const call = t1.calls[0]
+    ok(call && call.m === 'PATCH' && call.p === '/api/settings', '批量忽略发 PATCH /api/settings')
+    ok(call && JSON.stringify(call.b.enforceIgnored) === JSON.stringify(['qwen-2.5', 'k3-preview']),
+      '请求体里的 enforceIgnored 就是所选那几个模型', JSON.stringify(call && call.b && call.b.enforceIgnored))
+    ok(call && call.b.ignoredModels.includes('qwen-2.5') && call.b.ignoredModels.includes('old-model'),
+      '忽略名单是「原有 + 本次所选」（不丢历史）')
+  }
+
+  // ①b 用户点「取消」就一个请求都不发
+  {
+    const t2 = build({ checked: ['qwen-2.5'] })
+    t2.params.confirm = null
+    const fns2 = (() => {
+      const p2 = { ...t2.params, confirm: () => false }
+      return new Function(...Object.keys(p2), `${actionsSrc} return { bulkIgnoreChecked }`)(...Object.values(p2))
+    })()
+    await fns2.bulkIgnoreChecked(true)
+    ok(t2.calls.length === 0, '确认框点「取消」时一个请求都不发')
+  }
+
+  // ② 通配：先本地试算命中，再发请求（请求里的 id 与命中数一致）
+  {
+    const t3 = build({ glob: 'qwen*' })
+    await t3.ignoreByGlob()
+    const call = t3.calls[0]
+    ok(call && call.m === 'PATCH' && call.p === '/api/settings', '通配忽略也发 PATCH /api/settings')
+    ok(call && JSON.stringify(call.b.enforceIgnored) === JSON.stringify(['qwen-2.5', 'qwen-3']),
+      '通配 qwen* 命中 2 个模型，发出去的也是这 2 个', JSON.stringify(call && call.b && call.b.enforceIgnored))
+  }
+  // ②b 没命中就什么都不改
+  {
+    const t4 = build({ glob: 'zzz*' })
+    await t4.ignoreByGlob()
+    ok(t4.calls.length === 0 && t4.toasts.some((m) => m.includes('没有命中')), '通配没命中：不发请求并说明')
+  }
+
+  // ③ 只放行所选 → PUT /api/gateway/expose，body 是 custom + model 规则
+  {
+    const t5 = build({ checked: ['qwen-2.5', 'k3-preview'] })
+    await t5.exposeOnlyChecked()
+    const call = t5.calls[0]
+    ok(call && call.m === 'PUT' && call.p === '/api/gateway/expose', '「只放行所选」发 PUT /api/gateway/expose')
+    ok(call && call.b.mode === 'custom' && call.b.rules.length === 2 &&
+       call.b.rules.every((r) => r.type === 'model') &&
+       call.b.rules[0].modelKey === 'qwen-2.5',
+      'body 是 {mode:custom, rules:[{type:model, modelKey}]}', JSON.stringify(call && call.b))
+  }
+
+  // ④ 恢复全部放行
+  {
+    const t6 = build({})
+    await t6.exposeReset()
+    const call = t6.calls[0]
+    ok(call && call.m === 'PUT' && call.b.mode === 'all' && Array.isArray(call.b.rules) && call.b.rules.length === 0,
+      '「恢复全部放行」发 {mode:all, rules:[]}', JSON.stringify(call && call.b))
+  }
+
+  // ⑤ 面板上有这些控件 + 当前放行状态文案
+  ok(html.includes('group-models') || app.includes('ig-split'), '忽略模型面板仍在（没被这轮改坏）')
+  ok(app.includes('data-ig-check=') && app.includes('data-ig-bulk-checked'), '右栏每行有复选框，且有「忽略所选 / 显示所选」按钮')
+  ok(app.includes('data-ig-glob-run') && app.includes('按此通配忽略'), '有通配输入与「按此通配忽略」按钮')
+  ok(app.includes("data-ig-filter=\"ignored\"") || app.includes("'只看已忽略'"), '有「只看已忽略」筛选')
+  ok(app.includes("'只看已放行'"), '有「只看已放行」筛选')
+  ok(app.includes('function exposedModelKeys()') && app.includes('对外输出：只放行') && app.includes('对外输出：全部放行'),
+    '面板显示当前是「全部放行」还是「只放行 N 个」')
+  ok(/const hitFilter =[\s\S]{0,220}igFilter === 'ignored'/.test(app), '筛选与搜索叠加（hitSearch && hitFilter）')
+}
+
+// ── 决策页次行：把速度 / 今日用量 / 差价比压进每行下面那一行小字 ──
+{
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const extractFn = (name) => {
+    const start = app.indexOf(name)
+    if (start < 0) return ''
+    const rest = app.slice(start + name.length)
+    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
+    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
+  }
+
+  // ③ 格式化：真跑
+  const decMsText = new Function(`${extractFn('function decMsText')}; return decMsText`)()
+  const decTokensText = new Function(`${extractFn('function decTokensText')}; return decTokensText`)()
+  ok(decMsText(830) === '830ms' && decMsText(1234) === '1.2s' && decMsText(0) === '' && decMsText(null) === '',
+    '毫秒 <1000 写 ms、≥1000 写 s（一位小数）；没有数据返回空串')
+  ok(decTokensText(3400) === '3400' && decTokensText(34000) === '3.4万' && decTokensText(0) === '0',
+    'token <1万 写原数、≥1万 用「万」进位')
+  ok(app.includes('function decTodayUsageIndex()') && /bucket\.day !== today/.test(app) && /usage\?\.buckets/.test(app),
+    '今日用量从已有的 usage.buckets 算一次索引', )
+
+  // ② 降级文案：真跑 decSublineText
+  const tStub = (key, vars) => String(key).replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? vars[k] : m))
+  const decSublineText = new Function('t', `${extractFn('function decSublineText')}; return decSublineText`)(tStub)
+  const full = decSublineText({ ttft: '1.2s', gen: '5.3s', tokens: '3.4万', savePct: '比第 2 名便宜 38%' })
+  ok(full === '首字 1.2s · 生成 5.3s · 今日 3.4万 token · 比第 2 名便宜 38%', '有数据时次行内容完整', full)
+  const noTtft = decSublineText({ ttft: '未测', gen: '', tokens: '', savePct: '' })
+  ok(noTtft.includes('首字 未测') && noTtft.includes('今日 — token') && !noTtft.includes('生成') && !noTtft.includes('便宜'),
+    '没有速度写「未测」、没有用量写「—」、差价比不成立就整段不写', noTtft)
+  ok(app.includes('ttft: decMsText(ttftValue) || (chosen ? t(\'未测\') : \'\')'), '渲染时按同样口径降级（不是硬写「未测」）')
+
+  // ① 次行是单行省略 + title
+  ok(cssNow.includes('.simple-sub'), '样式里有 .simple-sub')
+  const subCss = cssNow.slice(cssNow.indexOf('.simple-sub {'), cssNow.indexOf('.simple-delta { font-size'))
+  ok(/white-space:\s*nowrap/.test(subCss) && /text-overflow:\s*ellipsis/.test(subCss) && /overflow:\s*hidden/.test(subCss),
+    '次行不换行、超出用省略号')
+  ok(/height:\s*16px/.test(subCss) && /font-size:\s*11px/.test(subCss), '次行 11px / 固定 16px 行高（不撑高行）')
+  ok(/<span class="simple-sub" title="\$\{esc\(reasonFull\)\}">\$\{esc\(subline\)\}<\/span>/.test(app),
+    '次行渲染出来了，且 title 放全文（可见被截断时悬停能看到）')
+
+  // ④ scoreExplain 进 title、正文截断 40 字
+  ok(/const explain = String\(chosen\?\.scoreExplain \|\| ''\)\.trim\(\)/.test(app), '读到后端 scoreExplain（为什么选它）')
+  ok(/\$\{explain \? ` · \$\{explain\}` : ''\}/.test(app), 'scoreExplain 拼进 title 的那份全文')
+  ok(app.includes('const reasonShort = reason.length > 40 ? `${reason.slice(0, 40)}…` : reason'),
+    '正文只留前 40 字，超长加省略号')
+  ok(/class="simple-reason" title="\$\{esc\(reasonFull\)\}">\$\{esc\(reasonShort\)\}/.test(app),
+    '正文用截断版、悬停标题用全文（两处同源不漂）')
+
+  // ⑤ 加载路径不发请求：渲染函数体里不能出现 api( 调用
+  {
+    const start = app.indexOf('function renderDecision')
+    const seg = start >= 0 ? app.slice(start, start + 30000) : app.slice(5690, 6300)
+    ok(!/api\(\s*'/.test(seg), '决策页渲染里没有 api( 调用（不为每行单独发请求）')
+    ok(!/await api\(/.test(seg), '也没有 await api(...)（加载路径不阻塞）')
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

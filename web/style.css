@@ -4936,6 +4936,20 @@ body.prov-dragging .drop-zone { display: flex; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 每行下面的次行：速度 / 今日用量 / 差价比。单行、省略号、固定 16px 行高，
+   不许换行也不许撑高行（首屏仍不横向滚动）。 */
+.simple-sub {
+  flex: 0 0 100%;
+  order: 99;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 16px;
+}
 .simple-delta { font-size: 10.5px; margin-left: 4px; white-space: nowrap; }
 .simple-delta.ok { color: var(--ok, #2e9e5b); }
 .simple-delta.warn { color: var(--danger, #d64545); }

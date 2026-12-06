@@ -5026,6 +5026,90 @@ document.addEventListener('visibilitychange', () => {
 // --------------------------------------------------------------- 忽略模型
 
 let ignoredQuery = ''
+// 右栏多选（身份键）、筛选（all/ignored/allowed）、通配输入
+let igChecked = new Set()
+let igFilter = 'all'
+let igGlob = ''
+
+/**
+ * 通配匹配：`*` 代表任意串，其余字符按**字面量**比对（绝不当正则用，用户输 `qwen*` 就是 qwen 开头）。
+ * 大小写不敏感。空模式不命中任何东西。
+ */
+function igGlobMatch(pattern, text) {
+  const raw = String(pattern || '').trim()
+  if (!raw) return false
+  const target = String(text || '')
+  if (!raw.includes('*')) return target.toLowerCase() === raw.toLowerCase()
+  const body = raw
+    .split('*')
+    .map((seg) => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*')
+  return new RegExp(`^${body}$`, 'i').test(target)
+}
+
+/** 通配能命中哪些模型：身份键、展示名、任一写法都算 */
+function igGlobHits(pattern, rows) {
+  return (rows || []).filter(
+    (row) =>
+      igGlobMatch(pattern, row.id) ||
+      igGlobMatch(pattern, row.display) ||
+      (row.names || []).some((name) => igGlobMatch(pattern, name)),
+  )
+}
+
+// ── 决策页次行的三个数字（速度 / 今日用量 / 差价比）──────────────────
+// 全是纯函数，便于单测：格式统一了，同一个数在别处不会长得不一样。
+function decMsText(value) {
+  const ms = Number(value)
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
+function decTokensText(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0) return ''
+  return n < 10000 ? String(Math.round(n)) : `${(n / 10000).toFixed(1)}万`
+}
+
+/**
+ * 今日各「模型 × 站点」的 token 用量：从已有的 usage.buckets 里算一遍，
+ * 整页只算一次（渲染前建索引），**绝不为每一行单独发请求**。
+ */
+function decTodayUsageIndex() {
+  const days = (state.usage?.days || []).filter(Boolean).sort()
+  const today = days[days.length - 1] || ''
+  const map = new Map()
+  if (!today) return map
+  for (const bucket of state.usage?.buckets || []) {
+    if (!bucket || bucket.day !== today) continue
+    const key = `${identityOf(bucket.model)}|${bucket.providerId || ''}`
+    const tokens = Number(bucket.row?.input || 0) + Number(bucket.row?.output || 0)
+    map.set(key, (map.get(key) || 0) + tokens)
+  }
+  return map
+}
+
+/** 一条次行的文字：有就写、没有就降级；差价比不成立时整段不写。 */
+function decSublineText(parts) {
+  const seg = []
+  seg.push(`${t('首字')} ${parts.ttft || t('未测')}`)
+  if (parts.gen) seg.push(`${t('生成')} ${parts.gen}`)
+  seg.push(`${t('今日')} ${parts.tokens || '—'} token`)
+  if (parts.savePct) seg.push(parts.savePct)
+  return seg.join(' · ')
+}
+
+/** 当前「对外放行」的模型身份键；null = 全部放行 */
+function exposedModelKeys() {
+  const ex = state.settings?.gateway?.expose
+  if (!ex || ex.mode !== 'custom') return null
+  return (ex.rules || []).filter((r) => r && r.type === 'model').map((r) => r.modelKey)
+}
+
+function exposeStateText() {
+  const keys = exposedModelKeys()
+  return keys === null ? t('对外输出：全部放行') : t('对外输出：只放行 {n} 个模型', { n: keys.length })
+}
 // 分组名 → 该组下的模型身份键（渲染时登记，供「整组忽略 / 全部显示」用）
 let igGroupNames = new Map()
 // 左栏当前选中的模型组（重画面板后保持选中）
@@ -5112,14 +5196,22 @@ function openIgnoredModels() {
   // 忽略名单里可能存着历史写法（未合并前的名字），统一映射到身份键再比对
   const ignored = new Set((state.settings?.ignoredModels || []).map(identityOf))
   const rows = knownModels()
+  igGlob = String($('#ig-glob')?.value ?? igGlob ?? '')
   const q = ignoredQuery.trim().toLowerCase()
   // 搜索要匹配展示名和它的所有写法
-  const shown = rows.filter(
-    (row) =>
+  const exposedKeys = exposedModelKeys()
+  const exposedSet = exposedKeys ? new Set(exposedKeys.map(identityOf)) : null
+  const shown = rows.filter((row) => {
+    const hitSearch =
       !q ||
       row.display.toLowerCase().includes(q) ||
-      row.names.some((name) => name.toLowerCase().includes(q)),
-  )
+      row.names.some((name) => name.toLowerCase().includes(q))
+    // 筛选与搜索叠加：两个开关只收窄，不替代搜索
+    const hitFilter =
+      igFilter === 'all' ||
+      (igFilter === 'ignored' ? ignored.has(row.id) : Boolean(exposedSet && exposedSet.has(row.id)))
+    return hitSearch && hitFilter
+  })
   const groups = groupModels(shown)
   igGroupNames = new Map(groups.map((g) => [g.key, g.items.map((row) => row.id)]))
   // 搜索后选中的组可能被滤掉：滤没了就回落到未选中（右侧给提示）
@@ -5152,9 +5244,27 @@ function openIgnoredModels() {
       ${t('点左边的模型组，在右边逐个开关：灰「已忽略」不参与比价、决策、探针和网关；橙黄「已显示」在用。')}
       ${exceptionCount > 0 ? `<b>${t('另有 {n} 个单行例外仍在用（在分组弹窗里点过「显示」），点它就能恢复忽略。', { n: exceptionCount })}</b>` : ''}
     </p>
-    <div class="toolbar" style="margin-bottom:8px">
+    <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
       <input id="ig-search" class="search" type="search" placeholder="${t('搜索模型名…')}" value="${esc(ignoredQuery)}" />
-      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: rows.length })}</span>
+      <input id="ig-glob" class="search" type="text" placeholder="${t('通配：qwen* 或 *-preview')}" value="${esc(igGlob)}" style="max-width:180px" />
+      <button class="ghost tiny" data-ig-glob-run>${t('按此通配忽略')}</button>
+      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: rows.length })} · ${esc(exposeStateText())}</span>
+    </div>
+    <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+      ${['all', 'ignored', 'allowed']
+        .map(
+          (key) =>
+            `<button class="ghost tiny${igFilter === key ? ' is-on' : ''}" data-ig-filter="${key}" aria-pressed="${igFilter === key}">${
+              key === 'all' ? t('全部') : key === 'ignored' ? t('只看已忽略') : t('只看已放行')
+            }</button>`,
+        )
+        .join('')}
+      <span class="grow"></span>
+      <span class="hint" style="margin:0" data-ig-checked-count>${t('已勾选 {n} 个', { n: igChecked.size })}</span>
+      <button class="ghost tiny" data-ig-bulk-checked="ignore" ${igChecked.size ? '' : 'disabled'}>${t('忽略所选（{n}）', { n: igChecked.size })}</button>
+      <button class="ghost tiny" data-ig-bulk-checked="show" ${igChecked.size ? '' : 'disabled'}>${t('显示所选（{n}）', { n: igChecked.size })}</button>
+      <button class="ghost tiny" data-act="expose-only-checked" ${igChecked.size ? '' : 'disabled'}>${t('只放行所选（{n}）', { n: igChecked.size })}</button>
+      <button class="ghost tiny" data-act="expose-reset">${t('恢复全部放行')}</button>
     </div>
     <div class="ig-split">
       <div class="ig-pane-left">
@@ -5186,6 +5296,9 @@ function openIgnoredModels() {
             .map(
               (row) => `
             <div class="ig-model-row" title="${esc(row.names.join(' / '))}">
+              <input type="checkbox" class="ig-check" data-ig-check="${esc(row.id)}" ${
+                igChecked.has(row.id) ? 'checked' : ''
+              } aria-label="${esc(t('选中 {name}', { name: row.display }))}" />
               <span class="mono">${esc(row.display)}${
                 row.names.length > 1
                   ? ` <span class="badge">${t('合并 {n} 种写法', { n: row.names.length })}</span>`
@@ -5222,6 +5335,103 @@ async function bulkIgnoreGroup(key, ignore) {
     )
   } catch (error) {
     toast(String(error), true)
+  }
+}
+
+/**
+ * 批量操作：勾选的模型一次忽略/恢复。
+ * 模型一多，逐个点开关就是折磨（用户原话「好几十个模型，一个个点进去能累死」）。
+ */
+async function bulkIgnoreChecked(ignore) {
+  const ids = [...igChecked]
+  if (!ids.length) return
+  const rows = knownModels().filter((row) => igChecked.has(row.id))
+  const names = rows.map((row) => row.display)
+  const preview = names.slice(0, 6).join('、') + (names.length > 6 ? ' 等' : '')
+  if (!confirm(
+    ignore
+      ? `将忽略 ${ids.length} 个模型：${preview}。\n它们会退出比价、决策、探针和网关。继续？`
+      : `将恢复 ${ids.length} 个模型：${preview}。\n它们会重新参与比价、决策、探针和网关。继续？`,
+  )) return
+  const current = new Set((state.settings?.ignoredModels || []).map(identityOf))
+  for (const id of ids) {
+    if (ignore) current.add(id)
+    else current.delete(id)
+  }
+  try {
+    const body = { ignoredModels: [...current] }
+    if (ignore) body.enforceIgnored = ids
+    state = await api('PATCH', '/api/settings', body)
+    igChecked = new Set()
+    render()
+    openIgnoredModels()
+    toast(ignore ? `已忽略 ${ids.length} 个模型` : `已恢复 ${ids.length} 个模型`)
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), true)
+  }
+}
+
+/** 按通配忽略：先本地试算命中多少个，弹一句确认，绝不盲改 */
+async function ignoreByGlob() {
+  const input = $('#ig-glob')
+  const pattern = String((input && input.value) || igGlob || '').trim()
+  igGlob = pattern
+  if (!pattern) {
+    toast('先填一个通配，例如 qwen* 或 *-preview', true)
+    return
+  }
+  const rows = knownModels()
+  const hits = igGlobHits(pattern, rows)
+  if (!hits.length) {
+    toast(`「${pattern}」没有命中任何模型，什么都没改`, true)
+    return
+  }
+  const names = hits.map((row) => row.display)
+  const preview = names.slice(0, 6).join('、') + (names.length > 6 ? ` 等 ${names.length} 个` : '')
+  if (!confirm(`「${pattern}」将忽略 ${hits.length} 个模型：${preview}。\n它们会退出比价、决策、探针和网关。继续？`)) return
+  const current = new Set((state.settings?.ignoredModels || []).map(identityOf))
+  const ids = hits.map((row) => row.id)
+  for (const id of ids) current.add(id)
+  try {
+    state = await api('PATCH', '/api/settings', { ignoredModels: [...current], enforceIgnored: ids })
+    igChecked = new Set()
+    render()
+    openIgnoredModels()
+    toast(`已按「${pattern}」忽略 ${ids.length} 个模型`)
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), true)
+  }
+}
+
+/** 只放行勾选的模型（对外输出白名单）；不动路由与计费 */
+async function exposeOnlyChecked() {
+  const ids = [...igChecked]
+  if (!ids.length) return
+  const names = knownModels().filter((row) => igChecked.has(row.id)).map((row) => row.display)
+  if (!confirm(`只对外放行 ${ids.length} 个模型：${names.slice(0, 6).join('、')}${names.length > 6 ? ' 等' : ''}。\n外部 /v1/models 将只看到这些；路由、计费不变。继续？`)) return
+  try {
+    state = await api('PUT', '/api/gateway/expose', {
+      mode: 'custom',
+      rules: ids.map((modelKey) => ({ type: 'model', modelKey })),
+    })
+    render()
+    openIgnoredModels()
+    toast(`已只放行 ${ids.length} 个模型`)
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), true)
+  }
+}
+
+/** 恢复全部放行 */
+async function exposeReset() {
+  if (!confirm('恢复「全部放行」？外部 /v1/models 会重新看到所有模型。')) return
+  try {
+    state = await api('PUT', '/api/gateway/expose', { mode: 'all', rules: [] })
+    render()
+    openIgnoredModels()
+    toast('已恢复全部放行')
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), true)
   }
 }
 
@@ -5748,6 +5958,8 @@ function renderDecision() {
     // 展开后的表里，或压进状态下面那行小字，不占主行位置。
     if (simple) {
       const chosen = decision.candidates.find((c) => c.offerId === decision.chosenOfferId) || null
+      // 今日用量：整页一次索引（不发请求），下面每行只是查表
+      const todayUsage = decTodayUsageIndex()
       const okCount = decision.candidates.filter((c) => c.admission?.ok !== false).length
       const stale = chosen?.status === 'stale'
       const tags = chosen ? statusBadges(chosen.tags, { blocked: chosen.blocked || chosen.pendingRecovery }) : ''
@@ -5774,14 +5986,15 @@ function renderDecision() {
       const chosenEff = chosen && chosen.effective !== null && chosen.effective !== undefined ? chosen.effective : null
       const isCheapest = Boolean(chosenEff !== null && cheapest && Math.abs(chosenEff - cheapest.effective) < 1e-9)
       const secondBest = admitted.find((c) => c.offerId !== (isCheapest ? chosen.offerId : cheapest?.offerId)) || null
-      let saveHtml = ''
+      // 差价比不再单独挂徽章：它属于「次行那串数字」，主行只留价格与有效成本
+      let savePctText = ''
       if (chosenEff !== null) {
         if (isCheapest && secondBest && secondBest.effective > 0) {
           const pct = Math.round((1 - chosenEff / secondBest.effective) * 100)
-          if (pct > 0) saveHtml = `<span class="simple-delta ok">${t('比第 2 名便宜 {pct}%', { pct })}</span>`
+          if (pct > 0) savePctText = t('比第 2 名便宜 {pct}%', { pct })
         } else if (!isCheapest && cheapest && cheapest.effective > 0) {
           const pct = Math.round((chosenEff / cheapest.effective - 1) * 100)
-          if (pct > 0) saveHtml = `<span class="simple-delta warn">${t('不是最低价，比最低贵 {pct}%', { pct })}</span>`
+          if (pct > 0) savePctText = t('不是最低价，比最低贵 {pct}%', { pct })
         }
       }
       // 一行原因：状态原因优先，没有就退回「为什么是它」；再挂上首字与候选数。
@@ -5798,9 +6011,30 @@ function renderDecision() {
           : '—'
       // 行的可见文本与 title 用**同一个字符串**：小字被 ellipsis 截掉时，
       // 悬停看到的必须是同一句话，不能另拼一份（否则两处会漂）
+      // 「为什么选它」（后端 scoreExplain）不再占正文：它太细，塞进 title，正文只留前 40 字
+      const explain = String(chosen?.scoreExplain || '').trim()
       const reasonFull = chosen
-        ? `${reason} · ${t('首字')} ${ttftPlain} · ${t('{ok}/{n} 条可用', { ok: okCount, n: decision.candidates.length })}`
+        ? `${reason} · ${t('首字')} ${ttftPlain} · ${t('{ok}/{n} 条可用', { ok: okCount, n: decision.candidates.length })}${explain ? ` · ${explain}` : ''}`
         : reason
+      const reasonShort = reason.length > 40 ? `${reason.slice(0, 40)}…` : reason
+      // 次行三个数字：速度 / 今日用量 / 差价比（缺数据各有降级文案，差价比不成立就整段不写）
+      const modelAgg =
+        (state.usage?.byModel || {})[identityOf(decision.modelKey)] ||
+        (state.usage?.byModel || {})[decision.modelKey] ||
+        {}
+      const ttftValue = chosen
+        ? [chosen.speedInfo?.ms, chosen.realTtftMs, chosen.ttftMs].find((v) => Number.isFinite(v) && v > 0) || null
+        : null
+      const genRaw =
+        Number.isFinite(modelAgg.avgLatencyMs) && Number.isFinite(modelAgg.avgTtftMs)
+          ? modelAgg.avgLatencyMs - modelAgg.avgTtftMs
+          : modelAgg.avgLatencyMs
+      const subline = decSublineText({
+        ttft: decMsText(ttftValue) || (chosen ? t('未测') : ''),
+        gen: decMsText(genRaw),
+        tokens: decTokensText(todayUsage.get(`${identityOf(decision.modelKey)}|${chosen?.providerId || ''}`)),
+        savePct: savePctText,
+      })
       return `
       <div class="table-wrap simple-wrap" data-model="${esc(decision.modelKey)}">
         <button class="simple-row${isCollapsed ? '' : ' open'}" data-act="toggle-panel" data-panel="${esc(panelKey)}"
@@ -5812,10 +6046,11 @@ function renderDecision() {
             <span class="simple-where">${where}</span>
           </span>
           <span class="simple-metric"><i>${t('价格')}</i><b class="num">${listPrice}${baseBasisChipHtml(chosen?.baseBasis)}</b></span>
-          <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b>${saveHtml}</span>
+          <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b></span>
           <span class="simple-status"><span class="simple-badges">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
-            <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonFull)}</span>
+            <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonShort)}</span>
           </span>
+          <span class="simple-sub" title="${esc(reasonFull)}">${esc(subline)}</span>
         </button>
         ${isCollapsed ? '' : `
         <table>
@@ -13734,8 +13969,53 @@ document.addEventListener('click', (event) => {
   const bulk = event.target.closest?.('[data-ig-bulk]')
   if (bulk) {
     void bulkIgnoreGroup(bulk.dataset.group, bulk.dataset.igBulk === 'ignore')
+    return
+  }
+  // 只看已忽略 / 只看已放行 / 全部（与搜索叠加）
+  const filterBtn = event.target.closest?.('[data-ig-filter]')
+  if (filterBtn) {
+    igFilter = filterBtn.dataset.igFilter || 'all'
+    openIgnoredModels()
+    return
+  }
+  // 按通配忽略：先本地试算再确认
+  if (event.target.closest?.('[data-ig-glob-run]')) {
+    void ignoreByGlob()
+    return
+  }
+  // 勾选的批量忽略 / 恢复
+  const checkedBulk = event.target.closest?.('[data-ig-bulk-checked]')
+  if (checkedBulk) {
+    void bulkIgnoreChecked(checkedBulk.dataset.igBulkChecked === 'ignore')
+    return
+  }
+  if (event.target.closest?.('[data-act="expose-only-checked"]')) {
+    void exposeOnlyChecked()
+    return
+  }
+  if (event.target.closest?.('[data-act="expose-reset"]')) {
+    void exposeReset()
+    return
   }
 }, true)
+
+// 勾选框：变化时记住，并就地更新「已勾选 N / 按钮可用态」，不重画整块（免得滚动位置乱跳）
+document.addEventListener('change', (event) => {
+  const box = event.target.closest?.('[data-ig-check]')
+  if (!box) return
+  const id = box.dataset.igCheck
+  if (box.checked) igChecked.add(id)
+  else igChecked.delete(id)
+  const n = igChecked.size
+  const sheet = $('#prov-modal-body')
+  if (!sheet) return
+  sheet.querySelectorAll('[data-ig-bulk-checked], [data-act="expose-only-checked"]').forEach((btn) => {
+    btn.disabled = n === 0
+    btn.textContent = String(btn.textContent).replace(/（\d+）/, `（${n}）`)
+  })
+  const counter = sheet.querySelector('[data-ig-checked-count]')
+  if (counter) counter.textContent = `已勾选 ${n} 个`
+})
 
 // ---------------------------------------------------------- 全局搜索
 //
