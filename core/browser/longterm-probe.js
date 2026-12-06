@@ -144,22 +144,21 @@ export async function probeLongTerm(providerId, options = {}) {
 
 /** 依据证据判档：证据优先于「推导」。 */
 export function grade(provider, evidence, hasLogin, hasRefresh) {
+  // 顺序即优先级：越靠前的证据越「确定能自助续期」。
+  // 关键：Chrome 登录态有效必须排在「只有 refresh」之前——浏览器那份令牌能用就代表
+  // 能静默同步，不该因为 refresh 探测失败就把它降成半自动（实测踩过）。
   if (evidence.login === 'ok') return { tier: 'auto', reason: '账号密码可自动重登（已实测）' }
   if (evidence.login === 'captcha') return { tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站' }
-  if (evidence.refresh === 'ok') {
-    return hasLogin
-      ? { tier: 'auto', reason: 'refresh 正常，账号密码可自动重登' }
-      : { tier: 'conditional', reason: '只测到 refresh 正常，没有账号密码——refresh 失效后需手动' }
-  }
   if (hasLogin) return { tier: 'auto', reason: '有账号密码，可自动重登（未实测）' }
-  if (hasRefresh) return { tier: 'conditional', reason: '只存了 refresh_token，且本次探测失败' }
-  if (evidence.browser === 'found-valid') {
-    return { tier: 'auto', reason: 'Chrome 登录态有效，可静默同步' }
-  }
+  if (evidence.browser === 'found-valid') return { tier: 'auto', reason: 'Chrome 登录态有效，可静默同步' }
   if (evidence.browser === 'unknown') {
     // 超时/限流导致的「没验证成」：不降级误伤，标明未验证
     return { tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）' }
   }
+  if (evidence.refresh === 'ok') {
+    return { tier: 'conditional', reason: '只测到 refresh 正常，没有账号密码——refresh 失效后需手动' }
+  }
+  if (hasRefresh) return { tier: 'conditional', reason: '只存了 refresh_token，且本次探测失败' }
   if (evidence.browser === 'found-invalid') {
     return { tier: 'manual', reason: 'Chrome 登录态已失效，请重新登录该站' }
   }

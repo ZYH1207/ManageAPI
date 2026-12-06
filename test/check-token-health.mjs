@@ -10,7 +10,7 @@
  */
 import http from 'node:http'
 import { createServer } from 'node:net'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -325,6 +325,9 @@ try {
       ['浏览器登录态已失效(无凭据)', { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
       ['浏览器登录态已失效(有账号)', { browser: 'found-invalid', refresh: 'n/a', login: 'untested' }, true, false, 'auto'],
       ['校验超时/限流', { browser: 'unknown', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
+      // 顺序回归：Chrome 登录态有效必须压过「只有 refresh」
+      ['登录态有效 + refresh 失败(有refresh无账号)', { browser: 'found-valid', refresh: 'fail', login: 'n/a' }, false, true, 'auto'],
+      ['登录态有效 + 无 refresh', { browser: 'found-valid', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
     ]
     for (const [name, evidence, hasLogin, hasRefresh, tier] of cases) {
       const got = grade({}, evidence, hasLogin, hasRefresh)
@@ -336,6 +339,14 @@ try {
     if (withProbe.longTerm.tier === 'manual' && withProbe.longTermProbe && withProbe.longTermProbe.evidence.login === 'captcha') {
       console.log('  ✓ 探测结果优先于推导，并带出证据')
     } else { failed += 1; console.log(`  ✗ probe 优先级 — ${JSON.stringify(withProbe.longTerm)}`) }
+    // B（只测 refresh）与 C（autoRelogin）必须共用同一把锁，否则并发会抢掉单次 refresh_token
+    {
+      const src = await readFile(new URL('../core/model/inventory.js', import.meta.url), 'utf8')
+      const probeLock = /tokenProbes\.has\(providerId\)/.test(src)
+      const reloginLock = /tokenProbes\?\.has\(providerId\)/.test(src)
+      if (probeLock && reloginLock) console.log('  ✓ 续期探测与自动重登共用 tokenProbes 锁（不会并发抢 refresh_token）')
+      else { failed += 1; console.log('  ✗ 锁未共用') }
+    }
     if (!JSON.stringify(withProbe).includes('secret')) console.log('  ✓ probe 不泄漏令牌')
     else { failed += 1; console.log('  ✗ probe 泄漏令牌') }
   }
