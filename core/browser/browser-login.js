@@ -441,6 +441,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     : (Number.isFinite(envWait) && envWait > 0 ? envWait : 300000)
   ;(async () => {
     const deadline = Date.now() + waitMs
+    try { options.logger?.info?.('[后台登录] 接管开始', { waitMs }) } catch { /* ignore */ }
     try {
       while (Date.now() < deadline) {
         let found = null
@@ -464,6 +465,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           })
           break
         }
+        try { options.logger?.info?.('[后台登录] 接管轮询', { leftMs: deadline - Date.now() }) } catch { /* ignore */ }
         await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
       }
     } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
@@ -485,6 +487,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           })
         }
       } catch { /* 抓不到现场也不影响关窗 */ }
+      try { options.logger?.info?.('[后台登录] 接管结束，关闭窗口') } catch { /* ignore */ }
       try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
       handoffs.delete(providerId)
     }
