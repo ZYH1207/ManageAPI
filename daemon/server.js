@@ -431,7 +431,12 @@ async function buildState({ light = false } = {}) {
   // 不靠渲染层过滤——漏一个分支就会污染「最便宜」的结论。
   // 已下线（delistedAt 有值）的供给保留在库里，但不参与任何展示与路由
   // 已下线 / 被暂停 / 被忽略的过滤收口在 inv.routeableOffers，探针目标也用同一份
-  const liveOffers = inv.routeableOffers(db)
+  // 分组本地别名：只影响展示。`group` 一律保留站点原名——别名不是键，
+  // 判档/决策/版本判定/Key 分组/expose 全都继续吃原始 group。
+  const liveOffers = inv.routeableOffers(db).map((o) => ({
+    ...o,
+    groupAlias: inv.resolveGroupAlias(db.settings, o.providerId, o.group),
+  }))
   const { paid: paidOffers, free: freeOffers } = splitOffers(liveOffers, benchmarks)
 
   // 「站点卡上点开分组看模型」用的台账：providerId → 分组名 → 模型清单。
@@ -1753,6 +1758,10 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
       db.settings.fx = fx
       db.settings.fxUsdCny = fx.rates.CNY
     }
+    // 分组别名（整体替换）：只影响展示，不写回 offer.group
+    if (ctx.body.groupAliases !== undefined) {
+      db.settings.groupAliases = inv.sanitizeGroupAliases(ctx.body.groupAliases)
+    }
     if (ctx.body.modelOverrides !== undefined) {
       // 只影响展示/声明，不碰路由与计费；非法值在清洗时丢弃而不是整单拒绝
       if (ctx.body.modelOverrides !== null && (typeof ctx.body.modelOverrides !== 'object' || Array.isArray(ctx.body.modelOverrides))) {
@@ -2369,6 +2378,23 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-kind$/, async (ctx) => {
   return {
     ...(await buildState()),
     kindResult: { kind: detected.kind, evidence: detected.evidence },
+  }
+})
+
+/**
+ * 给某个站点的某个分组起本地别名（`alias` 传空串/null 即清除）。
+ *
+ * 用户要求：「导入进来之后，分组的名称我就能自己自由编辑，不受原版的分组名称影响。」
+ * 只改展示——`group` 原值一个字都不动，内部判定继续用它。
+ */
+route('PUT', /^\/api\/providers\/([\w-]+)\/group-alias$/, async (ctx) => {
+  const group = String(ctx.body?.group || '').trim()
+  const alias = ctx.body?.alias === undefined ? null : ctx.body.alias
+  try {
+    const result = await inv.setGroupAlias(ctx.params[0], group, alias)
+    return { ...result, state: buildState() }
+  } catch (error) {
+    throw new HttpError(400, error && error.message ? error.message : String(error))
   }
 })
 

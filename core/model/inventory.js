@@ -2037,6 +2037,69 @@ export function modelMergeView(db, official = null) {
   }
 }
 
+// ---------------------------------------------------------- 分组本地别名
+
+/**
+ * 分组别名的键：`<providerId>::<原始分组名>`。
+ *
+ * 为什么按 provider 分开：不同站可能都有叫「默认」的分组，但用户想给它们
+ * 起不同的名字；按站分开才不会串味。
+ */
+export function groupAliasKey(providerId, group) {
+  return `${String(providerId || '')}::${normalizeGroup(String(group || ''))}`
+}
+
+/**
+ * 取一个分组的本地别名（没有就返回 null）。
+ *
+ * **只用于展示**。判档、决策打分、版本判定、Key 分组选择、expose 的 group 规则
+ * 一律继续用原始 `group` —— 别名是文案，不是键。谁拿它去做 key 迟早出问题。
+ */
+export function resolveGroupAlias(settings, providerId, group) {
+  const map = (settings && settings.groupAliases) || null
+  if (!map || !providerId || !group) return null
+  const hit = map[groupAliasKey(providerId, group)]
+  return hit ? String(hit) : null
+}
+
+/** 设置（alias 非空）或清除（空/null）一个分组的别名；不存在的站/分组直接报错，不写库。 */
+export async function setGroupAlias(providerId, group, alias) {
+  const name = normalizeGroup(String(group || ''))
+  if (!providerId) throw new Error('缺少站点')
+  if (!name) throw new Error('缺少分组名')
+  const db0 = await readDb()
+  const provider = (db0.providers || []).find((p) => p && p.id === providerId)
+  if (!provider) throw new Error('站点不存在')
+  // 分组必须该站真的出现过，否则别名永远显示不出来（也会让人以为设置没生效）
+  const exists = (db0.offers || []).some((o) => o && o.providerId === providerId && normalizeGroup(o.group || '') === name)
+    || (db0.credentials || []).some((c) => c && c.providerId === providerId && normalizeGroup(c.group || '') === name)
+  if (!exists) throw new Error(`这个站点没有分组「${name}」`)
+  const key = groupAliasKey(providerId, name)
+  const clean = alias === null || alias === undefined ? '' : String(alias).trim()
+  let updated = 0
+  await mutate((db) => {
+    const map = { ...(db.settings.groupAliases || {}) }
+    if (!clean) delete map[key]
+    else map[key] = clean.slice(0, 60)
+    db.settings.groupAliases = map
+    updated = 1
+  })
+  return { ok: true, providerId, group: name, alias: clean ? clean.slice(0, 60) : null }
+}
+
+/** 整体替换别名表（PATCH /api/settings 用）：非对象、非法值一律丢弃，不整单拒绝。 */
+export function sanitizeGroupAliases(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
+  const out = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof key !== 'string' || !key.includes('::')) continue
+    const alias = value === null || value === undefined ? '' : String(value).trim()
+    if (!alias) continue
+    out[key.slice(0, 200)] = alias.slice(0, 60)
+  }
+  return out
+}
+
 // --------------------------------------------------------------- 手动排序
 
 /**
