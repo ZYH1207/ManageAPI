@@ -779,6 +779,11 @@ async function copyWithFeedback(text, okMessage, boxTitle = '手动复制') {
 
 /** 账号登录的硬超时：站点挂住时按钮不能永远转圈，20 秒就放弃并说明原因 */
 const LOGIN_REQUEST_TIMEOUT_MS = 20000
+/** 「打开站点完成验证并自动导入」：每 2 秒读一次是否已经抓到新令牌，最多等 3 分钟 */
+const CAPTURE_POLL_MS = 2000
+const CAPTURE_MAX_WAIT_MS = 180000
+/** 触发这一次捕获的超时：后端只是「开浏览器 + 开始盯」，不该慢；慢了也照样继续轮询 */
+const CAPTURE_START_TIMEOUT_MS = 15000
 
 /**
  * options.timeoutMs：给这一条请求加硬超时（AbortController）。
@@ -3203,6 +3208,142 @@ function closeLongTermModal() {
   if (modal) modal.hidden = true
 }
 
+/**
+ * 「打开站点完成验证并自动导入」用的令牌指纹：只比「变了没」，
+ * 绝不把令牌本身带进前端比较、界面或日志。
+ */
+function captureLoginFingerprint(p) {
+  if (!p) return ''
+  return [p.adminTokenTail || '', p.adminTokenExpiresAt || '', p.tokenRenewedAt || '', p.adminTokenSource || ''].join('|')
+}
+
+function setCaptureLoginStatus(text, tone = '') {
+  const box = $('#capture-login-status')
+  if (!box) return
+  box.hidden = !text
+  box.textContent = text || ''
+  box.style.color = tone === 'bad' ? 'var(--danger)'
+    : tone === 'ok' ? 'var(--accent)'
+      : tone === 'warn' ? 'var(--manual)' : 'var(--muted)'
+}
+
+/**
+ * 问一次「抓到了没」：
+ * 1) 优先问后端状态端点（capture-login/status），这是唯一的权威口径；
+ * 2) 后端还没这个端点时退回 /api/state，比令牌指纹变了没有——
+ *    后端抓到会写进 db，指纹一变就说明抓到了。
+ * allowStateFallback 为 false 时只问状态端点（/api/state 比较重，别每 2 秒拉一次）。
+ */
+async function pollCaptureLogin(providerId, baseline, allowStateFallback = true) {
+  try {
+    const status = await api('GET', `/api/providers/${providerId}/capture-login/status`, null, null, { timeoutMs: 5000 })
+    if (status && typeof status.phase === 'string') return status
+  } catch {
+    // 端点不存在 / 超时：走下面的兜底，不把内部错误抛给用户
+  }
+  if (!allowStateFallback) return { phase: 'waiting' }
+  const next = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+  if (!next) return { phase: 'waiting' }
+  state = next
+  const provider = (state.providers || []).find((p) => p.id === providerId)
+  if (!provider) return { phase: 'waiting' }
+  return captureLoginFingerprint(provider) !== baseline
+    ? { phase: 'captured', provider }
+    : { phase: 'waiting', provider }
+}
+
+/**
+ * 一键验证捕获：开浏览器 → 你在浏览器里过人机验证并登录 → 读到新令牌自动导入并跑一次续期链。
+ * 三态都要落到界面上（waiting / captured / timeout），且**无论哪条路径走出按钮都恢复**。
+ * 关掉弹窗即视为取消：不再等、也不再写。
+ */
+async function runCaptureLogin(providerId, button) {
+  if (!providerId || (button && button.disabled)) return
+  const provider = (state.providers || []).find((p) => p.id === providerId)
+  const baseline = captureLoginFingerprint(provider)
+  const originalLabel = button ? button.textContent : ''
+  if (button) {
+    button.disabled = true
+    button.classList.add('is-busy')
+    button.textContent = '等待你在浏览器完成验证…'
+  }
+  const startedAt = Date.now()
+  let phase = null
+  let chain = null
+  try {
+    setCaptureLoginStatus('已请求打开站点登录页：请在浏览器里完成人机验证并登录，最多等 3 分钟。', 'warn')
+    try {
+      const started = await api('POST', `/api/providers/${providerId}/capture-login`, {}, null, { timeoutMs: CAPTURE_START_TIMEOUT_MS })
+      if (started?.phase === 'captured') {
+        phase = 'captured'
+        chain = started.chain || null
+      } else if (started?.phase === 'timeout') {
+        phase = 'timeout'
+      }
+    } catch (error) {
+      // 端点不存在要说清楚，别让用户守着永远不会来的结果
+      if (error?.status === 404) {
+        throw new Error('当前网关还没有「打开站点完成验证」这个能力（升级网关后可用）；可以先用上方「验证并导入登录凭据」粘贴登录响应。')
+      }
+      // 触发那一步超时不算失败：后端可能还在盯，继续用状态轮询兜
+      if (!error?.timeout) throw error
+    }
+    let tick = 0
+    while (!phase) {
+      if (Date.now() - startedAt >= CAPTURE_MAX_WAIT_MS) {
+        phase = 'timeout'
+        break
+      }
+      if ($('#login-modal')?.hidden) {
+        phase = 'cancelled'
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, CAPTURE_POLL_MS))
+      tick += 1
+      if ($('#login-modal')?.hidden) {
+        phase = 'cancelled'
+        break
+      }
+      // 每 3 个 tick（约 6 秒）才允许回退拉一次 /api/state
+      const poll = await pollCaptureLogin(providerId, baseline, tick % 3 === 1)
+      if (poll?.chain) chain = poll.chain
+      if (poll?.phase === 'captured') phase = 'captured'
+      else if (poll?.phase === 'timeout') phase = 'timeout'
+      if (!phase) {
+        const waited = Math.round((Date.now() - startedAt) / 1000)
+        setCaptureLoginStatus(`等待你在浏览器里完成验证并登录…已等 ${waited} 秒（最多 3 分钟）。`, 'warn')
+      }
+    }
+    if (phase === 'captured') {
+      const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
+      if (fresh) state = fresh
+      // 后端没顺手给链就补跑一次：档位/到期要当场更新，不能等下一次调度
+      if (!chain) {
+        chain = await api('POST', `/api/providers/${providerId}/renew-chain`, {}, null, { timeoutMs: 60000 }).catch(() => null)
+        if (chain && chain.state) state = chain.state
+      }
+      render()
+      const badge = longTermBadge((state.providers || []).find((p) => p.id === providerId) || {})
+      const summary = chain ? renewChainSummary(chain) : ''
+      setCaptureLoginStatus(`已抓到浏览器里的新令牌并自动导入；当前档位：${badge.label}${summary ? `；续期链：${summary}` : ''}`, 'ok')
+      toast(`已抓到新令牌并自动导入${summary ? ` · ${summary}` : ''}`)
+    } else if (phase === 'timeout') {
+      setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。', 'bad')
+      toast('没读到新令牌，可以稍后重试', true)
+    } else if (phase === 'cancelled') {
+      setCaptureLoginStatus('已取消等待：不再读浏览器登录态。', '')
+    }
+  } catch (error) {
+    setCaptureLoginStatus(error.message, 'bad')
+  } finally {
+    if (button) {
+      button.disabled = false
+      button.classList.remove('is-busy')
+      button.textContent = originalLabel
+    }
+  }
+}
+
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
@@ -3228,6 +3369,8 @@ function openLoginModal(providerId) {
   $('#browser-login-site-link').href = $('#token-site-link').href
   $('#token-login-error').hidden = true
   $('#token-login-error').textContent = ''
+  // 换站/重开弹窗时，上一次捕获的进度别留在新站的界面上
+  setCaptureLoginStatus('')
   const sessionForm = $('#form-import-session')
   sessionForm.hidden = !['sub2api', 'unknown'].includes(provider?.kind)
   sessionForm.style.display = sessionForm.hidden ? 'none' : 'grid'
@@ -11636,6 +11779,13 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'capture-login') {
+    // 长跑（最多 3 分钟），不套 withBusy：runCaptureLogin 自己在 finally 里恢复按钮
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (providerId) await runCaptureLogin(providerId, actionButton)
     return
   }
 

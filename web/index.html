@@ -1095,6 +1095,13 @@
         <form id="form-login" class="grid" style="grid-template-columns:1fr">
           <b>账号登录 · 自动续期</b>
           <p class="hint" style="margin:0 0 8px">Sub2API 优先用官方刷新令牌续期，刷新失效后再重新登录；其他站点在过期后自动重登。有效期由站点决定。凭据加密保存在本机，仅发送到该站点完成登录。</p>
+          <div id="capture-login-block" style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <span class="hint" style="margin:0">站点要人机验证、账号密码登不进去？用浏览器登录一次，读到新令牌会自动导入。</span>
+              <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
+            </div>
+            <div class="hint" id="capture-login-status" role="status" hidden></div>
+          </div>
           <label>账号（邮箱或用户名）
             <input name="user" required autocomplete="off" />
           </label>
