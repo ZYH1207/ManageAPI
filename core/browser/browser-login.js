@@ -378,9 +378,20 @@ export async function ensureLoginForm(cdp, { timeoutMs = 30000, intervalMs = 500
 }
 
 /** 在页面里填账号密码并提交。用原生 setter + input 事件，Vue/React 的 v-model 才认。 */
-function fillScript(user, password) {
+/**
+ * 密码框现在是不是空的（且表单存在）。
+ * 交人接管时用它决定要不要补填——用户自己打进去的字绝不能覆盖。
+ */
+export const PASSWORD_EMPTY_SCRIPT = `(() => {
+  const pass = document.querySelector('input[type="password"]');
+  if (!pass) return JSON.stringify({ present: false, empty: false });
+  return JSON.stringify({ present: true, empty: String(pass.value || '').length === 0 });
+})()`
+
+function fillScript(user, password, { submit = true } = {}) {
   const u = JSON.stringify(String(user))
   const p = JSON.stringify(String(password))
+  const wantSubmit = submit ? 'true' : 'false'
   return `(() => {
     const setValue = (el, v) => {
       const setter = Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value').set;
@@ -404,6 +415,8 @@ function fillScript(user, password) {
     if (!user || !pass) return JSON.stringify({ ok: false, reason: '找不到账号/密码输入框' });
     setValue(user, ${u});
     setValue(pass, ${p});
+    // 接管期补填只填不点提交：验证码还没过就提交会让站点当场判失败
+    if (!${wantSubmit}) return JSON.stringify({ ok: true, submitted: false });
     const submit = document.querySelector('form button[type="submit"], button[type="submit"]')
       || [...document.querySelectorAll('button, [role="button"], input[type="submit"]')]
         .find((b) => /登录|登入|sign\s*in|log\s*in/i.test((b.innerText || b.value || '').trim()));
@@ -530,6 +543,20 @@ async function realDriver(context) {
       },
       async readUrl() {
         try { const raw = await cdp.evaluate(WIDE_READ); return raw ? JSON.parse(raw).url : '' } catch { return '' }
+      },
+      async passwordEmpty() {
+        try {
+          const raw = await cdp.evaluate(PASSWORD_EMPTY_SCRIPT)
+          const state = raw ? JSON.parse(raw) : null
+          return Boolean(state && state.present && state.empty)
+        } catch { return false }
+      },
+      async fillOnly(user, password) {
+        try {
+          const raw = await cdp.evaluate(fillScript(user, password, { submit: false }))
+          const parsed = raw ? JSON.parse(raw) : null
+          return { ok: Boolean(parsed && parsed.ok) }
+        } catch { return { ok: false } }
       },
       async fillAndSubmit(user, password) {
         const raw = await cdp.evaluate(fillScript(user, password))
@@ -678,6 +705,10 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     const maxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
     let submitTries = 0
     let lastCheck = 0
+    // 交人之后持续补填账号密码：站点 SPA 常把表单重渲染成空框（用户实测「怎么还让我输密码」），
+    // 只要框是空的、而我们手里有凭据，就再填一次；用户自己打的字绝不覆盖。
+    let fillTries = 0
+    const maxFillTries = Number(process.env.MANAGE_API_REFILL_RETRIES) > 0 ? Number(process.env.MANAGE_API_REFILL_RETRIES) : 5
     // 抓到令牌后要标记：finally 里不许再写失败现场（截图/URL/文本），
     // 否则记录会变成 phase=captured 却挂着「请先完成人机检验」的旧页面文本（实测踩过）
     let captured = false
@@ -687,6 +718,17 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
         // 用户点「取消」：立刻停轮询，不再写任何令牌/成功记录
         if (aborts.get(providerId)?.cancelled) { cancelled = true; break }
         throwIfCancelled(providerId)
+        // 密码框被站点重渲染成空 → 再填一次（只填不提交，免得验证码没过就被打回）
+        if (fillTries < maxFillTries) {
+          const cred = options.__credential || null
+          try {
+            if (cred && cred.user && cred.password && (await driver.passwordEmpty?.())) {
+              const filled = await driver.fillOnly?.(cred.user, cred.password)
+              fillTries += 1
+              try { options.logger?.info?.('[后台登录] 补填账号密码', { round: fillTries, ok: Boolean(filled && filled.ok) }) } catch { /* ignore */ }
+            }
+          } catch { /* 补填失败不影响主循环 */ }
+        }
         // 验证码通过后自动补点提交（人工只负责过验证，不必再自己点登录）
         if (submitTries < maxRetries && Date.now() - lastCheck >= retryMs) {
           lastCheck = Date.now()

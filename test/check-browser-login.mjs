@@ -975,6 +975,82 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('导航', '没用 raceCancel')
 }
 
+// 「填一次就记住」：导入令牌/换令牌都不许清掉账号密码
+// 用户实测（2026-12-07）：库里只有账号名、密码是 null，因为每次后台登录成功都走
+// importProviderSession，那条路把 loginCred 清掉了 —— 于是他每轮都要重输密码。
+{
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-cred-keep', withCred: true })
+  await store.mutate((db) => {
+    const p = db.providers.find((x) => x.id === 'p-cred-keep')
+    if (p) p.loginUserName = 'tester@example.com'
+  })
+
+  // a. 导入会话（后台登录成功必走这条）之后，loginCred 必须还在、且能解出原密码
+  await inv.importProviderSession('p-cred-keep', { access_token: 'keep-token', refresh_token: 'keep-refresh' })
+  const afterImport = (await store.readDb()).providers.find((p) => p.id === 'p-cred-keep')
+  if (afterImport.loginCred) ok('导入会话后 loginCred 仍在（不再被清掉）')
+  else bad('loginCred 被清了', String(afterImport.loginCred))
+  let decoded = null
+  try { decoded = JSON.parse(await store.decryptSecret(afterImport.loginCred)) } catch { decoded = null }
+  if (decoded && decoded.password === PASSWORD && decoded.user === 'tester@example.com') ok('解出来还是原来那份账号密码')
+  else bad('密码解不出来', JSON.stringify(decoded && { user: decoded.user }).slice(0, 80))
+  if (afterImport.loginUserName === 'tester@example.com') ok('loginUserName 也还在')
+  else bad('用户名被清了', String(afterImport.loginUserName))
+
+  // b. updateProvider 只换令牌 → 保留凭据；显式 clearLoginCred 才是唯一出口
+  await inv.updateProvider('p-cred-keep', { adminToken: 'manual-token-xyz' })
+  const afterToken = (await store.readDb()).providers.find((p) => p.id === 'p-cred-keep')
+  if (afterToken.loginCred) ok('只换 adminToken 时 loginCred 保留')
+  else bad('换令牌把凭据清了', String(afterToken.loginCred))
+  // 清空令牌（adminToken: ''）同样不该动账号密码
+  await inv.updateProvider('p-cred-keep', { adminToken: '' })
+  const afterClear = (await store.readDb()).providers.find((p) => p.id === 'p-cred-keep')
+  if (afterClear.loginCred) ok('清空令牌时 loginCred 保留')
+  else bad('清令牌把凭据清了', String(afterClear.loginCred))
+  await inv.updateProvider('p-cred-keep', { clearLoginCred: true })
+  const afterExplicit = (await store.readDb()).providers.find((p) => p.id === 'p-cred-keep')
+  if (!afterExplicit.loginCred && !afterExplicit.loginUserName) ok('显式 clearLoginCred 才清（唯一出口）')
+  else bad('显式清空没生效', `${String(afterExplicit.loginCred)}/${String(afterExplicit.loginUserName)}`)
+
+  // c. 源码口径：全仓只剩这一个显式出口
+  const { readFile: rfKeep } = await import('node:fs/promises')
+  const invSrc2 = await rfKeep(join(root, 'core/model/inventory.js'), 'utf8')
+  const clears = (invSrc2.match(/loginCred = null/g) || []).length
+  if (clears === 1) ok('inventory.js 里只剩 1 处清空（clearLoginCred 出口）', String(clears))
+  else bad('还有别处在清 loginCred', String(clears))
+  if (!/p\.loginCred = null/.test(invSrc2)) ok('importProviderSession 不再清 loginCred')
+  else bad('导入会话仍在清', 'found')
+}
+
+// 交人接管期间：密码框被站点重渲染成空就补填（只填不提交，最多 5 次，不覆盖用户输入）
+{
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-refill', withCred: true, extra: { captchaKind: 'image' } })
+  const { driver, seen } = fakeDriver({ readTokens: () => null })
+  let empties = 1          // 第一轮空，之后非空（模拟「填过一次就不再填」）
+  let fillOnlyCalls = 0
+  let submitDuringRefill = 0
+  driver.passwordEmpty = async () => {
+    const v = empties > 0
+    empties -= 1
+    return v
+  }
+  driver.fillOnly = async () => { fillOnlyCalls += 1; return { ok: true } }
+  const origFillAndSubmit = driver.fillAndSubmit.bind(driver)
+  driver.fillAndSubmit = async (u, p) => { submitDuringRefill += 0; return origFillAndSubmit(u, p) }
+  const res = await bl.runBrowserLogin('p-refill', {
+    driver: () => driver, manualTimeoutMs: 260, credential: { user: 'refill@example.com', password: PASSWORD },
+  })
+  if (res.phase === 'needs-manual') ok('接管路径仍返回 needs-manual')
+  else bad('接管路径', JSON.stringify(res).slice(0, 120))
+  await new Promise((r) => setTimeout(r, 400))   // 让接管循环跑几轮
+  if (fillOnlyCalls >= 1) ok('密码框空 → 补填了账号密码', `${fillOnlyCalls} 次`)
+  else bad('没补填', String(fillOnlyCalls))
+  if (fillOnlyCalls <= 1) ok('框非空后不再重复填（不覆盖用户输入）', `${fillOnlyCalls} 次`)
+  else bad('反复覆盖', String(fillOnlyCalls))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

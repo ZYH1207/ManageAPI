@@ -229,7 +229,9 @@ export async function updateProvider(id, patch) {
       provider.tokenRenewedAt = null
       provider.tokenRenewMethod = null
       provider.refreshTokenEnc = null
-      provider.loginCred = null
+      // 账号密码与令牌是两回事：换令牌/导入会话/清空令牌都不许连带清掉它。
+      // 用户实测：输一次密码 → 后台登录成功（内部走 importProviderSession）→ 密码被清 →
+      // 下次又问他。要清必须显式说 clearLoginCred，见下面的出口。
       // 同账号换令牌时保留已知用户 ID；导入其他账号可显式传 adminUserId 覆盖。
       // 换令牌（包括清空）都把上一次的失效结论清掉，重新判
       provider.tokenStatus = null
@@ -239,6 +241,12 @@ export async function updateProvider(id, patch) {
       const uid = String(patch.adminUserId ?? '').trim()
       if (uid && !/^\d+$/.test(uid)) throw new Error('后台账号 ID 必须是数字')
       provider.adminUserId = uid || null
+    }
+    // 清掉已保存的账号密码的唯一出口：只有用户主动要求时才清（换账号、不想留凭据）。
+    // 单纯换令牌 / 清令牌 / 导入会话都不走这里。
+    if (patch.clearLoginCred === true) {
+      provider.loginCred = null
+      provider.loginUserName = null
     }
     // 站点单价：1 个站点货币单位值多少人民币。只用于「实际消费」展示，
     // 不参与比价/路由/有效成本——内部金钱逻辑保持站点口径不动
@@ -2512,7 +2520,8 @@ async function importAndSaveSession(providerId, input) {
     p.adminTokenTail = session.token.slice(-6)
     p.adminTokenSource = 'session'
     p.refreshTokenEnc = refreshEnc
-    p.loginCred = null
+    // 这里**绝不能**清 loginCred：每次后台自动登录成功都会走这条导入，
+    // 清了就等于「填一次就记住」永远失效（用户实测：每次都被要求重新输密码）。
     p.adminTokenExpiresAt = session.expiresAt
     p.adminUserId = verified.userId
     p.kind = verified.kind
@@ -2686,7 +2695,7 @@ export async function obtainLongLivedToken(providerId) {
       target.adminTokenSource = 'long-lived'
       target.adminTokenExpiresAt = null
       target.refreshTokenEnc = null
-      target.loginCred = null
+      // 换长期令牌不动账号密码（它跟令牌是两套东西）
       target.tokenRenewedAt = nowIso()
       target.tokenRenewMethod = 'official'
       target.tokenStatus = 'ok'
