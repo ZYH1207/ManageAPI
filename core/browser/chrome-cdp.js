@@ -10,7 +10,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, chmodSync } from 'node:fs'
+import { existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -52,6 +52,16 @@ export function profileDirOf(providerId, home = process.env.MANAGE_API_HOME || j
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   try { chmodSync(dir, 0o700) } catch { /* 文件系统不支持就算了，别因此失败 */ }
   return dir
+}
+
+/**
+ * 清空某个站的浏览器 profile（默认保留会话以便下次免登录；用户主动「清除浏览器配置」才走这里）。
+ * 清完立刻按 0700 重建空目录，下次启动直接可用。
+ */
+export function clearBrowserProfile(providerId, home) {
+  const dir = profileDirOf(providerId, home)
+  rmSync(dir, { recursive: true, force: true })
+  return profileDirOf(providerId, home)
 }
 
 /**

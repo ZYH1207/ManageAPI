@@ -375,6 +375,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
       handoffs.delete(providerId)
     }
   })()
+  options.__phase = 'needs-manual'
   return {
     phase: 'needs-manual',
     reason,
@@ -453,6 +454,7 @@ export async function runBrowserLogin(providerId, options = {}) {
           expiresAt: (current && current.expiresAt) || p.adminTokenExpiresAt || null,
         }
       })
+      options.__phase = 'captured'
       return {
         phase: 'captured',
         reason,
@@ -551,6 +553,7 @@ export async function runBrowserLogin(providerId, options = {}) {
   } catch (error) {
     const message = String(error && error.message ? error.message : error)
     const captcha = isCaptchaError(message)
+    options.__phase = 'failed'
     return {
       phase: 'failed',
       reason: captcha ? 'captcha' : 'browser-error',
@@ -562,6 +565,19 @@ export async function runBrowserLogin(providerId, options = {}) {
     // 交人接管（keepOpen）时窗口要留着给用户操作，由 takeOver 的后台循环负责关
     if (!handoffs.has(providerId)) {
       try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
+      try {
+        await mutate((live) => {
+          const p = (live.providers || []).find((x) => x && x.id === providerId)
+          if (!p) return
+          // 只记结论：什么时候、哪一步、哪种验证码、进程是否已关；不含任何凭据
+          p.browserLogin = {
+            at: nowIso(),
+            phase: options.__phase || 'unknown',
+            captchaType: options.__captchaType || null,
+            closed: true,
+          }
+        })
+      } catch { /* 记录失败不影响结果 */ }
     }
     inflight.delete(providerId)
   }
