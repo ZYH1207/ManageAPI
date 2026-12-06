@@ -696,6 +696,39 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   } else bad('离开登录页', JSON.stringify(left))
 }
 
+// 20. 填一次就记住（失败也保留）+ 只给账号时复用已存密码
+{
+  // 失败也存：驱动读不到令牌 → needs-manual，但凭据应已落库
+  await store.mutate((db) => {
+    db.providers = (db.providers || []).filter((p) => p.id !== 'p-remember')
+    db.providers.push({ id: 'p-remember', name: 'p-remember', baseUrl: `${base}/v1`, siteUrl: base, kind: 'sub2api',
+      kindSource: 'manual', adminTokenSource: 'login', adminToken: null, loginCred: null,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+  })
+  const { driver } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: false, reason: 'turnstile-timeout', clicks: 0 }) })
+  driver.captchaType = async () => ({ type: 'turnstile', challenge: '' })
+  const failedRun = await bl.runBrowserLogin('p-remember', { driver: () => driver, manualTimeoutMs: 60, credential: { user: 'remember@example.com', password: PASSWORD } })
+  const saved = await store.readDb().then((db) => db.providers.find((p) => p.id === 'p-remember'))
+  if (saved && saved.loginCred && saved.loginUserName === 'remember@example.com') ok('填一次就记住：本次失败也把凭据加密存下（含用户名）')
+  else bad('记住凭据', JSON.stringify({ has: Boolean(saved && saved.loginCred), name: saved && saved.loginUserName }))
+  if (failedRun.phase !== 'captured') ok('（对照）这次流程本身确实没成功', failedRun.reason || failedRun.phase)
+  else bad('流程预期', '不该成功')
+
+  const view = inv.publicProvider(saved)
+  if (view.loginUserName === 'remember@example.com' && !JSON.stringify(view).includes(PASSWORD)) ok('publicProvider 只回账号名，密码绝不外露')
+  else bad('公开字段', JSON.stringify(view).slice(0, 160))
+
+  // 只给账号、不给密码 → 复用已保存的密码
+  const { driver: d2, seen } = fakeDriver({
+    readTokens: (n) => (n === 1 ? null : { tokens: { accessToken: 'reuse-token', refreshToken: null, expiresAt: futureIso() } }),
+    fillAndSubmit: () => ({ ok: true }),
+  })
+  d2.captchaType = async () => ({ type: 'none', challenge: '' })
+  await bl.runBrowserLogin('p-remember', { driver: () => d2, manualTimeoutMs: 60, credential: { user: 'remember@example.com', password: '' } })
+  if (seen.passwords.length && seen.passwords.every((x) => x === PASSWORD)) ok('只给账号不给密码 → 自动复用已保存的密码')
+  else bad('复用密码', JSON.stringify(seen.passwords.length))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

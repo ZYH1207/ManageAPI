@@ -585,8 +585,23 @@ export async function runBrowserLogin(providerId, options = {}) {
         detail: '后台浏览器登录已在设置里关闭：请点「去验证」手动登录一次，或把设置里的开关打开',
       }
     }
-    const supplied = options.credential && options.credential.user && options.credential.password
-      ? { user: String(options.credential.user).trim(), password: String(options.credential.password) }
+    const input = options.credential || {}
+    const inputUser = input.user ? String(input.user).trim() : ''
+    const inputPassword = input.password ? String(input.password) : ''
+    // 填一次就记住：带了账号+密码就立刻加密存库（**不管这次登录成不成功**），下次不用重输
+    if (inputUser && inputPassword) {
+      try {
+        const enc = await encryptSecret(JSON.stringify({ user: inputUser, password: inputPassword }))
+        await mutate((live) => {
+          const p = (live.providers || []).find((x) => x && x.id === providerId)
+          if (!p) return
+          p.loginCred = enc
+          p.loginUserName = inputUser   // 只存用户名（明文），密码绝不外露
+        })
+      } catch { /* 存不下不影响本次 */ }
+    }
+    const supplied = inputUser || inputPassword
+      ? { user: inputUser, password: inputPassword }
       : null
     // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器
     if (!provider.loginCred && !supplied) {
@@ -651,10 +666,14 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!provider.loginCred && !supplied) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '这个站没存账号密码，请先在面板填一次，或点「去验证」手动登录' }
     }
-    let credential = supplied
-    if (!credential && provider.loginCred) {
-      try { credential = JSON.parse(await decryptSecret(provider.loginCred)) } catch { credential = null }
+    let stored = null
+    if (provider.loginCred) {
+      try { stored = JSON.parse(await decryptSecret(provider.loginCred)) } catch { stored = null }
     }
+    let credential = null
+    if (supplied && supplied.user && supplied.password) credential = { user: supplied.user, password: supplied.password }
+    else if (supplied && supplied.user && stored && stored.password) credential = { user: supplied.user, password: stored.password }
+    else if (stored && stored.user && stored.password) credential = { user: stored.user, password: stored.password }
     if (!credential || !credential.user || !credential.password) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
