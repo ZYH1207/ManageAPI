@@ -271,6 +271,28 @@ try {
     else { failed += 1; console.log(`  ✗ autoLogin(无凭据) — ${JSON.stringify(none.autoLogin)}`) }
   }
 
+  // ── 长期验证三档 ────────────────────────────────────────────────
+  {
+    const inv = await import('../core/model/inventory.js')
+    const base = { kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x' }
+    const cases = [
+      ['有账号密码', { ...base }, 'auto', '有账号密码，可自动重登'],
+      ['只有 refresh_token', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' }, 'conditional', '只存了 refresh_token'],
+      ['无凭据', { kind: 'sub2api', adminTokenSource: 'session' }, 'manual', '无凭据'],
+      ['验证码拦截', { ...base, tokenRenewError: 'ALTCHA_VERIFICATION_FAILED' }, 'manual', '验证码拦截'],
+      ['Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
+      ['验证码但 Chrome 已同步', { kind: 'sub2api', adminTokenSource: 'session', tokenRenewError: '人机验证', browserSync: { phase: 'synced' } }, 'auto', '静默同步'],
+    ]
+    for (const [name, provider, tier, reasonPart] of cases) {
+      const lt = inv.publicProvider(provider).longTerm
+      if (lt.tier === tier && lt.reason.includes(reasonPart)) console.log(`  ✓ ${name} → ${lt.tier}（${lt.reason}）`)
+      else { failed += 1; console.log(`  ✗ ${name} — ${JSON.stringify(lt)}，期望 ${tier}/${reasonPart}`) }
+    }
+    if (!JSON.stringify(inv.publicProvider({ ...base, adminToken: 'secret' })).includes('secret')) {
+      console.log('  ✓ longTerm 不泄漏令牌原文')
+    } else { failed += 1; console.log('  ✗ longTerm 泄漏令牌') }
+  }
+
   exit = failed === 0 ? 0 : 1
   console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
 } catch (error) {

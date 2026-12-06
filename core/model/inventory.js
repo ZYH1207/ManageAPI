@@ -2844,11 +2844,57 @@ export function proactiveLoginCandidates(db, now = Date.now()) {
   return out
 }
 
+/**
+ * 长期验证分档：这一站到底是「真正无人值守」还是「还得手动」。
+ *
+ * 用户要的不是「能续/不能续」，而是三档：
+ *   auto        真正长期：有账号密码能自动重登，或 Chrome 登录态能静默同步；
+ *   conditional 半自动：只存了 refresh_token——平时自动刷新，但 refresh 一失效就得手动；
+ *   manual      需手动：没任何凭据，或验证码拦截且浏览器也没有可用登录态。
+ *
+ * 判定只用已有事实（tokenRenewal / loginCred / captcha / browserSync），不另造探测。
+ * 口径写在 publicProvider 里，原版 web 与插件都读同一个字段，避免两边各判一套。
+ *
+ * @param {any} p 原始 provider
+ * @param {{canAutoLogin:boolean, hasLoginCred:boolean, captchaBlocked:boolean}} autoLogin
+ * @returns {{tier:'auto'|'conditional'|'manual', reason:string}}
+ */
+export function longTermTier(p, autoLogin) {
+  const auto = autoLogin || {}
+  const browserSynced = Boolean(p && p.browserSync && p.browserSync.phase === 'synced')
+  if (auto.hasLoginCred === true && auto.captchaBlocked !== true) {
+    return { tier: 'auto', reason: '有账号密码，可自动重登' }
+  }
+  if (browserSynced) {
+    return { tier: 'auto', reason: 'Chrome 登录态可静默同步' }
+  }
+  if (auto.captchaBlocked === true) {
+    return { tier: 'manual', reason: '验证码拦截，请在 Chrome 登录该站' }
+  }
+  const renewal = ['login', 'session'].includes(p && p.adminTokenSource)
+    ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
+    : null
+  if (renewal === 'refresh') {
+    return { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' }
+  }
+  if (auto.canAutoLogin === true) {
+    return { tier: 'conditional', reason: '只存了刷新凭据，失效后需手动' }
+  }
+  return { tier: 'manual', reason: '无凭据，需重新登录' }
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
   const tokenRenewal = ['login', 'session'].includes(p.adminTokenSource)
-    ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null) : null
+    ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null)
+    : null
+  const autoLogin = {
+    canAutoLogin: Boolean(loginCred) || (p.kind === 'sub2api' && Boolean(refreshTokenEnc)),
+    hasLoginCred: Boolean(loginCred),
+    captchaBlocked: isCaptchaError(p.tokenRenewError),
+    lastError: p.tokenRenewError || null,
+  }
   return {
     ...view,
     hasAdminToken: Boolean(adminToken),
@@ -2861,12 +2907,9 @@ export function publicProvider(p) {
     // 到期语义（可自动续 vs 必须重登）+ 预警等级：web 与插件共用这一个口径
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
     // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
-    autoLogin: {
-      canAutoLogin: Boolean(loginCred) || (p.kind === 'sub2api' && Boolean(refreshTokenEnc)),
-      hasLoginCred: Boolean(loginCred),
-      captchaBlocked: isCaptchaError(p.tokenRenewError),
-      lastError: p.tokenRenewError || null,
-    },
+    autoLogin,
+    // 长期验证分档：真正长期 / 半自动 / 需手动（两端 UI 直接渲染）
+    longTerm: longTermTier(p, autoLogin),
   }
 }
 
