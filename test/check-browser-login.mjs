@@ -629,6 +629,20 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('可见性默认值', '没找到 showWindow 逻辑')
 }
 
+// 17. 重开成可见实例后自动重填账号密码（不让用户对着空登录页自己敲）
+{
+  const { readFile: rf } = await import('node:fs/promises')
+  const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/options\.__credential = credential/.test(src)) ok('凭据传到 reveal 层（options.__credential）')
+  else bad('凭据传递', '没传 credential')
+  if (/fillScript\(cred\.user, cred\.password\)/.test(src) && /refilled: filled/.test(src)) ok('重开可见实例后会重新填表（fillScript(cred.user, cred.password)）')
+  else bad('重开填表', '没有重填逻辑')
+  if (/for \(let i = 0; i < 2/.test(src) && /setTimeout\(resolve, 3000\)/.test(src)) ok('填表失败等 3 秒重试一次（最多两次）')
+  else bad('重试', '没找到重试逻辑')
+  if (/filled: filled, fillError/.test(src)) ok('失败原因回传（fillError 可见）')
+  else bad('失败原因', '没回传')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
