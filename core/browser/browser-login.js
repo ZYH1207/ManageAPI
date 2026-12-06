@@ -297,9 +297,9 @@ async function realDriver(context) {
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
   const showWindow = Boolean(settings && settings.browserLoginShowWindow === true)
   const hidden = !showWindow
-  launched = await launchChrome({ chromePath, profile, port, hidden })
-  let cdp = null
   let launched = null
+  let cdp = null
+  launched = await launchChrome({ chromePath, profile, port, hidden })
   try {
     onPhase?.('launching')
     await waitForCdpPort(port)
