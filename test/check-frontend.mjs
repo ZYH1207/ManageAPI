@@ -1080,7 +1080,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   const noTtft = decSublineText({ ttft: '未测', gen: '', tokens: '', savePct: '' })
   ok(noTtft.includes('首字 未测') && noTtft.includes('今日 — token') && !noTtft.includes('生成') && !noTtft.includes('便宜'),
     '没有速度写「未测」、没有用量写「—」、差价比不成立就整段不写', noTtft)
-  ok(app.includes('ttft: decMsText(ttftValue) || (chosen ? t(\'未测\') : \'\')'), '渲染时按同样口径降级（不是硬写「未测」）')
+  ok(!/class="simple-sub"/.test(app) && !/ttft: decMsText\(/.test(app),
+    '结论优先行不再渲染次行（用户要求这栏保持简洁，别把字挤在一起）')
 
   // ① 次行是单行省略 + title
   ok(cssNow.includes('.simple-sub'), '样式里有 .simple-sub')
@@ -1088,8 +1089,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(/white-space:\s*nowrap/.test(subCss) && /text-overflow:\s*ellipsis/.test(subCss) && /overflow:\s*hidden/.test(subCss),
     '次行不换行、超出用省略号')
   ok(/height:\s*16px/.test(subCss) && /font-size:\s*11px/.test(subCss), '次行 11px / 固定 16px 行高（不撑高行）')
-  ok(/<span class="simple-sub" title="\$\{esc\(reasonFull\)\}">\$\{esc\(subline\)\}<\/span>/.test(app),
-    '次行渲染出来了，且 title 放全文（可见被截断时悬停能看到）')
+  ok(/function decSublineText/.test(app) && /function decMsText/.test(app),
+    '次行的格式化函数保留（给明细档用，不再塞进结论优先行）')
 
   // ④ scoreExplain 进 title、正文截断 40 字
   ok(/const explain = String\(chosen\?\.scoreExplain \|\| ''\)\.trim\(\)/.test(app), '读到后端 scoreExplain（为什么选它）')
@@ -1155,6 +1156,115 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     const key = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     ok(new RegExp(`'${key}':\\s*'`).test(i18n), `英文词典收录了：${text.slice(0, 14)}…`)
   }
+}
+
+// ── 分组别名：只改显示，不动内部键 ──
+{
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const extractFn = (name) => {
+    const start = app.indexOf(name)
+    if (start < 0) return ''
+    const rest = app.slice(start + name.length)
+    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
+    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
+  }
+  const tStub = (key, vars) => String(key).replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? vars[k] : m))
+  const escStub = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+
+  const factory = (stateObj) => {
+    const body = [
+      extractFn('function groupAliasOf'),
+      extractFn('function groupDisplay'),
+      extractFn('function groupChipHtml'),
+      extractFn('async function renameGroup'),
+    ].join('\n')
+    const calls = []
+    const toasts = []
+    const api = async (m, p, b) => { calls.push({ m, p, b }); return stateObj }
+    const promptFn = () => promptReturn
+    let promptReturn = ''
+    const fns = new Function(
+      'state', 't', 'esc', 'groupChipOf', 'api', 'render', 'toast', 'prompt', 'encodeURIComponent', 'providerPrompt',
+      `${body} return { groupAliasOf, groupDisplay, groupChipHtml, renameGroup }`,
+    )(
+      stateObj,
+      tStub,
+      escStub,
+      () => 'chip-class',
+      api,
+      () => {},
+      (m) => toasts.push(String(m)),
+      (...a) => promptFn(...a),
+      encodeURIComponent,
+      { set v(x) { promptReturn = x }, get v() { return promptReturn } },
+    )
+    return { fns, calls, toasts, setPrompt: (v) => { promptReturn = v } }
+  }
+
+  // ① 显示：有别名用别名、没别名用原名
+  {
+    const st = { settings: { groupAliases: { 'p1::国模-007 p哥 dsv4.1': '我的便宜站' } } }
+    const { fns } = factory(st)
+    ok(fns.groupDisplay('p1', '国模-007 p哥 dsv4.1') === '我的便宜站', '有别名时显示别名')
+    ok(fns.groupDisplay('p1', '别的分组') === '别的分组', '没有别名时显示原名')
+    ok(fns.groupAliasOf('p1', '国模-007 p哥 dsv4.1') === '我的便宜站', '别名按 providerId::原分组名 查')
+    ok(fns.groupDisplay('p2', '国模-007 p哥 dsv4.1') === '国模-007 p哥 dsv4.1', '别名不跨站串用')
+  }
+
+  // ④ 有别名时 chip 的 title 带原名 + 小圆点标记
+  {
+    const st = { settings: { groupAliases: { 'p1::g1': '我的分组' } } }
+    const { fns } = factory(st)
+    const html = fns.groupChipHtml('p1', 'g1')
+    ok(html.includes('我的分组'), 'chip 上显示别名')
+    ok(html.includes('原名：g1'), 'chip 的 title 里保留原名（悬停可查）')
+    ok(html.includes('ga-dot') && html.includes('data-aliased="1"'), '有别名时带视觉标记')
+    const plain = fns.groupChipHtml('p1', 'other')
+    ok(!plain.includes('ga-dot') && !plain.includes('data-aliased'), '没别名时不加标记')
+  }
+
+  // ②③ 改名：PUT + 留空发 null
+  {
+    const st = { settings: { groupAliases: { 'p1::g1': '旧名字' } } }
+    const { fns, calls, toasts, setPrompt } = factory(st)
+    setPrompt('  新名字  ')
+    await fns.renameGroup('p1', 'g1')
+    ok(calls.length === 1 && calls[0].m === 'PUT' && calls[0].p === '/api/providers/p1/group-alias',
+      '改名发 PUT /api/providers/:id/group-alias', JSON.stringify(calls[0] && calls[0].p))
+    ok(calls[0].b.group === 'g1' && calls[0].b.alias === '新名字',
+      'body 是 {group: 原始分组名, alias: 自定义名}（去空白）', JSON.stringify(calls[0].b))
+    ok(toasts.some((m) => m.includes('已改名') && m.includes('原名 g1')), '成功后 toast 写明原名')
+
+    const t2 = factory(st)
+    t2.setPrompt('')
+    await t2.fns.renameGroup('p1', 'g1')
+    ok(t2.calls[0] && t2.calls[0].b.alias === null, '留空发 alias: null（清除别名）')
+
+    const t3 = factory(st)
+    t3.setPrompt(null)
+    await t3.fns.renameGroup('p1', 'g1')
+    ok(t3.calls.length === 0, '点取消不发请求')
+  }
+
+  // ⑤ 内部键仍用原始 group（别名只出现在显示层）
+  ok(app.includes('function groupAliasOf(providerId, group)') && app.includes('state.settings?.groupAliases'),
+    '别名存在 settings.groupAliases 里')
+  ok((app.match(/groupAliasOf\(/g) || []).length <= 6, 'groupAliasOf 只在显示层被调用（没扩散到逻辑里）',
+    String((app.match(/groupAliasOf\(/g) || []).length))
+  ok(app.includes("groupChipOf(p.id, k.group)") && app.includes('groupChipOf(providerId, group)'),
+    'chip 的样式类仍按原始 group 算（不是按别名）')
+  ok(/await api\('PUT', `\/api\/providers\/\$\{encodeURIComponent\(providerId\)\}\/group-alias`, \{[\s\S]{0,80}group,/.test(app),
+    '改名请求带的是原始 group 变量，不是 groupDisplay 的结果')
+  ok(!/groupDisplay\([^)]*\)\s*(?:,|\])/.test(app.slice(app.indexOf('function exposedModelKeys'), app.indexOf('function exposedModelKeys') + 600)),
+    '对外放行（expose）里没有拿别名当 key')
+  ok(cssNow.includes('.ga-dot'), '别名小圆点样式在')
+
+  // 入口：站点卡分组胶囊双击即可改名
+  ok(app.includes('data-rename-group='), '站点卡的分组胶囊带改名标记')
+  ok(app.includes("document.addEventListener('dblclick'") && app.includes('void renameGroup(providerId, group)'),
+    '双击分组胶囊进入改名（单击仍是看清单，不冲突）')
+  ok(!app.includes("data-rename-group") || !/data-col="group"[^>]*data-rename-group/.test(app),
+    '决策页行内的 chip 上没有改名入口（那儿太挤）')
 }
 
 console.log('')

@@ -4950,6 +4950,17 @@ body.prov-dragging .drop-zone { display: flex; }
   text-overflow: ellipsis;
   padding-left: 16px;
 }
+/* 分组别名标记：有自定义名时在 chip 末尾点一个小圆点，title 里能看到原名 */
+.ga-dot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .55;
+  vertical-align: middle;
+}
 .simple-delta { font-size: 10.5px; margin-left: 4px; white-space: nowrap; }
 .simple-delta.ok { color: var(--ok, #2e9e5b); }
 .simple-delta.warn { color: var(--danger, #d64545); }

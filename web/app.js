@@ -658,6 +658,61 @@ function groupChipOf(providerId, groupName) {
 }
 
 /**
+ * 分组别名：只影响**显示**，内部键一律继续用原始 group。
+ *
+ * 站点报上来的分组名是站方起的（「国模-007 p哥 dsv4.1」这种），改不了；
+ * 用户可以给它起个自己的名字。别名存 settings.groupAliases，键是 `${providerId}::${原分组名}`。
+ *
+ * 铁律：判档、决策打分、版本判定、expose rules、Key 分组选择**必须继续用原始 group**，
+ * 别名只许出现在给人看的文案里。拿别名当 key 会在改名后把所有历史数据对不上。
+ */
+function groupAliasOf(providerId, group) {
+  if (!group) return ''
+  const map = state.settings?.groupAliases || {}
+  const hit = map[`${providerId}::${group}`]
+  return typeof hit === 'string' && hit.trim() ? hit.trim() : ''
+}
+
+/** 显示用分组名：有别名用别名，没有就是原名。 */
+function groupDisplay(providerId, group) {
+  if (!group) return ''
+  return groupAliasOf(providerId, group) || group
+}
+
+/** 分组 chip 的 HTML：显示别名，title 里始终留原名，有别名时带一个小圆点标记。 */
+function groupChipHtml(providerId, group, opts = {}) {
+  const alias = groupAliasOf(providerId, group)
+  const label = alias || group
+  const title = alias ? `原名：${group}` : (opts.title || group)
+  const cls = opts.pool === 'free' ? 'vchip-free' : groupChipOf(providerId, group)
+  const extra = opts.extraClass ? ` ${opts.extraClass}` : ''
+  const mark = alias ? '<i class="ga-dot" title="' + esc(t('已改名（原名 {name}）', { name: group })) + '"></i>' : ''
+  return `<span class="badge ${cls}${extra}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}>${esc(label || t('默认'))}${mark}</span>`
+}
+
+/** 站点卡上的分组胶囊：可点开清单，也可改名（留空 = 清除别名）。 */
+async function renameGroup(providerId, group) {
+  if (!providerId || !group) return
+  const current = groupAliasOf(providerId, group)
+  const input = prompt(
+    `给「${group}」起一个你自己的名字。\n\n留空 = 清除别名，回到站点原名。`,
+    current || '',
+  )
+  if (input === null) return // 取消
+  const next = String(input).trim()
+  try {
+    state = await api('PUT', `/api/providers/${encodeURIComponent(providerId)}/group-alias`, {
+      group,
+      alias: next || null,
+    })
+    render()
+    toast(next ? `已改名：${next}（原名 ${group}）` : `已恢复原名：${group}`)
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), true)
+  }
+}
+
+/**
  * 模型行的币种下拉 + 手选标记。
  *
  * 币种不是纯展示：core/pricing/pricing.js 的 offerCost 按它决定要不要折汇率
@@ -2676,9 +2731,14 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       // 胶囊本身就是入口：点开弹出这个分组的模型清单。
       // 用 span + role 而不是 button，是因为里面还要嵌一个「删分组」按钮（button 不能套 button），
       // 点删除键时 closest('[data-act]') 命中的是里面的按钮，不会误开弹窗。
-      return `<span class="group-chip ${st.chipClass || ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="${esc(
-        t('点开看这个分组里的模型'),
-      )}">${g ? esc(g) : t('未指定')}${tag}${
+      const alias = g ? groupAliasOf(p.id, g) : ''
+      return `<span class="group-chip ${st.chipClass || ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" data-rename-group="${esc(g)}" title="${esc(
+        g
+          ? alias
+            ? t('原名：{name} · 点开看这个分组里的模型；双击可改名', { name: g })
+            : t('点开看这个分组里的模型；双击可改名')
+          : t('点开看这个分组里的模型'),
+      )}">${g ? esc(alias || g) : t('未指定')}${alias ? '<i class="ga-dot"></i>' : ''}${tag}${
         g
           ? `<button class="chip-x" data-act="del-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="删掉这个分组（Key 保留，可重新导入）">${icon('trash')}</button>`
           : ''
@@ -2883,8 +2943,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             <div class="keyrow" data-credential="${esc(k.id)}">
               <span>${esc(k.label)}</span>
               <span class="tail">sk-••••${esc(k.tail || '????')}</span>
-              <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? '这把 Key 属于这个分组，点这里换' : '还没选分组，点这里选（会顺便把倍率填好）'}">
-                ${k.group ? `分组 · ${esc(k.group)}` : '选分组'}
+              <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? esc(k.group === groupDisplay(p.id, k.group) ? t('这把 Key 属于这个分组，点这里换') : t('原名：{name} · 点这里换', { name: k.group })) : t('还没选分组，点这里选（会顺便把倍率填好）')}">
+                ${k.group ? t('分组 · {name}', { name: groupDisplay(p.id, k.group) }) : t('选分组')}
               </button>
               <span class="key-models">${t('模型数')}${countBtn('all', t('总'), keyTotal)}${countBtn('ignored', t('忽略'), keyIgnored)}${countBtn('avail', t('可用'), keyAvail)}</span>
               <span class="grow"></span>
@@ -4363,7 +4423,7 @@ function pricingSheetRowHtml(offer) {
   <tr data-offer="${esc(offer.id)}"${priced ? '' : ' class="is-unpriced"'}>
     <td class="mono"><span class="offer-name" title="${esc(offer.upstreamName)}">${esc(offer.upstreamName)}</span>${
       offer.group
-        ? ` <span class="badge ${groupChipOf(offer.providerId, offer.group)}"><span class="gc-name">${esc(offer.group)}</span></span>`
+        ? ` ${groupChipHtml(offer.providerId, offer.group, { extraClass: 'offer-group' })}`
         : ''
     }${perCall ? ' <span class="badge">按次</span>' : ''}</td>
     <td class="num"><span class="price-trio">${
@@ -5910,7 +5970,7 @@ function renderDecision() {
               ? `<div class="cell-subline mono">${t('该站写作 {name}', { name: candidate.upstreamName })}</div>`
               : ''
           }</td>
-          <td data-col="group">${candidate.group ? `<span class="badge ${groupChipOf(candidate.providerId, candidate.group)}">${esc(candidate.group)}</span>` : '<span style="color:var(--faint)">默认</span>'}</td>
+          <td data-col="group">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</td>
           <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}${baseBasisChipHtml(candidate.baseBasis)}</span>${
             priceCheckBadge ? ` ${priceCheckBadge}` : ''
           }${
@@ -5964,7 +6024,7 @@ function renderDecision() {
       const where = chosen
         ? `${esc(chosen.providerName || '—')}${
             chosen.group
-              ? ` <span class="badge ${groupChipOf(chosen.providerId, chosen.group)}" title="${esc(chosen.group)}">${esc(chosen.group)}</span>`
+              ? ` ${groupChipHtml(chosen.providerId, chosen.group)}`
               : ''
           }`
         : `<span class="dim">${t('没有可用供给')}</span>`
@@ -6020,19 +6080,6 @@ function renderDecision() {
         (state.usage?.byModel || {})[identityOf(decision.modelKey)] ||
         (state.usage?.byModel || {})[decision.modelKey] ||
         {}
-      const ttftValue = chosen
-        ? [chosen.speedInfo?.ms, chosen.realTtftMs, chosen.ttftMs].find((v) => Number.isFinite(v) && v > 0) || null
-        : null
-      const genRaw =
-        Number.isFinite(modelAgg.avgLatencyMs) && Number.isFinite(modelAgg.avgTtftMs)
-          ? modelAgg.avgLatencyMs - modelAgg.avgTtftMs
-          : modelAgg.avgLatencyMs
-      const subline = decSublineText({
-        ttft: decMsText(ttftValue) || (chosen ? t('未测') : ''),
-        gen: decMsText(genRaw),
-        tokens: decTokensText(todayUsage.get(`${identityOf(decision.modelKey)}|${chosen?.providerId || ''}`)),
-        savePct: savePctText,
-      })
       return `
       <div class="table-wrap simple-wrap" data-model="${esc(decision.modelKey)}">
         <button class="simple-row${isCollapsed ? '' : ' open'}" data-act="toggle-panel" data-panel="${esc(panelKey)}"
@@ -6048,7 +6095,6 @@ function renderDecision() {
           <span class="simple-status"><span class="simple-badges">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
             <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonShort)}</span>
           </span>
-          <span class="simple-sub" title="${esc(reasonFull)}">${esc(subline)}</span>
         </button>
         ${isCollapsed ? '' : `
         <table>
@@ -6074,7 +6120,7 @@ function renderDecision() {
           <span class="spread">${decision.chosenProviderName
             ? `当前选 ${esc(decision.chosenProviderName)}${
                 decision.chosenGroup
-                  ? ` <span class="badge ${groupChipOf(decision.chosenProviderId, decision.chosenGroup)}" title="${esc(decision.chosenGroup)}">${esc(decision.chosenGroup)}</span>`
+                  ? ` ${groupChipHtml(decision.chosenProviderId, decision.chosenGroup)}`
                   : ''
               }`
             : '没有可用供给'}</span>
@@ -7602,7 +7648,7 @@ function renderProbes() {
           }`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${offer.group ? ` <span class="badge ${groupChipOf(offer.providerId, offer.group)}" title="${esc(offer.group)}">${esc(offer.group)}</span>` : ''}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
+          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${offer.group ? ` ${groupChipHtml(offer.providerId, offer.group)}` : ''}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
           <td>${statusCell}</td>
           <td class="num">${pctCell(score?.availability)}</td>
           <td class="num">${pctCell(score?.fingerprintRate)}</td>
@@ -8163,7 +8209,7 @@ function renderGateway() {
                   ? `<div class="cell-subline mono">${t('上游 {name}', { name: r.upstreamModel })}</div>`
                   : ''
               }</td>
-        <td data-col="site">${r.providerName ? `${esc(r.providerName)}${r.group ? ` <span class="badge ${r.pool === 'free' ? 'vchip-free' : groupChipOf(r.providerId, r.group)}">${esc(r.group)}</span>` : ''}` : `<span class="badge danger">${t('全部失败')}</span>`}${failureSub}${streamErrSub}</td>
+        <td data-col="site">${r.providerName ? `${esc(r.providerName)}${r.group ? ` ${groupChipHtml(r.providerId, r.group, { pool: r.pool })}` : ''}` : `<span class="badge danger">${t('全部失败')}</span>`}${failureSub}${streamErrSub}</td>
         <td class="num" data-col="tokens">${tokens}</td>
         <td class="num" data-col="cachehit">${cacheHit}</td>
         <td data-col="latency">${latency}</td>
@@ -9139,7 +9185,7 @@ function paintUsageDetail() {
       const site = r.providerName
         ? `${esc(r.providerName)}${
             r.group
-              ? ` <span class="badge ${r.pool === 'free' ? 'vchip-free' : groupChipOf(r.providerId, r.group)}">${esc(r.group)}</span>`
+              ? ` ${groupChipHtml(r.providerId, r.group, { pool: r.pool })}`
               : ''
           }`
         : `<span class="badge danger">${t('全部失败')}</span>`
@@ -13955,6 +14001,18 @@ async function persistDecisionOrder(modelKey, order) {
     toast(error.message, true)
   }
 }
+
+// 双击站点卡上的分组胶囊 = 给它改名（留空 = 回到站点原名）。
+// 单击仍然是「点开看这个分组里的模型」，两个动作不冲突。
+document.addEventListener('dblclick', (event) => {
+  const chip = event.target.closest?.('[data-rename-group]')
+  if (!chip) return
+  event.preventDefault()
+  event.stopPropagation()
+  const providerId = chip.dataset.provider || ''
+  const group = chip.dataset.renameGroup || ''
+  if (providerId && group) void renameGroup(providerId, group)
+}, true)
 
 document.addEventListener('click', (event) => {
   // 忽略模型面板：左栏选组（重画两栏，选中态高亮）

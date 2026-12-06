@@ -238,6 +238,11 @@ function hitPattern(key) {
 
 const EN = {
   // ---- 文案清扫（2026-12-07）：正文压短，细节移到 title
+  '原名：{name} · 点开看这个分组里的模型；双击可改名': 'Original: {name} · click to open this group; double-click to rename',
+  '点开看这个分组里的模型；双击可改名': 'Click to open this group; double-click to rename',
+  '原名：{name}': 'Original: {name}',
+  '已改名（原名 {name}）': 'Renamed (original: {name})',
+  '原名：{name} · 点这里换': 'Original: {name} · click to change',
   '关闭时局域网内连不上（端口不监听），打开立刻生效。': 'When off, nothing listens on the LAN interface; turning it on takes effect immediately.',
   '{n} 个模型跨站写法不一，已合并排序。': '{n} models are spelled differently across sites and have been merged for sorting.',
   '灰=已忽略（不参与比价/决策/探针/网关），橙=在用。': 'Grey = ignored (no pricing/decision/probe/gateway), orange = in use.',
