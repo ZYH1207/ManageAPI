@@ -486,6 +486,33 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('captureExpiryText(result.expiresAt)'), '浏览器同步的到期文案走同一个助手')
 }
 
+// ── 自动登录（后台浏览器）按钮（2026-12）────────────────────────────────
+{
+  ok(html.includes('data-act="browser-login"'), '令牌弹窗有「自动登录（后台浏览器）」按钮')
+  ok(html.indexOf('data-act="browser-login"') < html.indexOf('data-act="capture-login"'),
+    '自动登录排在手动「打开站点完成验证」之前（首选）')
+  ok(html.includes('自动登录（后台浏览器）'), '按钮文案就是用户看到的名字')
+  ok(app.includes("action === 'browser-login'"), '按钮有处理器')
+  ok(app.includes('/browser-login`'), 'POST 打到 /api/providers/:id/browser-login')
+  ok(app.includes('BROWSER_LOGIN_TIMEOUT_MS = 120000'), '请求超时给 120 秒（Turnstile 实测 13.7s 起）')
+  ok(app.includes('后台浏览器登录中…'), '等待期间按钮文案「后台浏览器登录中…」')
+  // 四态
+  ok(app.includes("phase === 'captured'") && app.includes("phase === 'needs-manual'"),
+    'captured / needs-manual 两态各有分支')
+  ok(app.includes("result?.phase || 'failed'"), '其它情况按 failed 处理（不给空白）')
+  ok(app.includes('已自动登录并导入'), 'captured 文案「已自动登录并导入（到期 X）；续期链：…」')
+  ok(app.includes('浏览器没能自动过验证'), 'needs-manual 文案让用户手动过一次')
+  ok(app.includes('升级网关后可用'), '后端 404 时提示「升级网关后可用」')
+  ok(app.includes('自动登录失败：'), 'failed 时显示后端原文')
+  // needs-manual 要把焦点引到手动入口
+  ok(app.includes("querySelector('[data-act=\"capture-login\"]')") && app.includes('manualBtn?.focus()'),
+    'needs-manual 时焦点直接引到手动入口')
+  // finally 恢复
+  ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（四态都恢复）')
+  ok(app.includes('后台浏览器登录超时（2 分钟）'), '超时文案说清怎么办')
+  ok(app.includes('captureExpiryText(') && app.includes("result && result.expiresAt"), 'captured 的到期时间走同一套兜底（不出现「到期 —」）')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

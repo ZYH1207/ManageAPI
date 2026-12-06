@@ -1088,8 +1088,9 @@
             <input name="password" type="password" required autocomplete="off" />
           </label>
           <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>
             <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
-            <span class="hint" style="margin:0">站点要人机验证时点这个</span>
+            <span class="hint" style="margin:0">先试左边；不行再手动过一次</span>
           </div>
           <div class="hint" id="capture-login-status" role="status" hidden></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
