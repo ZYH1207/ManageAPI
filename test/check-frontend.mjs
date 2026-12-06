@@ -1108,6 +1108,55 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
+// ── 文案清扫：长说明收进 title、版本区别不再单占一块 ──
+{
+  const entry = await readFile(new URL('../web/instance-entry.js', import.meta.url), 'utf8')
+  const i18n = await readFile(new URL('../web/i18n.js', import.meta.url), 'utf8')
+
+  // ② 版本区别只在 title 里，不再有专门的说明块
+  ok(!entry.includes('instance-entry-note'), '网关页那块「版本区别」说明已删除（不再单独占一块）')
+  ok(!entry.includes("createElement('p')"), '也不再往网关页插说明段落')
+  ok(entry.includes('badge.title = `${explain}'), '说明文字收进顶部版本号的 title（悬停可见）')
+  ok(entry.includes('此域名始终连接这台电脑的正式实例'), '那条解释的原话还在（只是挪了位置，没丢信息）')
+
+  // ① 几条长说明：原文只在 title 里，正文换成了短句
+  const longSentences = [
+    ['关闭时 daemon 根本不在局域网网卡上监听', '局域网开关的详细说明'],
+    ['给选中的供给各发', '价格校准的详细说明'],
+    ['其中 {n} 个模型在不同站写法不一', '同模型合并的详细说明'],
+    ['点左边的模型组', '忽略面板的导览说明'],
+  ]
+  for (const [needle, label] of longSentences) {
+    const idx = app.indexOf(needle)
+    const before = idx > 0 ? app.slice(Math.max(0, idx - 200), idx) : ''
+    ok(idx > 0 && before.includes('title='), `${label}：只剩 title 里有，正文不再铺开`)
+  }
+  // 正文换成了这些短句
+  const shortForms = [
+    '关闭时局域网内连不上（端口不监听），打开立刻生效。',
+    '各发一次最小请求，用站点账单反推单价与标价比对。',
+    '{n} 个模型跨站写法不一，已合并排序。',
+    '灰=已忽略（不参与比价/决策/探针/网关），橙=在用。',
+  ]
+  for (const text of shortForms) ok(app.includes(text), `正文短句在：${text.slice(0, 14)}…`)
+
+  // ③ 空状态最多一行：不许有「导览式」长文案
+  {
+    const emptyRe = /class="empty[^"]*"[^>]*>\s*<p[^>]*>([^<]{80,})/g
+    let hit = null
+    let m
+    while ((m = emptyRe.exec(app))) { hit = m[1]; break }
+    ok(!hit, '没有超过 80 字的空状态文案（空状态最多一行）', hit ? hit.slice(0, 60) : '')
+    ok(!app.includes('这里会展示'), '没有「这里会展示 X、Y、Z」这种导览式空状态')
+  }
+
+  // ④ 中英两份都在：新短句必须有英文条目（否则切英文会露中文）
+  for (const text of shortForms) {
+    const key = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    ok(new RegExp(`'${key}':\\s*'`).test(i18n), `英文词典收录了：${text.slice(0, 14)}…`)
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

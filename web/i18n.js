@@ -237,6 +237,12 @@ function hitPattern(key) {
 // key 一律是「空白已归一化」的中文原文。用户填的数据（分组名、模型名）不要放进来。
 
 const EN = {
+  // ---- 文案清扫（2026-12-07）：正文压短，细节移到 title
+  '关闭时局域网内连不上（端口不监听），打开立刻生效。': 'When off, nothing listens on the LAN interface; turning it on takes effect immediately.',
+  '{n} 个模型跨站写法不一，已合并排序。': '{n} models are spelled differently across sites and have been merged for sorting.',
+  '灰=已忽略（不参与比价/决策/探针/网关），橙=在用。': 'Grey = ignored (no pricing/decision/probe/gateway), orange = in use.',
+  '另有 {n} 个单行例外仍在用。': '{n} single-row exceptions are still in use.',
+  '各发一次最小请求，用站点账单反推单价与标价比对。': 'Sends one minimal request per selected supply and compares the bill-derived unit price with the listed price.',
   // ---- 侧边栏
   '概览': 'Overview',
   '状态与排名': 'Status & ranking',

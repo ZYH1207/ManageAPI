@@ -2413,12 +2413,9 @@ function paintGroupModal(body) {
     ? `<b>${esc(d.credentialLabel)}</b> 这把 Key${d.keyCount > 1 ? `（该站共 ${d.keyCount} 把）` : ''}`
     : ''
   body.innerHTML = `
-    <p class="hint" style="margin:0 0 4px">
-      <b>${esc(provider?.name || '')}</b> 共 ${d.groups.length} 个分组，数据来自
-      ${d.source === 'channels' ? '「可用渠道」' : '「模型广场」'}。
-      ${keyLine ? `下面选的分组只作用于 ${keyLine}，不会动其它 Key。<br />` : ''}
-      选你实际买的那个，倍率会立刻填到这把 Key 对应的模型上，比价和决策页同步更新。
-    </p>
+    <p class="hint" style="margin:0 0 4px"
+      title="${esc(`选你实际买的那个分组，倍率会立刻填到这把 Key 对应的模型上，比价和决策页同步更新。${keyLine ? '下面选的分组只作用于它，不会动其它 Key。' : ''}`)}">
+      <b>${esc(provider?.name || '')}</b> ${d.groups.length} 个分组（${d.source === 'channels' ? '可用渠道' : '模型广场'}）${keyLine ? ` · 只作用于 ${keyLine}` : ''}</p>
     ${noRate ? '<p class="hint" style="color:var(--warn);margin:6px 0 0">这个站没公布倍率，只能填绝对价。选完会按原价填入。</p>' : ''}
     ${
       staleName
@@ -5240,9 +5237,10 @@ function openIgnoredModels() {
     >${on ? t('已忽略') : t('已显示')}</button>`
   }
   body.innerHTML = `
-    <p class="hint" style="margin:0 0 10px">
-      ${t('点左边的模型组，在右边逐个开关：灰「已忽略」不参与比价、决策、探针和网关；橙黄「已显示」在用。')}
-      ${exceptionCount > 0 ? `<b>${t('另有 {n} 个单行例外仍在用（在分组弹窗里点过「显示」），点它就能恢复忽略。', { n: exceptionCount })}</b>` : ''}
+    <p class="hint" style="margin:0 0 10px"
+      title="${esc(t('点左边的模型组，在右边逐个开关：灰「已忽略」不参与比价、决策、探针和网关；橙黄「已显示」在用。'))}">
+      ${t('灰=已忽略（不参与比价/决策/探针/网关），橙=在用。')}
+      ${exceptionCount > 0 ? `<b>${t('另有 {n} 个单行例外仍在用。', { n: exceptionCount })}</b>` : ''}
     </p>
     <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
       <input id="ig-search" class="search" type="search" placeholder="${t('搜索模型名…')}" value="${esc(ignoredQuery)}" />
@@ -6104,7 +6102,7 @@ function renderDecision() {
   // 否则用户看到同一模型 8 条候选里有两套名字会以为是重复数据
   const mergedCount = decisions.filter((d) => (d.variants || []).length > 1).length
   const mergedHint = mergedCount
-    ? `<p class="hint">${t('其中 {n} 个模型在不同站写法不一（少个 v、点写成横线等），已按同一个模型合并排序——候选里会标出「该站写作…」的那种少数派写法。要调整合并关系，点右上角「同模型合并」。', { n: mergedCount })}</p>`
+    ? `<p class="hint" title="${esc(t('其中 {n} 个模型在不同站写法不一（少个 v、点写成横线等），已按同一个模型合并排序——候选里会标出「该站写作…」的那种少数派写法。要调整合并关系，点右上角「同模型合并」。', { n: mergedCount }))}">${t('{n} 个模型跨站写法不一，已合并排序。', { n: mergedCount })}</p>`
     : ''
 
   view.innerHTML = `
@@ -8008,12 +8006,12 @@ function renderGateway() {
           <button data-act="toggle-lan" class="${lan.enabled ? '' : 'primary'}">${lan.enabled ? t('关闭局域网访问') : t('开启局域网访问')}</button>
         </div>
       </div>
-      <div style="border-left:3px solid var(--warn,#d08700);background:var(--warn-soft,rgba(208,135,0,.08));padding:10px 12px;border-radius:8px;margin-bottom:14px;line-height:1.65">
+      <div style="border-left:3px solid var(--warn,#d08700);background:var(--warn-soft,rgba(208,135,0,.08));padding:10px 12px;border-radius:8px;margin-bottom:14px;line-height:1.65"
+        title="${esc(t('面板没有账号体系，局域网访问只靠下面这串令牌守门——令牌被人拿到，就等于交出全部上游 Key。'))}">
         <b>${t('仅在局域网内使用；公网部署请务必关闭。')}</b>
-        ${t('面板没有账号体系，局域网访问只靠下面这串令牌守门——令牌被人拿到，就等于交出全部上游 Key。')}
       </div>
       ${!lan.enabled
-        ? `<p class="hint">${t('关闭时 daemon 根本不在局域网网卡上监听，别的设备连端口都握不上手。打开后立刻生效，不用重启。')}</p>`
+        ? `<p class="hint" title="${esc(t('关闭时 daemon 根本不在局域网网卡上监听，别的设备连端口都握不上手。打开后立刻生效，不用重启。'))}">${t('关闭时局域网内连不上（端口不监听），打开立刻生效。')}</p>`
         : !lan.open
           ? `<p class="hint">${esc(lan.error || t('监听器没起来：可能需要指定网卡（--lan 192.168.x.x）'))}</p>`
           : `
@@ -9563,8 +9561,9 @@ function renderBenchmark() {
         <span>${t('价格校准')}</span>
         <span class="badge" style="opacity:.65">${t('手动触发，不自动跑')}</span>
       </div>
-      <p class="hint" style="margin:8px 0 10px">
-        ${t('给选中的供给各发<b>一次</b>最小请求，拿站点账单反推单价，再和这里的标价比。用来发现「站点页面标价」与「实际扣费」不一致、或基准价币种标错（RUSD/CNY）。<b>不会自动运行</b>——站点可能有几百个模型，自动跑等于几百次上游请求。')}
+      <p class="hint" style="margin:8px 0 10px"
+        title="${esc(t('给选中的供给各发一次最小请求，拿站点账单反推单价，再和这里的标价比。用来发现「站点页面标价」与「实际扣费」不一致、或基准价币种标错（RUSD/CNY）。不会自动运行——站点可能有几百个模型，自动跑等于几百次上游请求。'))}">
+        ${t('各发一次最小请求，用站点账单反推单价与标价比对。')}
       </p>
       <div class="inline-form" style="border-top:none;margin:0;padding-top:0;flex-wrap:wrap;gap:8px">
         <select id="calib-provider" style="max-width:180px">
