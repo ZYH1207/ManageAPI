@@ -352,11 +352,11 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
 {
   const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   const plan = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: true, platform: 'darwin' })
-  const hiddenOk = plan.cmd === 'open' && plan.hidden === true && plan.args.includes('-gjn') && plan.args.includes('-a') && plan.args.includes('Google Chrome') && plan.args.includes('--args')
-  if (hiddenOk) ok('默认隐藏启动：open -gjn -a "Google Chrome" --args …（不切前台、不弹 Dock 前置）', plan.args.slice(0, 5).join(' '))
+  const hiddenOk = plan.cmd === 'open' && plan.hidden === true && plan.args.includes('-gj') && !plan.args.includes('-gjn') && plan.args.includes('-a')
+  if (hiddenOk) ok('（静默模式）隐藏启动用 open -gj -a …（-j 会让窗口永远看不见，已去掉）', plan.args.slice(0, 5).join(' '))
   else bad('隐藏启动参数', JSON.stringify(plan))
   const shown = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: false, platform: 'darwin' })
-  if (shown.cmd === chromePath && !shown.args.includes('-gjn')) ok('关掉隐藏时退回直接启动（窗口甩屏幕外）')
+  if (shown.cmd === chromePath && !shown.args.includes('-j') && !shown.args.includes('-gjn')) ok('默认可见：直接 spawn Chrome（不含 -j，窗口一定在）')
   else bad('非隐藏启动', JSON.stringify(shown))
   const linux = cdp.buildLaunchPlan({ chromePath: '/usr/bin/google-chrome', port: 9444, profile: '/tmp/p', hidden: true, platform: 'linux' })
   if (linux.cmd === '/usr/bin/google-chrome' && !linux.args.includes('-gjn')) ok('非 macOS 不做 open 包装（老实退回直接启动）')
@@ -611,6 +611,21 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   } else bad('15s 兜底', JSON.stringify(result))
   if (s2.reveals >= 1) ok('兜底交人时也 reveal 一次')
   else bad('兜底未弹窗', String(s2.reveals))
+}
+
+// 16. 解隐藏按「这个实例的 pid」，不激活用户日常 Chrome
+{
+  const { readFile: rf } = await import('node:fs/promises')
+  const cdpSrc = await rf(join(root, 'core/browser/chrome-cdp.js'), 'utf8')
+  const blSrc = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/System Events/.test(cdpSrc) && /unix id is/.test(cdpSrc)) ok('reveal 用 AppleScript 按 pid 解隐藏（System Events set visible true）')
+  else bad('按 pid 解隐藏', '没找到 System Events 脚本')
+  if (!/open', \['-a', 'Google Chrome'/.test(cdpSrc)) ok('不再用 open -a 激活（那会去激活用户日常 Chrome）')
+  else bad('残留 open -a', '还会激活用户实例')
+  if (/revealWindow\(\{ pid: launched\.pid/.test(blSrc)) ok('传入的是本实例 pid')
+  else bad('pid 传递', '没把 launched.pid 传给 revealWindow')
+  if (/browserLoginShowWindow === false/.test(blSrc) && /const hidden = !showWindow/.test(blSrc)) ok('默认可见（只有显式关掉 showWindow 才隐藏启动）')
+  else bad('可见性默认值', '没找到 showWindow 逻辑')
 }
 
 bl.resetBrowserLoginsForTest()

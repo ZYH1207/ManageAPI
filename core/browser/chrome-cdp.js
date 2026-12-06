@@ -9,7 +9,7 @@
  * 安全：只用 --remote-debugging-port 绑 127.0.0.1，不往命令行里放任何账号密码。
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import { existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { readPs, killPid, findRunningForProfile, reapOurChrome } from './chrome-reaper.js'
@@ -89,8 +89,10 @@ export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extr
   ]
   if (hidden && platform === 'darwin' && /\.app\/Contents\/MacOS\//.test(String(chromePath || ''))) {
     const appName = String(chromePath).match(/\/([^/]+)\.app\/Contents\/MacOS\//)?.[1]
-    if (appName) return { cmd: 'open', args: ['-gjn', '-a', appName, '--args', ...common], hidden: true }
+    // 只有「要静默」时才隐藏启动（-gj：不抢焦点 + 隐藏）；-j 会让窗口永远看不见
+    if (appName) return { cmd: 'open', args: ['-gj', '-a', appName, '--args', ...common], hidden: true }
   }
+  // 要给人看：直接 spawn Chrome 二进制，窗口一定在（open -gjn 的 -j 会把它藏起来）
   return { cmd: chromePath, args: common, hidden: false }
 }
 
@@ -123,7 +125,7 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
     try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
-  return { child, port: debugPort, profile, hidden: plan.hidden, reused: false, close }
+  return { child, port: debugPort, profile, hidden: plan.hidden, reused: false, pid: child.pid || null, close }
 }
 
 /**
@@ -250,7 +252,7 @@ export class Cdp {
    * 把窗口搬到屏幕中间并置前（只在「需要人动手」时调用；平时窗口在屏幕外）。
    * @returns {Promise<boolean>} 有没有成功挪窗
    */
-  async revealWindow({ left = 120, top = 120, width = 980, height = 760 } = {}) {
+  async revealWindow({ left = 120, top = 120, width = 980, height = 760, pid = null } = {}) {
     try {
       const win = await this.send('Browser.getWindowForTarget', {}, { timeoutMs: 5000 })
       const windowId = win && win.windowId
@@ -261,9 +263,14 @@ export class Cdp {
         }, { timeoutMs: 5000 })
       }
       await this.send('Page.bringToFront', {}, { timeoutMs: 5000 })
-      // macOS：再激活一次 App，保证窗口真的到最前面（open -a 失败不影响主流程）
-      if (process.platform === 'darwin') {
-        try { spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.() } catch { /* 激活失败不致命 */ }
+      // macOS：按 **这个实例的 pid** 解隐藏（open -a 会去激活用户日常那个 Chrome，等于没弹）
+      if (process.platform === 'darwin' && pid) {
+        const script = `tell application "System Events" to set visible of (first process whose unix id is ${Number(pid)}) to true`
+        try {
+          await new Promise((resolve) => {
+            execFile('osascript', ['-e', script], { timeout: 4000 }, () => resolve())
+          })
+        } catch { /* 解隐藏失败不致命 */ }
       }
       return true
     } catch {
