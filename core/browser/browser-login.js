@@ -385,7 +385,23 @@ async function realDriver(context) {
           cdp = cdp2
           launched = relaunch
           await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
-          return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+          // 重开后自动把账号密码再填一次（不然用户对着空登录页还得自己敲）
+          const cred = options.__credential || null
+          let filled = false
+          let fillError = null
+          if (cred && cred.user && cred.password) {
+            for (let i = 0; i < 2 && !filled; i += 1) {
+              if (i > 0) await new Promise((resolve) => setTimeout(resolve, 3000))
+              try {
+                const checkForm = await cdp2.evaluate(HAS_PASSWORD_INPUT_SCRIPT)
+                if (!checkForm) continue
+                const raw = await cdp2.evaluate(fillScript(cred.user, cred.password))
+                const parsed = raw ? JSON.parse(raw) : null
+                filled = Boolean(parsed && parsed.ok)
+              } catch (error) { fillError = String(error && error.message ? error.message : error) }
+            }
+          }
+          return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null, refilled: filled, fillError }
         } catch (error) {
           return { ok: false, mode: 'failed', error: String(error && error.message ? error.message : error) }
         }
@@ -591,6 +607,8 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!credential || !credential.user || !credential.password) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
+
+    options.__credential = credential
 
     // 3) 先认验证码类型，再决定「自动过」还是「交给人」
     const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
