@@ -465,7 +465,10 @@ function longTermBadge(p) {
 function longTermEvidenceText(probe) {
   if (!probe || !probe.evidence) return ''
   const ev = probe.evidence
-  const browser = ev.browser === 'found' ? 'Chrome 有登录态' : ev.browser === 'not-found' ? 'Chrome 无登录态' : ''
+  const browser = ev.browser === 'found-valid' ? 'Chrome 登录态有效'
+    : ev.browser === 'found-invalid' ? 'Chrome 登录态已失效'
+      : ev.browser === 'unknown' ? 'Chrome 登录态未验证'
+        : ev.browser === 'not-found' ? 'Chrome 无登录态' : ''
   const refresh = ev.refresh === 'ok' ? 'refresh 正常' : ev.refresh === 'fail' ? 'refresh 失败' : ''
   const login = ev.login === 'ok' ? '账号登录成功'
     : ev.login === 'captcha' ? '账号登录被验证码拦'
