@@ -1,0 +1,191 @@
+/**
+ * 起一个真实 Chrome 并用 CDP 驱动它。
+ *
+ * 为什么需要：Cloudflare Turnstile 不是「输验证码」，而是浏览器里的脚本算一个
+ * 一次性 token（绑定 site key / IP / 指纹）。daemon 不是浏览器，拿不到它，所以
+ * 程序化登录被 400。要过它，只能真的开一个浏览器，让 Turnstile 自己算。
+ *
+ * 本文件只管「启动 / 连接 / 读写页面 / 关闭」，不含业务判断（那在 browser-login.js）。
+ * 安全：只用 --remote-debugging-port 绑 127.0.0.1，不往命令行里放任何账号密码。
+ */
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, chmodSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const DEFAULT_PATHS = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+]
+
+/** 找 Chrome：settings.chromePath 优先，其次环境变量，再其次常见安装位置 */
+export function findChromePath(settings = {}) {
+  const explicit = String((settings && settings.chromePath) || process.env.MANAGE_API_CHROME_PATH || '').trim()
+  if (explicit) return existsSync(explicit) ? explicit : ''
+  for (const candidate of DEFAULT_PATHS) if (existsSync(candidate)) return candidate
+  return ''
+}
+
+/** 拿一个空闲本地端口 */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.unref()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+/** 站点专用 profile 目录（0700）：复用可保留登录会话，第二次往往免登录 */
+export function profileDirOf(providerId, home = process.env.MANAGE_API_HOME || join(homedir(), '.manage-api')) {
+  const dir = join(home, 'browser-profiles', String(providerId || 'default'))
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  try { chmodSync(dir, 0o700) } catch { /* 文件系统不支持就算了，别因此失败 */ }
+  return dir
+}
+
+/**
+ * 启动 Chrome（headful，窗口甩到屏幕外，尽量不打扰用户）。
+ * @returns {{child:import('node:child_process').ChildProcess, port:number, profile:string, close:()=>Promise<void>}}
+ */
+export async function launchChrome({ chromePath, profile, port, extraArgs = [] } = {}) {
+  const exe = chromePath || findChromePath()
+  if (!exe) throw new Error('没找到可用的 Chrome/Chromium（可在 settings.chromePath 指定路径）')
+  const debugPort = port || (await freePort())
+  const args = [
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--window-size=900,700',
+    // 甩到屏幕外：用户基本看不见，但仍是 headful（headless 过不了 Turnstile，实测）
+    '--window-position=-2200,-2200',
+    ...extraArgs,
+    'about:blank',
+  ]
+  const child = spawn(exe, args, { stdio: 'ignore', detached: true })
+  const close = async () => {
+    try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  return { child, port: debugPort, profile, close }
+}
+
+/** 等 CDP 端口就绪（最多 timeoutMs） */
+export async function waitForCdpPort(port, { timeoutMs = 15000, intervalMs = 200 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`)
+      if (res.ok) return await res.json()
+    } catch { /* 还没起来 */ }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+  throw new Error('Chrome 调试端口没有就绪（可能启动失败或被安全软件拦截）')
+}
+
+/** 取第一个 page target 的 WebSocket 地址 */
+export async function pageTarget(port) {
+  const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+  const page = (list || []).find((t) => t.type === 'page')
+  if (!page || !page.webSocketDebuggerUrl) throw new Error('Chrome 里找不到可用的页面目标')
+  return page.webSocketDebuggerUrl
+}
+
+/** 极简 CDP 客户端：只做我们需要的几件事，带超时，绝不无限等待 */
+export class Cdp {
+  constructor(ws, { defaultTimeoutMs = 15000 } = {}) {
+    this.ws = ws
+    this.defaultTimeoutMs = defaultTimeoutMs
+    this.nextId = 0
+    this.pending = new Map()
+    this.closed = false
+    ws.addEventListener('message', (event) => {
+      let msg
+      try { msg = JSON.parse(event.data) } catch { return }
+      if (!msg.id || !this.pending.has(msg.id)) return
+      const entry = this.pending.get(msg.id)
+      clearTimeout(entry.timer)
+      this.pending.delete(msg.id)
+      if (msg.error) entry.reject(new Error(msg.error.message || 'CDP 调用失败'))
+      else entry.resolve(msg.result)
+    })
+    ws.addEventListener('close', () => {
+      this.closed = true
+      for (const [, entry] of this.pending) {
+        clearTimeout(entry.timer)
+        entry.reject(new Error('Chrome 连接已断开'))
+      }
+      this.pending.clear()
+    })
+  }
+
+  static async connect(url, options = {}) {
+    const ws = new WebSocket(url)
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('连接 Chrome 调试端口超时')), options.timeoutMs || 10000)
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve() })
+      ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('连接 Chrome 调试端口失败')) })
+    })
+    const cdp = new Cdp(ws, options)
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+    return cdp
+  }
+
+  send(method, params = {}, { timeoutMs } = {}) {
+    if (this.closed) return Promise.reject(new Error('Chrome 连接已断开'))
+    const id = ++this.nextId
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`${method} 超时`))
+      }, timeoutMs || this.defaultTimeoutMs)
+      this.pending.set(id, { resolve, reject, timer })
+      try { this.ws.send(JSON.stringify({ id, method, params })) } catch (error) { reject(error) }
+    })
+  }
+
+  async navigate(url, { timeoutMs = 20000 } = {}) {
+    await this.send('Page.navigate', { url }, { timeoutMs })
+    return this.evaluateResult('document.readyState')
+  }
+
+  /** 求值并只要结果值；页面抛错时返回 null（探测用，不中断流程） */
+  async evaluate(expression, { timeoutMs } = {}) {
+    const result = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, { timeoutMs })
+    if (result && result.exceptionDetails) return null
+    return result && result.result ? result.result.value : null
+  }
+
+  evaluateResult(expression) {
+    return this.evaluate(expression).then((value) => value)
+  }
+
+  /** 轮询直到 fn 返回真值；超时抛错，绝不无限等 */
+  async waitFor(fn, { timeoutMs = 30000, intervalMs = 500, label = '等待条件' } = {}) {
+    const deadline = Date.now() + timeoutMs
+    let last = null
+    while (Date.now() < deadline) {
+      last = await fn()
+      if (last) return last
+      await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    }
+    throw new Error(`${label}超时（${Math.round(timeoutMs / 1000)} 秒）`)
+  }
+
+  close() {
+    try { this.ws.close() } catch { /* 已断开 */ }
+  }
+}
