@@ -55,31 +55,49 @@ export function profileDirOf(providerId, home = process.env.MANAGE_API_HOME || j
 }
 
 /**
- * 启动 Chrome（headful，窗口甩到屏幕外，尽量不打扰用户）。
- * @returns {{child:import('node:child_process').ChildProcess, port:number, profile:string, close:()=>Promise<void>}}
+ * 组装启动命令（纯函数，方便单测）。
+ *
+ * `hidden: true`（默认）优先用 macOS 的 `open -gjn -a <App> --args ...`：
+ * -g 不切到前台、-j 隐藏启动、-n 强制新实例（否则会附到你日常那个 Chrome 上，--args 被忽略）。
+ * 拿不到 App 名或不是 macOS 时，退回直接 spawn + 把窗口甩到屏幕外。
+ *
+ * 注意：headless 过不了 Turnstile（实测 47s 不出 token），所以只能是 headful，只是尽量不可见。
  */
-export async function launchChrome({ chromePath, profile, port, extraArgs = [] } = {}) {
-  const exe = chromePath || findChromePath()
-  if (!exe) throw new Error('没找到可用的 Chrome/Chromium（可在 settings.chromePath 指定路径）')
-  const debugPort = port || (await freePort())
-  const args = [
-    `--remote-debugging-port=${debugPort}`,
+export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extraArgs = [], platform = process.platform } = {}) {
+  const common = [
+    `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-extensions',
     '--window-size=900,700',
-    // 甩到屏幕外：用户基本看不见，但仍是 headful（headless 过不了 Turnstile，实测）
+    // 甩到屏幕外：用户基本看不见
     '--window-position=-2200,-2200',
     ...extraArgs,
     'about:blank',
   ]
-  const child = spawn(exe, args, { stdio: 'ignore', detached: true })
+  if (hidden && platform === 'darwin' && /\.app\/Contents\/MacOS\//.test(String(chromePath || ''))) {
+    const appName = String(chromePath).match(/\/([^/]+)\.app\/Contents\/MacOS\//)?.[1]
+    if (appName) return { cmd: 'open', args: ['-gjn', '-a', appName, '--args', ...common], hidden: true }
+  }
+  return { cmd: chromePath, args: common, hidden: false }
+}
+
+/**
+ * 启动 Chrome（headful；默认用 open -gjn 隐藏启动，窗口甩到屏幕外）。
+ * @returns {{child:import('node:child_process').ChildProcess, port:number, profile:string, hidden:boolean, close:()=>Promise<void>}}
+ */
+export async function launchChrome({ chromePath, profile, port, extraArgs = [], hidden = true } = {}) {
+  const exe = chromePath || findChromePath()
+  if (!exe) throw new Error('没找到可用的 Chrome/Chromium（可在 settings.chromePath 指定路径）')
+  const debugPort = port || (await freePort())
+  const plan = buildLaunchPlan({ chromePath: exe, port: debugPort, profile, hidden, extraArgs })
+  const child = spawn(plan.cmd, plan.args, { stdio: 'ignore', detached: true })
   const close = async () => {
     try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
-  return { child, port: debugPort, profile, close }
+  return { child, port: debugPort, profile, hidden: plan.hidden, close }
 }
 
 /** 等 CDP 端口就绪（最多 timeoutMs） */
@@ -171,6 +189,36 @@ export class Cdp {
 
   evaluateResult(expression) {
     return this.evaluate(expression).then((value) => value)
+  }
+
+  /** 在页面坐标点一下（真实鼠标事件，Turnstile 的勾选框只认这个） */
+  async click(x, y, { timeoutMs = 5000 } = {}) {
+    const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1, buttons: 1 }
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: base.x, y: base.y }, { timeoutMs })
+    await this.send('Input.dispatchMouseEvent', { ...base, type: 'mousePressed' }, { timeoutMs })
+    await this.send('Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 }, { timeoutMs })
+    return true
+  }
+
+  /**
+   * 把窗口搬到屏幕中间并置前（只在「需要人动手」时调用；平时窗口在屏幕外）。
+   * @returns {Promise<boolean>} 有没有成功挪窗
+   */
+  async revealWindow({ left = 120, top = 120, width = 980, height = 760 } = {}) {
+    try {
+      const win = await this.send('Browser.getWindowForTarget', {}, { timeoutMs: 5000 })
+      const windowId = win && win.windowId
+      if (windowId) {
+        await this.send('Browser.setWindowBounds', {
+          windowId,
+          bounds: { windowState: 'normal', left, top, width, height },
+        }, { timeoutMs: 5000 })
+      }
+      await this.send('Page.bringToFront', {}, { timeoutMs: 5000 })
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** 轮询直到 fn 返回真值；超时抛错，绝不无限等 */

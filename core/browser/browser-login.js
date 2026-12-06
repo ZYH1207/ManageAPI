@@ -23,6 +23,7 @@ import { pickTokens } from './chrome-local-storage.js'
 import {
   findChromePath, freePort, profileDirOf, launchChrome, waitForCdpPort, pageTarget, Cdp,
 } from './chrome-cdp.js'
+import { CAPTCHA_TYPE_SCRIPT, solveAltcha, altchaSubmitScript } from './altcha.js'
 
 const inflight = new Set()
 const nowIso = () => new Date().toISOString()
@@ -40,10 +41,168 @@ const READ_STORAGE = `(() => {
 })()`
 
 const TURNSTILE_STATE = `(() => {
-  const nodes = [...document.querySelectorAll('[name="cf-turnstile-response"], textarea[name^="cf-chl-widget"]')];
+  // Turnstile 会把 token 写进 cf-turnstile-response；ALTCHA 会把 payload 写进 name 含 altcha 的隐藏域
+  const nodes = [...document.querySelectorAll('[name="cf-turnstile-response"], textarea[name^="cf-chl-widget"], input[name*="altcha" i], textarea[name*="altcha" i]')];
   const lens = nodes.map((n) => (n.value || '').length).filter((n) => n > 0);
-  return JSON.stringify({ tokenLen: lens.length ? Math.max(...lens) : 0, widgets: document.querySelectorAll('.cf-turnstile, .turnstile-wrapper, [data-sitekey]').length, url: location.href });
+  return JSON.stringify({ tokenLen: lens.length ? Math.max(...lens) : 0, url: location.href });
 })()`
+
+/** 浏览器窗口标题：用户一眼认出这是我们起的 profile */
+export const TITLE_PREFIX = 'ManageAPI 站点验证 · '
+
+export function titleScript(name) {
+  const target = JSON.stringify(`${TITLE_PREFIX}${name || ''}`)
+  return `(() => { const t = ${target}; if (document.title !== t) document.title = t; return document.title; })()`
+}
+
+/**
+ * 持续压制标题：站点的 SPA 会自己改 `document.title`，所以每 intervalMs 检查一次、不对就改回。
+ * 窗口存活期间一直生效；返回 stop() 用于收尾时清掉定时器。
+ */
+export function startTitleGuard(cdp, name, { intervalMs = 1000 } = {}) {
+  const enforce = () => { cdp.evaluate(titleScript(name)).catch(() => {}) }
+  enforce()
+  const timer = setInterval(enforce, intervalMs)
+  timer.unref?.()
+  return { stop() { clearInterval(timer) }, enforce }
+}
+
+/** 页面上有没有密码框（SPA 站要点开登录页才渲染，不能导航完就找） */
+export const HAS_PASSWORD_INPUT_SCRIPT = `Boolean(document.querySelector('input[type="password"]'))`
+const HAS_PASSWORD_INPUT = HAS_PASSWORD_INPUT_SCRIPT
+
+/** 首屏没有表单时，点页面里的「登录 / Login」入口 */
+export const CLICK_LOGIN_ENTRY_SCRIPT = `(() => {
+  const nodes = [...document.querySelectorAll('a, button, [role="button"], .el-menu-item, li')];
+  const hit = nodes.find((n) => /^(登录|登 录|登入|sign\s*in|log\s*in|login)$/i.test((n.innerText || n.textContent || '').trim()));
+  if (!hit) return JSON.stringify({ ok: false });
+  hit.click();
+  return JSON.stringify({ ok: true, text: (hit.innerText || '').trim().slice(0, 20) });
+})()`
+const CLICK_LOGIN_ENTRY = CLICK_LOGIN_ENTRY_SCRIPT
+
+/** Turnstile 控件的位置（只读 DOM 几何，不碰令牌） */
+export const TURNSTILE_RECT_SCRIPT = `(() => {
+  // 两种验证码都认：Cloudflare Turnstile（北辰/rapid）与 ALTCHA（codexpert）
+  const sel = '[data-sitekey], .cf-turnstile, #cf-turnstile, .turnstile-wrapper, [class*="turnstile"], [id*="cf-chl"], altcha-widget, [class*="altcha"], iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare"], iframe[title*="challenge" i]';
+  const nodes = [...document.querySelectorAll(sel)];
+  const visible = nodes.filter((n) => { const r = n.getBoundingClientRect(); return r.width > 30 && r.height > 15; });
+  let el = visible.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0];
+  if (!el) {
+    // 兜底：按可见文字找「人机检验 / 验证」那种可点区域（ALTCHA 的壳常被自定义翻译过）
+    const guess = [...document.querySelectorAll('div, span, label, button, a')].find((n) => {
+      const t = (n.innerText || '').trim();
+      const r = n.getBoundingClientRect();
+      return /人机检验|人机验证|点击验证|verify|i'?m not a robot/i.test(t) && t.length < 24 && r.width > 60 && r.height > 16 && r.width < 600;
+    });
+    if (!guess) return JSON.stringify({ ok: false, count: nodes.length });
+    el = guess;
+  }
+  const r = el.getBoundingClientRect();
+  return JSON.stringify({ ok: true, x: r.left, y: r.top, w: r.width, h: r.height, tag: el.tagName, cls: String(el.className || '').slice(0, 40) });
+})()`
+
+/** 点击之后是不是弹出了「需要人做」的交互挑战（图片/勾选确认） */
+export const TURNSTILE_INTERACTIVE_SCRIPT = `(() => {
+  const frames = [...document.querySelectorAll('iframe')].map((f) => f.src || '');
+  const challengeFrame = frames.some((s) => /challenges\\.cloudflare\\.com\\/cdn-cgi\\/challenge-platform|\\/turnstile\\/v0\\/challenge/i.test(s));
+  const text = (document.body ? document.body.innerText : '');
+  const askHuman = /Verify you are human|确认您是真人|请完成验证|验证您是人类|I am human|Human verification/i.test(text);
+  return JSON.stringify({ interactive: challengeFrame || askHuman, challengeFrame, askHuman });
+})()`
+
+/**
+ * 等 Turnstile 出 token，必要时**自己点一下勾选框**（codexpert 实测：光等不会自己过）。
+ *
+ * 节奏：先纯等 5s（很多站自己会过）→ 没 token 就点控件左侧的勾选位置 →
+ * 继续轮询，最多点 3 次（间隔 3s）→ 总上限 60s（可用 timeoutMs 覆盖）。
+ * 点完若弹图片/人机确认 → 返回 turnstile-interactive，让用户去手动过一次。
+ *
+ * @returns {Promise<{ok:boolean, clicks:number, reason?:string, tokenLen?:number}>}
+ */
+export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, maxClicks = 3, clickGapMs = 3000 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  const tokenLenOf = async () => {
+    try {
+      const raw = await cdp.evaluate(TURNSTILE_STATE)
+      const state = raw ? JSON.parse(raw) : null
+      return state && typeof state.tokenLen === 'number' ? state.tokenLen : 0
+    } catch { return 0 }
+  }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, Math.max(0, deadline - Date.now()))))
+
+  let clicked = 0
+  // 第一段：纯等，别一上来就点
+  const quietUntil = Date.now() + Math.min(quietMs, timeoutMs)
+  while (Date.now() < quietUntil) {
+    const len = await tokenLenOf()
+    if (len > 20) return { ok: true, clicks: 0, tokenLen: len }
+    await sleep(700)
+  }
+
+  while (Date.now() < deadline) {
+    const len = await tokenLenOf()
+    if (len > 20) return { ok: true, clicks: clicked, tokenLen: len }
+    if (clicked >= maxClicks) break
+    let rect = null
+    try {
+      const raw = await cdp.evaluate(TURNSTILE_RECT_SCRIPT)
+      rect = raw ? JSON.parse(raw) : null
+    } catch { rect = null }
+    if (!rect || !rect.ok) {
+      // 没有可点的控件：继续等，等不到就是 timeout（不是 interactive）
+      await sleep(700)
+      continue
+    }
+    // 点左边那个勾选框位置（Turnstile 的 checkbox 在控件左侧）
+    const x = Math.round(rect.x + 24)
+    const y = Math.round(rect.y + rect.h / 2)
+    try { await cdp.click(x, y) } catch { /* 点失败就再等一轮 */ }
+    clicked += 1
+    await sleep(clickGapMs)
+    try {
+      const raw = await cdp.evaluate(TURNSTILE_INTERACTIVE_SCRIPT)
+      const state = raw ? JSON.parse(raw) : null
+      if (state && state.interactive) {
+        const len2 = await tokenLenOf()
+        if (len2 > 20) return { ok: true, clicks: clicked, tokenLen: len2 }
+        return { ok: false, clicks: clicked, reason: 'turnstile-interactive' }
+      }
+    } catch { /* 探测失败不致命 */ }
+  }
+
+  const finalLen = await tokenLenOf()
+  if (finalLen > 20) return { ok: true, clicks: clicked, tokenLen: finalLen }
+  return { ok: false, clicks: clicked, reason: 'turnstile-timeout' }
+}
+
+/**
+ * 确保登录表单真的渲染出来（Vue/React 单页站是 JS 渲染的，导航完立刻找必然找不到）。
+ *
+ * 顺序：等最多 30s → 还没有就点页面里的「登录」入口 → 再等 30s。
+ * 失败原因要具体：`login-click-missing`（连登录入口都没有）/ `form-not-found-after-wait`（点了也没有）。
+ *
+ * @returns {Promise<{ok:boolean, clicked?:boolean, reason?:string}>}
+ */
+export async function ensureLoginForm(cdp, { timeoutMs = 30000, intervalMs = 500 } = {}) {
+  const hasForm = async () => Boolean(await cdp.evaluate(HAS_PASSWORD_INPUT))
+  try {
+    await cdp.waitFor(hasForm, { timeoutMs, intervalMs, label: '登录表单渲染' })
+    return { ok: true }
+  } catch { /* 首屏没有表单，继续找登录入口 */ }
+  let clicked = null
+  try {
+    const raw = await cdp.evaluate(CLICK_LOGIN_ENTRY)
+    clicked = raw ? JSON.parse(raw) : null
+  } catch { clicked = null }
+  if (!clicked || !clicked.ok) return { ok: false, reason: 'login-click-missing' }
+  try {
+    await cdp.waitFor(hasForm, { timeoutMs, intervalMs, label: '登录表单渲染' })
+    return { ok: true, clicked: true }
+  } catch {
+    return { ok: false, reason: 'form-not-found-after-wait' }
+  }
+}
 
 /** 在页面里填账号密码并提交。用原生 setter + input 事件，Vue/React 的 v-model 才认。 */
 function fillScript(user, password) {
@@ -56,17 +215,25 @@ function fillScript(user, password) {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     };
-    const inputs = [...document.querySelectorAll('input')];
-    const pass = inputs.find((i) => i.type === 'password');
-    const nameRe = /(email|account|username|login|user)/i;
-    const user = inputs.find((i) => i !== pass && i.type !== 'password' && (nameRe.test(i.name || '') || nameRe.test(i.id || '') || nameRe.test(i.placeholder || '') || i.type === 'email'))
-      || inputs.find((i) => i !== pass && i.type !== 'password' && i.type !== 'hidden');
+    const pass = document.querySelector('input[type="password"]');
+    const bySelector = [
+      'input[type="email"]',
+      'input[name="email"]', 'input[name="username"]', 'input[name="account"]',
+      'input[autocomplete="username"]', 'input[id="username"]', 'input[id="email"]',
+      'input[placeholder*="邮箱"]', 'input[placeholder*="用户名"]', 'input[placeholder*="账号"]',
+    ];
+    let user = null;
+    for (const sel of bySelector) { const el = document.querySelector(sel); if (el && el !== pass) { user = el; break; } }
+    if (!user) {
+      const inputs = [...document.querySelectorAll('input')];
+      user = inputs.find((i) => i !== pass && i.type !== 'password' && i.type !== 'hidden');
+    }
     if (!user || !pass) return JSON.stringify({ ok: false, reason: '找不到账号/密码输入框' });
     setValue(user, ${u});
     setValue(pass, ${p});
-    const candidates = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')];
-    const submit = candidates.find((b) => /登录|登入|sign in|log in|login/i.test((b.innerText || b.value || '').trim()))
-      || document.querySelector('form button[type="submit"], button[type="submit"]');
+    const submit = document.querySelector('form button[type="submit"], button[type="submit"]')
+      || [...document.querySelectorAll('button, [role="button"], input[type="submit"]')]
+        .find((b) => /登录|登入|sign\s*in|log\s*in/i.test((b.innerText || b.value || '').trim()));
     if (!submit) return JSON.stringify({ ok: false, reason: '找不到登录按钮' });
     submit.click();
     return JSON.stringify({ ok: true });
@@ -77,12 +244,13 @@ function fillScript(user, password) {
  * 真实驱动（生产路径）。测试可注入 options.driver 覆盖它。
  */
 async function realDriver(context) {
-  const { provider, settings, onPhase } = context
+  const { provider, settings, onPhase, options = {} } = context
   const chromePath = findChromePath(settings)
   if (!chromePath) throw new Error('没找到可用的 Chrome（可在 settings.chromePath 指定）')
   const profile = profileDirOf(provider.id)
   const port = await freePort()
-  const launched = await launchChrome({ chromePath, profile, port })
+  const hidden = !(settings && settings.browserLoginHidden === false)
+  const launched = await launchChrome({ chromePath, profile, port, hidden })
   let cdp = null
   try {
     onPhase?.('launching')
@@ -95,7 +263,39 @@ async function realDriver(context) {
     })()
     onPhase?.('navigating')
     await cdp.navigate(loginUrl)
+    onPhase?.('waiting-form')
+    let form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+    if (!form.ok) {
+      // SPA 站可能没有 /login 路由（404/空白）：退回站点根，再点页面里的登录入口
+      await cdp.navigate(`${new URL(loginUrl).origin}/`)
+      form = await ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 })
+    }
+    if (!form.ok) {
+      return {
+        async readTokens() { return null },
+        async fillAndSubmit() { return { ok: false, reason: form.reason } },
+        async waitTurnstile() { return { ok: false, reason: '未找到登录表单，未进入验证码阶段' } },
+        async close() { cdp?.close(); await launched.close() },
+      }
+    }
+    const guard = startTitleGuard(cdp, provider.name || provider.id)
     return {
+      async captchaType() {
+        try {
+          const raw = await cdp.evaluate(CAPTCHA_TYPE_SCRIPT)
+          const state = raw ? JSON.parse(raw) : null
+          return state || { type: 'none', challenge: '' }
+        } catch { return { type: 'none', challenge: '' } }
+      },
+      async solveAltcha(challenge) {
+        const solution = solveAltcha(challenge)
+        if (!solution) return { ok: false, reason: 'altcha-failed' }
+        try {
+          const raw = await cdp.evaluate(altchaSubmitScript(solution.payload))
+          const applied = raw ? JSON.parse(raw) : null
+          return applied && applied.ok ? { ok: true, attempts: solution.attempts } : { ok: false, reason: 'altcha-failed' }
+        } catch { return { ok: false, reason: 'altcha-failed' } }
+      },
       async readTokens() {
         const raw = await cdp.evaluate(READ_STORAGE)
         if (!raw) return null
@@ -111,19 +311,20 @@ async function realDriver(context) {
         return { ok: true }
       },
       async waitTurnstile(timeoutMs) {
+        // 先等，等不到就自己点勾选框；点了还要人做就如实降级
+        return driveTurnstile(cdp, { timeoutMs: timeoutMs || 60000 })
+      },
+      async reveal() {
+        // 需要人动手时：挪到屏幕中间 + 置前（平时窗口在屏幕外）
+        return cdp.revealWindow()
+      },
+      async readText() {
         try {
-          await cdp.waitFor(async () => {
-            const raw = await cdp.evaluate(TURNSTILE_STATE)
-            if (!raw) return false
-            const state = JSON.parse(raw)
-            return state && state.tokenLen > 20
-          }, { timeoutMs, intervalMs: 700, label: 'Turnstile 出 token' })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, reason: error.message }
-        }
+          return await cdp.evaluate(`(document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 200)`)
+        } catch { return '' }
       },
       async close() {
+        try { guard.stop() } catch { /* 已停 */ }
         cdp?.close()
         await launched.close()
       },
@@ -132,6 +333,58 @@ async function realDriver(context) {
     cdp?.close()
     await launched.close()
     throw error
+  }
+}
+
+/** 交给人接管中的站：finally 不关浏览器，等用户操作完再回收 */
+const handoffs = new Set()
+
+/**
+ * 把这一站交给人：窗口留着（最多 manualTimeoutMs，默认 5 分钟），
+ * 后台每 2 秒读一次令牌，读到就自动导入 + 续期，然后关窗口。
+ */
+async function takeOver({ reason, detail, captchaType, driver, providerId, options }) {
+  handoffs.add(providerId)
+  // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
+  try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
+  const envWait = Number(process.env.MANAGE_API_MANUAL_TIMEOUT_MS)
+  const waitMs = Number(options.manualTimeoutMs) > 0
+    ? Number(options.manualTimeoutMs)
+    : (Number.isFinite(envWait) && envWait > 0 ? envWait : 300000)
+  ;(async () => {
+    const deadline = Date.now() + waitMs
+    try {
+      while (Date.now() < deadline) {
+        const found = await driver.readTokens()
+        if (found && found.tokens && found.tokens.accessToken) {
+          await importProviderSession(providerId, {
+            access_token: found.tokens.accessToken,
+            ...(found.tokens.refreshToken ? { refresh_token: found.tokens.refreshToken } : {}),
+          })
+          await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
+          await mutate((live) => {
+            const p = (live.providers || []).find((x) => x && x.id === providerId)
+            if (p) p.manualVerifyNeeded = null
+          })
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
+      }
+    } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
+      try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
+      handoffs.delete(providerId)
+    }
+  })()
+  return {
+    phase: 'needs-manual',
+    reason,
+    captchaType: captchaType || 'unknown',
+    expiresAt: null,
+    chain: null,
+    keepOpen: true,
+    sessionId: `bl-${providerId}-${Date.now()}`,
+    manualUrl: options.manualUrl || '',
+    detail: `${detail}（窗口最多保留 ${Math.round(waitMs / 60000)} 分钟，你完成后令牌会自动读回）`,
   }
 }
 
@@ -153,10 +406,32 @@ export async function runBrowserLogin(providerId, options = {}) {
     const db = await readDb()
     const provider = (db.providers || []).find((p) => p && p.id === providerId)
     if (!provider) throw new Error('站点不存在')
+    // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
+    if (db.settings && db.settings.browserLoginEnabled === false) {
+      return {
+        phase: 'needs-manual',
+        reason: 'disabled-by-setting',
+        expiresAt: null,
+        chain: null,
+        detail: '后台浏览器登录已在设置里关闭：请点「去验证」手动登录一次，或把设置里的开关打开',
+      }
+    }
+    // 硬规则：没有账号密码就不启动浏览器（别在没凭据时瞎开 Chrome）
+    if (!provider.loginCred) {
+      return {
+        phase: 'needs-credentials',
+        reason: 'no-credentials',
+        captchaType: null,
+        expiresAt: null,
+        chain: null,
+        detail: '先在账号密码区填一次账号密码：没有凭据不会启动后台浏览器',
+      }
+    }
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,
       settings: db.settings || {},
       onPhase: options.onPhase,
+      options,
     })
     if (!driver) throw new Error('浏览器驱动不可用')
 
@@ -181,6 +456,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       return {
         phase: 'captured',
         reason,
+        captchaType: options.__captchaType || null,
         expiresAt: (chain && chain.expiresAt) || (current && current.expiresAt) || null,
         chain: chain
           ? { ok: Boolean(chain.ok), method: chain.method || null, final: chain.final || null, steps: (chain.steps || []).map((s) => ({ name: s.name, ok: s.ok, error: s.error })) }
@@ -208,15 +484,44 @@ export async function runBrowserLogin(providerId, options = {}) {
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
 
-    // 3) 填表提交 + 等 Turnstile
+    // 3) 先认验证码类型，再决定「自动过」还是「交给人」
+    const captcha = (await driver.captchaType?.()) || { type: 'none', challenge: '' }
+    options.__captchaType = captcha.type
+    const manual = (reason, detail) => takeOver({ reason, detail, captchaType: captcha.type, driver, providerId, options })
+
+    if (captcha.type === 'slider') {
+      return await manual('captcha-slider', '这个站是滑块/拼图验证：请在弹出的窗口里拖一下完成，完成后会自动读取令牌')
+    }
+    if (captcha.type === 'image') {
+      return await manual('captcha-image', '这个站是图片/点选验证：请在弹出的窗口里完成，完成后会自动读取令牌')
+    }
+
     const submitted = await driver.fillAndSubmit(credential.user, credential.password)
     if (!submitted || !submitted.ok) {
-      return { phase: 'needs-manual', reason: 'form-not-found', expiresAt: null, chain: null, detail: `自动填表失败：${(submitted && submitted.reason) || '找不到登录表单'}` }
+      const why = (submitted && submitted.reason) || 'form-not-found-after-wait'
+      const known = ['form-not-found-after-wait', 'login-click-missing'].includes(why) ? why : 'form-not-found-after-wait'
+      return { phase: 'needs-manual', reason: known, captchaType: captcha.type, expiresAt: null, chain: null, detail: `没找到可登录的表单：${
+        known === 'login-click-missing' ? '页面上连「登录」入口都没有，站点可能改了登录页结构' : '等了 30 秒表单也没渲染出来（是不是被风控挡了）'
+      }` }
     }
-    const turnstile = await driver.waitTurnstile(options.turnstileTimeoutMs || 60000)
-    if (!turnstile.ok) {
-      return { phase: 'needs-manual', reason: 'turnstile-timeout', expiresAt: null, chain: null, detail: `${turnstile.reason}：这个站的验证码在自动化浏览器里也过不去，请点「去验证」手动登录一次` }
+
+    if (captcha.type === 'altcha') {
+      // ALTCHA 是纯计算题：程序自己算 proof-of-work，算不出来才交人
+      const solved = await driver.solveAltcha?.(captcha.challenge)
+      if (!solved || !solved.ok) return await manual('altcha-failed', 'ALTCHA 自算没成功：请在弹出的窗口里手动完成一次')
+    } else if (captcha.type === 'turnstile' || captcha.type === 'none') {
+      const turnstile = await driver.waitTurnstile(options.turnstileTimeoutMs || 60000)
+      if (!turnstile.ok) {
+        const why = turnstile.reason === 'turnstile-interactive' ? 'turnstile-interactive' : 'turnstile-timeout'
+        return await manual(why, why === 'turnstile-interactive'
+          ? `点了 ${turnstile.clicks || 0} 次 Turnstile，站点仍要求人完成图片/勾选确认`
+          : `等了 ${Math.round((options.turnstileTimeoutMs || 60000) / 1000)} 秒、点了 ${turnstile.clicks || 0} 次也没出 token`)
+      }
     }
+
+    // 有些站要求「先过验证码、登录按钮才真正生效」：验证码过了再提交一次。
+    // 对第一遍就成功的站，这次重复提交无害（页面只是重新走一遍登录）。
+    try { await driver.fillAndSubmit(credential.user, credential.password) } catch { /* 重复提交失败不致命 */ }
 
     // 4) 等登录写回令牌（提交后站点自己调登录接口，把 token 写进 localStorage）
     const after = await (async () => {
@@ -232,7 +537,15 @@ export async function runBrowserLogin(providerId, options = {}) {
       return null
     })()
     if (!after) {
-      return { phase: 'needs-manual', reason: 'login-not-completed', expiresAt: null, chain: null, detail: '页面提交了但没拿到新令牌（可能账号密码不对或被风控），请点「去验证」手动登录' }
+      let hint = ''
+      try { hint = (await driver.readText?.()) || '' } catch { hint = '' }
+      return {
+        phase: 'needs-manual',
+        reason: 'login-not-completed',
+        expiresAt: null,
+        chain: null,
+        detail: `页面提交了但没拿到新令牌（可能账号密码不对、验证码没被接受、或被风控）${hint ? `；页面提示：${hint}` : ''}`,
+      }
     }
     return await adopt(after.tokens, 'login-submitted')
   } catch (error) {
@@ -246,7 +559,10 @@ export async function runBrowserLogin(providerId, options = {}) {
       detail: `浏览器自动登录失败：${message}`,
     }
   } finally {
-    try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
+    // 交人接管（keepOpen）时窗口要留着给用户操作，由 takeOver 的后台循环负责关
+    if (!handoffs.has(providerId)) {
+      try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
+    }
     inflight.delete(providerId)
   }
 }

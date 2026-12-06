@@ -33,6 +33,7 @@ const base = `http://127.0.0.1:${station.address().port}`
 
 const home = mkdtempSync(join(tmpdir(), 'ma-blogin-'))
 process.env.MANAGE_API_HOME = home
+process.env.MANAGE_API_MANUAL_TIMEOUT_MS = '120' // 测试里把「留窗口给人」的上限压到 120ms
 process.env.MANAGE_API_BROWSER_HOME = join(home, 'no-browser')
 
 const store = await import(join(root, 'core/store/store.js'))
@@ -76,7 +77,7 @@ const futureIso = () => new Date(Date.now() + 2 * 86400_000).toISOString()
 
 /** 造一个假驱动；steps 决定行为；记录 close 与收到的密码 */
 function fakeDriver(plan) {
-  const seen = { closed: 0, passwords: [], fills: 0 }
+  const seen = { closed: 0, passwords: [], fills: 0, reveals: 0 }
   let reads = 0
   return {
     seen,
@@ -93,6 +94,7 @@ function fakeDriver(plan) {
       async waitTurnstile(ms) {
         return plan.waitTurnstile ? plan.waitTurnstile(ms) : { ok: true }
       },
+      async reveal() { seen.reveals += 1; return true },
       async close() { seen.closed += 1 },
     },
   }
@@ -129,8 +131,10 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   const result = await bl.runBrowserLogin('p-fill', { driver: () => driver })
   if (result.phase === 'captured' && result.reason === 'login-submitted') ok('填表 + Turnstile 通过 → captured（login-submitted）')
   else bad('填表登录', JSON.stringify(result))
-  if (seen.passwords.length === 1 && seen.passwords[0] === PASSWORD) ok('驱动确实拿到了账号密码（只在内存里）')
+  if (seen.passwords.length >= 1 && seen.passwords[0] === PASSWORD && seen.passwords.every((p) => p === PASSWORD)) ok('驱动确实拿到了账号密码（只在内存里）', `${seen.passwords.length} 次提交`)
   else bad('密码传递', String(seen.passwords.length))
+  if (seen.passwords.length === 2) ok('验证码过后会再提交一次（ALTCHA 那种「先验证码、按钮才生效」的站）')
+  else bad('重复提交', String(seen.passwords.length))
   if (!JSON.stringify(result).includes(PASSWORD)) ok('返回值里不含密码')
   else bad('密码泄漏', '结果里出现密码')
 }
@@ -142,10 +146,13 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
     readTokens: () => null,
     waitTurnstile: () => ({ ok: false, reason: 'Turnstile 出 token 超时（60 秒）' }),
   })
-  const result = await bl.runBrowserLogin('p-ts', { driver: () => driver })
-  if (result.phase === 'needs-manual' && result.reason === 'turnstile-timeout') ok('Turnstile 超时 → needs-manual（前端改走「去验证」）')
+  const result = await bl.runBrowserLogin('p-ts', { driver: () => driver, manualTimeoutMs: 80 })
+  if (result.phase === 'needs-manual' && result.reason === 'turnstile-timeout' && result.keepOpen) ok('Turnstile 超时 → needs-manual 且保留窗口（keepOpen）让用户接管')
   else bad('Turnstile 超时', JSON.stringify(result))
-  if (seen.closed === 1) ok('超时也一样关掉 Chrome')
+  if (seen.reveals === 1) ok('需要人动手时把窗口弹出来（reveal 调 1 次）')
+  else bad('窗口未弹出', String(seen.reveals))
+  await new Promise((r) => setTimeout(r, 300))
+  if (seen.closed === 1) ok('用户接管超时后窗口仍会被回收（上限约 5 分钟，测试压到 80ms）')
   else bad('超时未关闭', String(seen.closed))
 }
 
@@ -169,7 +176,7 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   await seed({ id: 'p-nocred', withCred: false })
   const { driver, seen } = fakeDriver({ readTokens: () => null })
   const result = await bl.runBrowserLogin('p-nocred', { driver: () => driver })
-  if (result.phase === 'needs-manual' && result.reason === 'no-credentials') ok('没存账号密码 → needs-manual（提示先填一次）')
+  if (result.phase === 'needs-credentials' && result.reason === 'no-credentials') ok('没存账号密码 → needs-credentials（连浏览器都不启动）')
   else bad('无凭据', JSON.stringify(result))
   if (seen.fills === 0) ok('没凭据时不尝试填表')
   else bad('不该填表', String(seen.fills))
@@ -192,6 +199,142 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('并发', JSON.stringify({ busyCode, phase: result.phase }))
 }
 
+// 6.5 SPA 站：导航完先等表单渲染，等不到再点「登录」入口（codexpert 实测 3 秒就 form-not-found）
+{
+  // a) 表单立刻就有（普通站）
+  const cdpA = {
+    calls: 0,
+    async evaluate(expr) { this.calls += 1; return expr === 'form' ? true : null },
+    async waitFor(fn) { return fn() },
+  }
+  // 用一个「evaluate 返回布尔」的假 cdp 直接验 ensureLoginForm 的分支
+  const formCdp = (plan) => ({
+    evaluates: [],
+    waits: 0,
+    async evaluate(script) {
+      this.evaluates.push(script)
+      if (script === bl.HAS_PASSWORD_INPUT_SCRIPT) return plan.formAfter ? plan.formAfter(this.evaluates.length) : false
+      if (script === bl.CLICK_LOGIN_ENTRY_SCRIPT) { plan.clicked = true; return JSON.stringify(plan.click || { ok: false }) }
+      return null
+    },
+    async waitFor(fn, opts) {
+      this.waits += 1
+      const deadline = Date.now() + Math.min(opts.timeoutMs, 50)
+      while (Date.now() < deadline) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 5)) }
+      throw new Error(opts.label + '超时')
+    },
+  })
+  // 表单第一次就有
+  {
+    const c = formCdp({ formAfter: () => true })
+    const r = await bl.ensureLoginForm(c, { timeoutMs: 200, intervalMs: 5 })
+    if (r.ok && c.waits === 1) ok('SPA：首屏就有密码框 → 直接可用（普通站不受影响）')
+    else bad('SPA 首屏表单', JSON.stringify(r))
+  }
+  // 首屏没表单，点登录入口后出现
+  {
+    const plan = { clicked: false, click: { ok: true, text: '登录' } }
+    plan.formAfter = () => plan.clicked   // 点了登录入口之后表单才渲染
+    const c = formCdp(plan)
+    const r = await bl.ensureLoginForm(c, { timeoutMs: 60, intervalMs: 5 })
+    if (r.ok && r.clicked && c.evaluates.some((e) => e === bl.CLICK_LOGIN_ENTRY_SCRIPT)) ok('SPA：先等渲染 → 点「登录」入口 → 表单出来')
+    else bad('SPA 点入口', JSON.stringify(r))
+  }
+  // 连登录入口都没有
+  {
+    const c = formCdp({ formAfter: () => false, click: { ok: false } })
+    const r = await bl.ensureLoginForm(c, { timeoutMs: 40, intervalMs: 5 })
+    if (!r.ok && r.reason === 'login-click-missing') ok('SPA：连登录入口都没有 → login-click-missing')
+    else bad('SPA 无入口', JSON.stringify(r))
+  }
+  // 点了也没有
+  {
+    const c = formCdp({ formAfter: () => false, click: { ok: true } })
+    const r = await bl.ensureLoginForm(c, { timeoutMs: 40, intervalMs: 5 })
+    if (!r.ok && r.reason === 'form-not-found-after-wait') ok('SPA：点了登录也没渲染 → form-not-found-after-wait')
+    else bad('SPA 等待超时', JSON.stringify(r))
+  }
+  // 编排层：表单找不到时返回这两个具体理由，而不是笼统的 form-not-found
+  {
+    await seed({ id: 'p-spa' })
+    const { driver } = fakeDriver({ readTokens: () => null, fillAndSubmit: () => ({ ok: false, reason: 'form-not-found-after-wait' }) })
+    const result = await bl.runBrowserLogin('p-spa', { driver: () => driver })
+    if (result.phase === 'needs-manual' && result.reason === 'form-not-found-after-wait') ok('编排层如实带回 form-not-found-after-wait（不再笼统）')
+    else bad('SPA 理由映射', JSON.stringify(result))
+  }
+}
+
+// 6.8 Turnstile 要抠勾选框：先等，等不到就自己点（codexpert 实证）
+{
+  function fakeCdp(plan) {
+    const state = { clicks: 0, clickedAt: [] }
+    return {
+      state,
+      async evaluate(script) {
+        if (script === bl.TURNSTILE_STATE_SCRIPT_CONST || (typeof script === 'string' && /cf-turnstile-response|cf-chl-widget/.test(script) && /tokenLen/.test(script))) {
+          const len = (plan.tokenAfterClicks ?? 0) <= state.clicks && plan.expectToken !== false ? 730 : 0
+          return JSON.stringify({ tokenLen: len, widgets: 1, url: 'x' })
+        }
+        if (typeof script === 'string' && /getBoundingClientRect/.test(script) && /data-sitekey/.test(script)) {
+          return plan.widget === false ? JSON.stringify({ ok: false }) : JSON.stringify({ ok: true, x: 100, y: 100, w: 300, h: 65, tag: 'DIV' })
+        }
+        if (typeof script === 'string' && /interactive/.test(script) && /challenge-platform/.test(script)) {
+          return JSON.stringify({ interactive: Boolean(plan.interactive), challengeFrame: Boolean(plan.interactive) })
+        }
+        return null
+      },
+      async click(x, y) { state.clicks += 1; state.clickedAt.push([x, y]); return true },
+    }
+  }
+
+  // a) 自己就出 token → 一次都不点
+  {
+    const c = fakeCdp({ tokenAfterClicks: 0 })
+    const r = await bl.driveTurnstile(c, { quietMs: 1200, timeoutMs: 3000, clickGapMs: 10 })
+    if (r.ok && r.clicks === 0) ok('Turnstile 自己出 token → 不去点（普通站不受影响）')
+    else bad('自出 token', JSON.stringify(r))
+  }
+  // b) 点一次后出 token
+  {
+    const c = fakeCdp({ tokenAfterClicks: 1 })
+    const r = await bl.driveTurnstile(c, { quietMs: 0, timeoutMs: 3000, clickGapMs: 10 })
+    const [pt] = c.state.clickedAt
+    if (r.ok && r.clicks === 1 && pt && pt[0] === 124) ok('等不到就点勾选框（点左侧 x+24）→ 出 token', JSON.stringify(pt))
+    else bad('点一下出 token', JSON.stringify({ r, pt }))
+  }
+  // c) 点了弹图片/人机确认 → turnstile-interactive
+  {
+    const c = fakeCdp({ tokenAfterClicks: 9, interactive: true })
+    const r = await bl.driveTurnstile(c, { quietMs: 0, timeoutMs: 3000, clickGapMs: 10 })
+    if (!r.ok && r.reason === 'turnstile-interactive' && r.clicks === 1) ok('点了还要人做（图片挑战）→ turnstile-interactive')
+    else bad('interactive', JSON.stringify(r))
+  }
+  // d) 没有控件可点 → 纯 timeout
+  {
+    const c = fakeCdp({ widget: false, expectToken: false })
+    const r = await bl.driveTurnstile(c, { quietMs: 0, timeoutMs: 200, clickGapMs: 10 })
+    if (!r.ok && r.reason === 'turnstile-timeout' && r.clicks === 0) ok('页面上没有 Turnstile 控件 → timeout（不误报 interactive）')
+    else bad('无控件', JSON.stringify(r))
+  }
+  // e) 编排层：interactive 落到 needs-manual 且 reason 正确
+  {
+    await seed({ id: 'p-tsi' })
+    const { driver } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: false, reason: 'turnstile-interactive', clicks: 2 }) })
+    const result = await bl.runBrowserLogin('p-tsi', { driver: () => driver })
+    if (result.phase === 'needs-manual' && result.reason === 'turnstile-interactive' && result.detail.includes('点了 2 次')) {
+      ok('编排层：turnstile-interactive → needs-manual，并说明点了几次')
+    } else bad('interactive 映射', JSON.stringify(result))
+  }
+  // f) 编排层：纯 timeout 仍然是 turnstile-timeout
+  {
+    await seed({ id: 'p-tst' })
+    const { driver } = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: false, reason: 'turnstile-timeout', clicks: 3 }) })
+    const result = await bl.runBrowserLogin('p-tst', { driver: () => driver })
+    if (result.phase === 'needs-manual' && result.reason === 'turnstile-timeout') ok('编排层：turnstile-timeout 保持原名（区分「没控件/没 token」）')
+    else bad('timeout 映射', JSON.stringify(result))
+  }
+}
+
 // 7. 基础件：profile 目录 0700 + Chrome 路径可配置
 {
   const dir = cdp.profileDirOf('x', home)
@@ -203,6 +346,116 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('chromePath', cdp.findChromePath({ chromePath: fakePath }))
   if (cdp.findChromePath({ chromePath: '/nope/chrome' }) === '') ok('指定了不存在的路径就老实报空（不瞎跑）')
   else bad('chromePath 校验', '不存在的路径也被接受')
+}
+
+// 8. 隐藏启动 + 开关（用户要求后台静默、可一键关）
+{
+  const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  const plan = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: true, platform: 'darwin' })
+  const hiddenOk = plan.cmd === 'open' && plan.hidden === true && plan.args.includes('-gjn') && plan.args.includes('-a') && plan.args.includes('Google Chrome') && plan.args.includes('--args')
+  if (hiddenOk) ok('默认隐藏启动：open -gjn -a "Google Chrome" --args …（不切前台、不弹 Dock 前置）', plan.args.slice(0, 5).join(' '))
+  else bad('隐藏启动参数', JSON.stringify(plan))
+  const shown = cdp.buildLaunchPlan({ chromePath, port: 9444, profile: '/tmp/p', hidden: false, platform: 'darwin' })
+  if (shown.cmd === chromePath && !shown.args.includes('-gjn')) ok('关掉隐藏时退回直接启动（窗口甩屏幕外）')
+  else bad('非隐藏启动', JSON.stringify(shown))
+  const linux = cdp.buildLaunchPlan({ chromePath: '/usr/bin/google-chrome', port: 9444, profile: '/tmp/p', hidden: true, platform: 'linux' })
+  if (linux.cmd === '/usr/bin/google-chrome' && !linux.args.includes('-gjn')) ok('非 macOS 不做 open 包装（老实退回直接启动）')
+  else bad('非 macOS', JSON.stringify(linux))
+  if (plan.args.includes('--window-position=-2200,-2200') && !plan.args.some((a) => /headless/i.test(a))) {
+    ok('仍是 headful（headless 过不了 Turnstile）+ 窗口甩到屏幕外')
+  } else bad('headful/屏外', JSON.stringify(plan.args))
+
+  // 开关关掉 → 不起浏览器，直接 needs-manual
+  await seed({ id: 'p-off' })
+  await store.mutate((db) => { db.settings = { ...(db.settings || {}), browserLoginEnabled: false } })
+  const result = await bl.runBrowserLogin('p-off', { driver: () => { throw new Error('不该起浏览器') } })
+  await store.mutate((db) => { db.settings = { ...(db.settings || {}), browserLoginEnabled: true } })
+  if (result.phase === 'needs-manual' && result.reason === 'disabled-by-setting') ok('设置里关掉开关 → 不启动浏览器，直接 needs-manual（disabled-by-setting）')
+  else bad('开关生效', JSON.stringify(result))
+}
+
+// 9. 验证码分型：能自动的自动，图片/滑块交人（不弹眼前 → 需要时弹出来）
+{
+  const run = async (id, captcha, extra = {}) => {
+    await seed({ id })
+    const { driver, seen } = fakeDriver({
+      readTokens: extra.readTokens || (() => ({ tokens: { accessToken: 'typed-token', refreshToken: null, expiresAt: futureIso() } })),
+      waitTurnstile: extra.waitTurnstile || (() => ({ ok: true, clicks: 0 })),
+      fillAndSubmit: () => ({ ok: true }),
+    })
+    driver.captchaType = async () => ({ type: captcha.type, challenge: captcha.challenge || '' })
+    driver.solveAltcha = async () => (extra.altcha || { ok: true })
+    const result = await bl.runBrowserLogin(id, { driver: () => driver, manualTimeoutMs: 60 })
+    return { result, seen }
+  }
+
+  const slider = await run('p-slider', { type: 'slider' }, { readTokens: () => null })
+  if (slider.result.phase === 'needs-manual' && slider.result.reason === 'captcha-slider' && slider.result.keepOpen && slider.result.captchaType === 'slider') {
+    ok('滑块/拼图 → needs-manual(captcha-slider) + keepOpen（窗口留给人）')
+  } else bad('滑块分型', JSON.stringify(slider.result))
+  if (slider.seen.reveals === 1) ok('滑块接管时把窗口弹出来')
+  else bad('滑块未弹窗', String(slider.seen.reveals))
+
+  const image = await run('p-image', { type: 'image' }, { readTokens: () => null })
+  if (image.result.reason === 'captcha-image' && image.result.keepOpen) ok('图片/点选 → needs-manual(captcha-image)，没做图像识别')
+  else bad('图片分型', JSON.stringify(image.result))
+
+  // ALTCHA 自算成功：先没有登录态，提交后才写回令牌
+  const altchaOk = await (async () => {
+    await seed({ id: 'p-altcha-ok' })
+    const { driver, seen } = fakeDriver({
+      readTokens: (n) => (n === 1 ? null : { tokens: { accessToken: 'altcha-token', refreshToken: null, expiresAt: futureIso() } }),
+      waitTurnstile: () => ({ ok: true, clicks: 0 }),
+      fillAndSubmit: () => ({ ok: true }),
+    })
+    driver.captchaType = async () => ({ type: 'altcha', challenge: 'x' })
+    driver.solveAltcha = async () => ({ ok: true })
+    const result = await bl.runBrowserLogin('p-altcha-ok', { driver: () => driver, manualTimeoutMs: 60 })
+    return { result, seen }
+  })()
+  if (altchaOk.result.phase === 'captured' && altchaOk.result.captchaType === 'altcha') ok('ALTCHA → 自算 PoW 成功后继续登录（不需要人）')
+  else bad('ALTCHA 自算', JSON.stringify(altchaOk.result))
+
+  const altchaBad = await run('p-altcha-bad', { type: 'altcha', challenge: 'x' }, { readTokens: () => null, altcha: { ok: false }, waitTurnstile: () => ({ ok: true }) })
+  if (altchaBad.result.reason === 'altcha-failed' && altchaBad.result.keepOpen) ok('ALTCHA 算不出来 → altcha-failed，交人')
+  else bad('ALTCHA 失败', JSON.stringify(altchaBad.result))
+
+  // ALTCHA 纯函数：给一个已知解验证真能算出来
+  const { createHash } = await import('node:crypto')
+  const salt = 'test-salt-'
+  const number = 4242
+  const hash = createHash('sha256').update(salt + number).digest('hex')
+  const challengeRaw = JSON.stringify({ algorithm: 'SHA-256', challenge: hash, salt, signature: 'sig', maxnumber: 20000 })
+  const solvedByBl = bl.solveAltcha ? null : null
+  const altchaMod = await import(join(root, 'core/browser/altcha.js'))
+  const solved = altchaMod.solveAltcha(challengeRaw)
+  if (solved && solved.number === number && typeof solved.payload === 'string' && solved.payload.length > 20) {
+    ok('ALTCHA 求解器：已知 challenge 能算出正确 number 与 payload', `attempts=${solved.attempts}`)
+  } else bad('ALTCHA 求解器', JSON.stringify(solved))
+  const invalid = altchaMod.solveAltcha('not-a-challenge')
+  if (invalid === null) ok('ALTCHA：解析不了的 challenge 返回 null（不瞎算）')
+  else bad('ALTCHA 非法输入', JSON.stringify(invalid))
+}
+
+// 10. 窗口标题固定成「ManageAPI 站点验证 · <站名>」，SPA 改了就压回去
+{
+  const calls = []
+  const fakeCdp = {
+    async evaluate(script) { calls.push(script); return 'ok' },
+  }
+  const guard = bl.startTitleGuard(fakeCdp, '北辰', { intervalMs: 30 })
+  await new Promise((r) => setTimeout(r, 80))
+  guard.stop()
+  const after = calls.length
+  await new Promise((r) => setTimeout(r, 60))
+  const target = `ManageAPI 站点验证 · 北辰`
+  const setsTarget = calls.every((c) => c.includes('document.title') && c.includes('ManageAPI 站点验证'))
+  if (setsTarget && calls[0].includes(target)) ok('标题脚本设成「ManageAPI 站点验证 · 北辰」')
+  else bad('标题内容', calls[0] && calls[0].slice(0, 120))
+  if (after >= 2) ok('持续压制：1 秒一次检查（测试压到 30ms，至少压了 2 次）', `${after} 次`)
+  else bad('压制次数', String(after))
+  if (calls.length === after) ok('stop() 之后不再改标题（收尾干净）')
+  else bad('stop 未生效', `${calls.length} vs ${after}`)
 }
 
 bl.resetBrowserLoginsForTest()
