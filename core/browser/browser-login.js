@@ -488,10 +488,31 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
             access_token: found.tokens.accessToken,
             ...(found.tokens.refreshToken ? { refresh_token: found.tokens.refreshToken } : {}),
           })
-          await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
+          const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
           await mutate((live) => {
             const p = (live.providers || []).find((x) => x && x.id === providerId)
-            if (p) p.manualVerifyNeeded = null
+            if (!p) return
+            p.manualVerifyNeeded = null
+            // 成功就要记 captured：清掉失败现场（截图/URL/文本），别把成功写成 failed
+            p.browserLogin = {
+              at: nowIso(),
+              phase: 'captured',
+              captchaType: captchaType || null,
+              closed: true,
+              method: chain && chain.method ? chain.method : null,
+              expiresAt: (chain && chain.expiresAt) || p.adminTokenExpiresAt || null,
+            }
+            // refresh 实测可用就写进探测证据：判档按「refresh 实测成功」给 auto，
+            // 不因为曾经出现过验证码历史就把一个能自续的站压成 manual
+            if (chain && chain.method === 'refresh') {
+              p.longTermProbe = {
+                phase: 'done',
+                at: nowIso(),
+                tier: 'auto',
+                reason: '接管登录后 refresh 实测可用，可自动轮换续期',
+                evidence: { browser: 'found-valid', refresh: 'ok', login: 'n/a' },
+              }
+            }
           })
           break
         }
