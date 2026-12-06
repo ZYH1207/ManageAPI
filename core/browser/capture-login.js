@@ -334,7 +334,7 @@ export async function captureLogin(providerId, options = {}) {
     phase: 'timeout',
     reason: 'timeout',
     captured: false,
-    detail: `等了 ${Math.round(timeoutMs / 1000)} 秒没读到新令牌：确认你在浏览器里登录的是这个站；也可以改用「粘贴登录响应」`,
+    detail: `等了 ${Math.round(timeoutMs / 1000)} 秒没读到新令牌：确认你在浏览器里登录的是这个站。若该站把令牌放在浏览器会话存储（sessionStorage）里，这里读不到（只读磁盘 localStorage），请改用「自动登录（后台浏览器）」；也可以粘贴登录响应`,
   }
 }
 
