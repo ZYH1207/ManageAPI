@@ -18,6 +18,31 @@ function describeHttpError(status, bodyText) {
   return `请求失败（HTTP ${status}）${snippet ? `：${snippet}` : ''}`
 }
 
+// 浏览器级 UA：很多站按「像不像浏览器」决定要不要人机验证。
+// 用户在浏览器里登录没有验证码、程序登录却被拦，最常见的就是这条判定。
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+/**
+ * 登录/刷新这类「人」的请求要带的浏览器化请求头。
+ *
+ * 只带 UA / Accept / Accept-Language / Origin / Referer，**绝不伪造 cookie 或 token**。
+ * 站点若真强制 ALTCHA，这些头也过不去——那时如实报验证码，不假装成功。
+ *
+ * @param {string} origin 站点 origin（如 https://api.example.com）
+ * @param {boolean} [enabled] settings.loginBrowserHeaders，默认 true
+ */
+export function browserLikeHeaders(origin, enabled = true) {
+  if (enabled === false) return {}
+  let base = ''
+  try { base = new URL(origin).origin } catch { base = '' }
+  return {
+    'User-Agent': BROWSER_UA,
+    Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    ...(base ? { Origin: base, Referer: `${base}/` } : {}),
+  }
+}
+
 async function requestJson(url, { apiKey, timeoutMs = 15000, headers = {}, method = 'GET', body } = {}) {
   let response
   try {
@@ -1212,11 +1237,12 @@ export function tokenExpiresAt(data, now = Date.now()) {
 }
 
 /** Sub2API 官方旋转式刷新；失败保留 HTTP 状态供编排层决定是否允许重登。 */
-export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000 }) {
+export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
   if (!refreshToken) throw new Error('没有可用的刷新令牌')
   const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
   const payload = await requestJson(`${origin}/api/v1/auth/refresh`, {
     method: 'POST', timeoutMs,
+    headers: browserLikeHeaders(origin, browserHeaders),
     body: JSON.stringify({ refresh_token: refreshToken }),
   })
   const d = payload?.data ?? payload
@@ -1247,7 +1273,7 @@ export async function generateLongLivedToken({ baseUrl, adminToken, userId, time
  * 账号密码登录。kind 已知走对应端点，unknown 按 sub2api → one-api 顺序都试。
  * @returns {Promise<{token:string, userId:string|null, refreshToken:string|null, kind:string}>}
  */
-export async function loginProvider({ baseUrl, kind, user, password, timeoutMs = 12000 }) {
+export async function loginProvider({ baseUrl, kind, user, password, timeoutMs = 12000, browserHeaders = true }) {
   const name = String(user || '').trim()
   if (!name || !password) throw new Error('账号和密码都不能为空')
 
@@ -1266,7 +1292,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
         const payload = await requestJson(`${origin}/api/v1/auth/login`, {
           method: 'POST',
           timeoutMs,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...browserLikeHeaders(origin, browserHeaders), 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: name, password }),
         })
         const d = payload?.data ?? payload
@@ -1287,7 +1313,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
       const payload = await requestJson(`${origin}/api/user/login`, {
         method: 'POST',
         timeoutMs,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...browserLikeHeaders(origin, browserHeaders), 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: name, password }),
       })
       if (payload && payload.success === false) {
