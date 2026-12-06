@@ -698,7 +698,8 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
   const envWait = Number(process.env.MANAGE_API_MANUAL_TIMEOUT_MS)
   const waitMs = Number(options.manualTimeoutMs) > 0
     ? Number(options.manualTimeoutMs)
-    : (Number.isFinite(envWait) && envWait > 0 ? envWait : 300000)
+    // 默认 10 分钟：用户实测在 5 分钟到点时正在填密码，窗口突然消失（原话「我正要填密码呢，结果那又消失了」）
+    : (Number.isFinite(envWait) && envWait > 0 ? envWait : 600000)
   ;(async () => {
     const deadline = Date.now() + waitMs
     try { options.logger?.info?.('[后台登录] 接管开始', { waitMs }) } catch { /* ignore */ }

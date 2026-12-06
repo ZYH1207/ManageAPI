@@ -1104,6 +1104,16 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('没留窗口', String(res3.keepOpen))
 }
 
+// 25. 交人窗口默认保留 10 分钟（用户实测：5 分钟到点时他正在填密码，窗口突然消失）
+{
+  const { readFile: rf } = await import('node:fs/promises')
+  const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/envWait > 0 \? envWait : 600000/.test(src)) ok('交人窗口默认 10 分钟（不再 5 分钟到点就关）')
+  else bad('交人窗口时长', '默认值不是 600000')
+  if (/窗口最多保留 \$\{Math\.round\(waitMs \/ 60000\)\} 分钟/.test(src)) ok('detail 里的分钟数按实际值算（不是写死 5 分钟）')
+  else bad('detail 分钟数', '写死了')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
