@@ -126,6 +126,28 @@ export const CLICK_LOGIN_ENTRY_SCRIPT = `(() => {
 })()`
 const CLICK_LOGIN_ENTRY = CLICK_LOGIN_ENTRY_SCRIPT
 
+/**
+ * 验证码是否已通过：Turnstile 会往 [name=cf-turnstile-response] 写 token；
+ * ALTCHA 会往 [name=altcha] 或 .altcha 隐藏域写 payload。只判断「有值」，不读内容。
+ */
+export const CAPTCHA_PASSED_SCRIPT = `(() => {
+  const names = ['cf-turnstile-response', 'altcha', 'g-recaptcha-response', 'h-captcha-response'];
+  for (const n of names) {
+    const el = document.querySelector('[name="' + n + '"]');
+    if (el && String(el.value || '').length > 20) return JSON.stringify({ ok: true, via: n });
+  }
+  return JSON.stringify({ ok: false });
+})()`
+
+/** 只点提交按钮，不重填账号密码（验证码通过后用，避免把用户填的东西冲掉） */
+export const CLICK_SUBMIT_SCRIPT = `(() => {
+  const nodes = [...document.querySelectorAll('button[type="submit"], input[type="submit"], button, [role="button"]')];
+  const hit = nodes.find((n) => /^(登录|登 录|登入|sign\\s*in|log\\s*in|login|提交|submit)$/i.test((n.innerText || n.value || n.textContent || '').trim()));
+  if (!hit) return JSON.stringify({ ok: false });
+  hit.click();
+  return JSON.stringify({ ok: true, text: (hit.innerText || hit.value || '').trim().slice(0, 20) });
+})()`
+
 /** Turnstile 控件的位置（只读 DOM 几何，不碰令牌） */
 export const TURNSTILE_RECT_SCRIPT = `(() => {
   // 两种验证码都认：Cloudflare Turnstile（北辰/rapid）与 ALTCHA（codexpert）
@@ -371,6 +393,20 @@ async function realDriver(context) {
         // 先等，等不到就自己点勾选框；点了还要人做就如实降级
         return driveTurnstile(cdp, { timeoutMs: timeoutMs || 60000 })
       },
+      async captchaPassed() {
+        try {
+          const raw = await cdp.evaluate(CAPTCHA_PASSED_SCRIPT)
+          const state = raw ? JSON.parse(raw) : null
+          return Boolean(state && state.ok)
+        } catch { return false }
+      },
+      async clickSubmit() {
+        try {
+          const raw = await cdp.evaluate(CLICK_SUBMIT_SCRIPT)
+          const state = raw ? JSON.parse(raw) : null
+          return Boolean(state && state.ok)
+        } catch { return false }
+      },
       async reveal() {
         // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
         // 隐藏启动的实例：不指望 AppleScript 解隐藏（macOS 常常不给 osascript 辅助访问权限），
@@ -394,6 +430,10 @@ async function realDriver(context) {
               cdp = cdp2
               launched = relaunch
               await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
+              // macOS：激活 Chrome App，让刚搬出来的窗口真正到最前（窗口已在 120,120）
+              if (process.platform === 'darwin') {
+                try { spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.() } catch { /* 激活失败不影响 */ }
+              }
               // 重开成可见实例后自动把账号密码再填一次（不让用户对着空登录页自己敲）
               const cred = options.__credential || null
               let filled = false
@@ -474,8 +514,23 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
   ;(async () => {
     const deadline = Date.now() + waitMs
     try { options.logger?.info?.('[后台登录] 接管开始', { waitMs }) } catch { /* ignore */ }
+    const retryMs = Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) : 8000
+    const maxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
+    let submitTries = 0
+    let lastCheck = 0
     try {
       while (Date.now() < deadline) {
+        // 验证码通过后自动补点提交（人工只负责过验证，不必再自己点登录）
+        if (submitTries < maxRetries && Date.now() - lastCheck >= retryMs) {
+          lastCheck = Date.now()
+          try {
+            if (await driver.captchaPassed?.()) {
+              submitTries += 1
+              const ok = await driver.clickSubmit?.()
+              try { options.logger?.info?.('[后台登录] 验证码已通过，补点登录', { round: submitTries, ok }) } catch { /* ignore */ }
+            }
+          } catch { /* 补点失败不影响主循环 */ }
+        }
         let found = null
         try { found = await driver.readTokens() } catch { found = null }
         // 页面里可能还留着登录前的旧令牌：与库里相同就不算「登录成功」，继续等
@@ -731,7 +786,22 @@ export async function runBrowserLogin(providerId, options = {}) {
     {
       const quickDeadline = Date.now() + (options.quickFallbackMs || 15000)
       let quick = null
+      let mainSubmitTries = 0
+      let mainLastCheck = 0
+      const mainRetryMs = Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRY_MS) : 5000
+      const mainMaxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
       while (Date.now() < quickDeadline) {
+        // 验证码已通过但仍无令牌 → 自动补点提交（人工只过验证，不用再点登录）
+        if (mainSubmitTries < mainMaxRetries && Date.now() - mainLastCheck >= mainRetryMs) {
+          mainLastCheck = Date.now()
+          try {
+            if (await driver.captchaPassed?.()) {
+              mainSubmitTries += 1
+              const ok = await driver.clickSubmit?.()
+              try { options.logger?.info?.('[后台登录] 验证码已通过，补点登录', { round: mainSubmitTries, ok }) } catch { /* ignore */ }
+            }
+          } catch { /* 补点失败继续等 */ }
+        }
         quick = await driver.readTokens().catch(() => null)
         if (quick && quick.tokens && quick.tokens.accessToken) break
         await new Promise((resolve) => setTimeout(resolve, 1000))

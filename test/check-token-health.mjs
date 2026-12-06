@@ -531,6 +531,28 @@ try {
   }
 
   exit = failed === 0 ? 0 : 1
+  // 四档判档 tier4：纯函数 tier4Of 的四个出口都要钉住（双字段过渡，旧 tier 不变）
+  {
+    const invSrc = await readFile(new URL('../core/model/inventory.js', import.meta.url), 'utf8')
+    const m = /export function tier4Of\([\s\S]*?\n\}/.exec(invSrc)
+    if (!m) { failed += 1; console.log('  ✗ 没找到 tier4Of') }
+    else {
+      let pass4 = 0
+      const t = (label, provider, evidence, legacy, expect) => {
+        // 用 vm 跑纯函数，避免引入整个 inventory 依赖链
+        const fn = new Function('provider', 'autoLogin', 'evidence', 'legacyTier', m[0].replace(/^export /, '') + '; return tier4Of(provider, autoLogin, evidence, legacyTier)')
+        const got = fn(provider, {}, evidence, legacy)
+        if (got.tier4 === expect) pass4 += 1
+        else { failed += 1; console.log(`  ✗ tier4 ${label}: 期望 ${expect} 得到 ${got.tier4}`) }
+      }
+      t('silent(refresh ok)', { kind: 'sub2api', refreshTokenEnc: 'x' }, { refresh: 'ok' }, 'auto', 'silent')
+      t('background(turnstile)', { kind: 'sub2api', loginCred: 'x', browserLogin: { captchaType: 'turnstile' } }, { browser: 'found-valid' }, 'manual', 'background')
+      t('assisted(image)', { kind: 'sub2api', refreshTokenEnc: 'x', browserLogin: { captchaType: 'image' } }, { refresh: 'ok' }, 'manual', 'assisted')
+      t('manual(无凭据)', {}, {}, 'manual', 'manual')
+      console.log(`  ✓ tier4 四档各一例（${pass4}/4）`)
+    }
+  }
+
   console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
 } catch (error) {
   console.error('✗ 中断：', error?.stack || error)

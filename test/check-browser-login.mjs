@@ -782,6 +782,25 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('调度接线', '没找到调用')
 }
 
+// 「验证码通过后自动补点登录」：rapid 实测人工过完 Turnstile 后卡住，需要程序补点提交
+{
+  const { readFile: rf2 } = await import('node:fs/promises')
+  const src = await rf2(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/export const CAPTCHA_PASSED_SCRIPT/.test(src) && /cf-turnstile-response/.test(src)) ok('有验证码通过检测脚本（Turnstile token）')
+  else bad('验证码检测脚本', '没找到')
+  if (/export const CLICK_SUBMIT_SCRIPT/.test(src)) ok('有只点提交的脚本（不重填凭据）')
+  else bad('提交脚本', '没找到')
+  if (/async captchaPassed\(\)/.test(src) && /async clickSubmit\(\)/.test(src)) ok('driver 暴露 captchaPassed / clickSubmit')
+  else bad('driver 方法', '没找到')
+  const hits = (src.match(/\[后台登录\] 验证码已通过，补点登录/g) || []).length
+  if (hits >= 2) ok('主流程与接管循环都有补点日志', String(hits))
+  else bad('补点日志', String(hits))
+  if (/MANAGE_API_SUBMIT_RETRY_MS/.test(src) && /MANAGE_API_SUBMIT_RETRIES/.test(src)) ok('补点间隔/次数可用环境变量覆盖')
+  else bad('补点参数', '没找到')
+  if (/spawn\('open', \['-a', 'Google Chrome'\]/.test(src)) ok('relaunch-visible 后激活 Chrome 到前台')
+  else bad('前台激活', '没找到')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
