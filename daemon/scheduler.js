@@ -337,20 +337,8 @@ export function startProbeScheduler({
             const ok = Boolean(result && result.ok)
             const why = result && (result.error || (result.steps || []).filter((s) => s.ok === false && s.error).map((s) => s.error)[0])
             logger.info?.(`[续期链] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? `已续期（${result.method}）` : `全链失败——${why || '见步骤'}`}`)
-            // 写清楚这次临期尝试的结果，面板据此说「浏览器里有更新 / 没有更新 / 失败」
-            try {
-              await store.mutate((d) => {
-                const p = (d.providers || []).find((x) => x && x.id === candidate.id)
-                if (!p) return
-                p.preExpiry = {
-                  phase: ok ? (result.method === 'browser' ? 'browser-updated' : 'refreshed') : (why ? 'failed' : 'nothing-new'),
-                  at: new Date().toISOString(),
-                  detail: ok ? `已续期（${result.method}）` : String(why || '全链没有拿到新令牌'),
-                }
-              })
-            } catch (error) {
-              logger.warn?.(`[续期链] 记录结果失败：${error.message}`)
-            }
+            // preExpiry（refreshed / browser-updated / nothing-new / failed）由续期链自己写：
+            // 只有链知道浏览器那一步到底「读到更新」还是「读到同一份」，调度器不再猜一遍。
           }
         } catch (error) {
           logger.warn?.(`[自动登录] 本轮失败：${error.message}`)

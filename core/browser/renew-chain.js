@@ -135,27 +135,37 @@ async function runChain(providerId, options) {
   }
 
   // ── 3. 重读 Chrome 登录态：读到与库里不同就导入顺延
-  if (!method) {
+  // 临期（pre-expiry）时**无论前面成没成都读一次**：万一浏览器里那份更新，就是白捡的顺延。
+  const readBrowser = !method || options.reason === 'pre-expiry'
+  let browser = { outcome: 'skipped', detail: null }
+  if (readBrowser) {
     try {
       const session = readSessionWith(provider, db, options)
       if (!session) {
-        done('重读浏览器登录态', '浏览器里没有这个站的登录态')
+        browser = { outcome: 'absent', detail: '浏览器里没有这个站的登录态' }
+        done('重读浏览器登录态', browser.detail)
       } else {
         const imported = toImportSession(session.tokens)
         const current = await revealAdminToken(providerId).catch(() => null)
         // import-session 吃的是 `access_token`（toImportSession 的输出形状）
         const nextToken = imported && (imported.access_token || imported.token)
-        const newer = Boolean(nextToken) && nextToken !== current
-        if (!newer) {
-          done('重读浏览器登录态', '浏览器里还是同一份令牌，没有更新的可导入')
+        if (!nextToken || nextToken === current) {
+          browser = { outcome: 'same', detail: '浏览器里没有更新，会话将到期' }
+          done('重读浏览器登录态', browser.detail)
+        } else if (method) {
+          // 前面已经续上了：浏览器这份不覆盖刚拿到的新令牌，只如实说「浏览器里也有一份更新的」
+          browser = { outcome: 'newer-ignored', detail: '浏览器里也有更新的令牌，但本次已续期，未覆盖' }
+          steps.push(step('重读浏览器登录态', null, browser.detail))
         } else {
           await importProviderSession(providerId, imported)
           method = 'browser'
+          browser = { outcome: 'updated', detail: '浏览器里读到更新的令牌，已导入并顺延' }
           steps.push(step('重读浏览器登录态', true))
         }
       }
     } catch (error) {
-      done('重读浏览器登录态', error && error.message)
+      browser = { outcome: 'error', detail: String(error && error.message ? error.message : error) }
+      done('重读浏览器登录态', browser.detail)
     }
   }
 
@@ -200,12 +210,25 @@ async function runChain(providerId, options) {
     method,
     expiresAt,
     error: method ? null : lastError,
+    // 浏览器那一步单独记：调度器据此把临期结果分成 refreshed / browser-updated /
+    // nothing-new（读到同一份）/ failed，面板也能说清「浏览器里到底有没有更新」
+    browser,
   }
 
   await mutate((live) => {
     const p = (live.providers || []).find((x) => x && x.id === providerId)
     if (!p) return
     p.renewChain = record
+    // 临期主动续期的结果单独存一份（phase 四态见 scheduler）
+    if (options.reason === 'pre-expiry') {
+      p.preExpiry = {
+        phase: method
+          ? (method === 'browser' ? 'browser-updated' : 'refreshed')
+          : (browser.outcome === 'same' || browser.outcome === 'absent' ? 'nothing-new' : 'failed'),
+        at: record.at,
+        detail: method ? `已续期（${method}）` : (browser.detail || lastError || '全链没有拿到新令牌'),
+      }
+    }
     if (method) {
       p.tokenRenewError = null
       if (method === 'browser') p.tokenRenewMethod = 'browser-sync'
@@ -218,7 +241,7 @@ async function runChain(providerId, options) {
   })
 
   logger?.info?.(`[续期链] ${provider.name || providerId}：${final === 'renewed' ? `已续期（${method}）` : `失败（${lastError || '见步骤'}）`}`)
-  return { ok: Boolean(method), method, expiresAt, steps, final, error: method ? null : lastError }
+  return { ok: Boolean(method), method, expiresAt, steps, final, browser, error: method ? null : lastError }
 }
 
 /** 每一步的中文名，前端只用于渲染（后端已有，这里给老 daemon 兜底） */

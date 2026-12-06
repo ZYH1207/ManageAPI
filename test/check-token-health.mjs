@@ -419,6 +419,30 @@ try {
       if (inv.longTermRootCause({ kind: 'sub2api' }, {}, 'auto', null) === null) console.log('  ✓ auto 档不产出根因')
       else { failed += 1; console.log('  ✗ auto 档产出了根因') }
 
+      // 「怎么变绿」：黄/橙必须给可执行的一次性动作，绿不给
+      {
+        const acts = {
+          conditional: inv.longTermAction('conditional', { code: 'browser-session-only' }, {}),
+          shortRefresh: inv.longTermAction('conditional', { code: 'short-refresh' }, {}),
+          captcha: inv.longTermAction('manual', { code: 'captcha-login' }, {}),
+          noCred: inv.longTermAction('manual', { code: 'no-credentials' }, { hasLoginCred: false }),
+          expired: inv.longTermAction('manual', { code: 'session-expired' }, {}),
+          auto: inv.longTermAction('auto', null, { hasLoginCred: true }),
+        }
+        const good = acts.conditional.includes('在 Chrome 里登录一次')
+          && acts.shortRefresh.includes('账号密码')
+          && acts.captcha.includes('人机验证')
+          && acts.noCred.includes('账号密码')
+          && acts.expired.includes('重新登录')
+          && acts.auto === null
+        if (good) console.log('  ✓ 「怎么变绿」每档都给可执行动作，永久自动不给')
+        else { failed += 1; console.log(`  ✗ 怎么变绿 — ${JSON.stringify(acts)}`) }
+        // publicProvider 必须把它带出来（两端同口径）
+        const v = inv.publicProvider({ id: 'act', kind: 'sub2api', adminTokenSource: 'session' })
+        if (v.longTerm.action && v.longTerm.action.length >= 10) console.log('  ✓ state 里带 longTerm.action（两端直接渲染）')
+        else { failed += 1; console.log(`  ✗ state action — ${JSON.stringify(v.longTerm)}`) }
+      }
+
       // 临期主动续期要覆盖「只有浏览器登录态」的站（否则它就失去了最后一次读 Chrome 的机会）
       {
         const soon = new Date(Date.now() + 3 * 3600_000).toISOString()
@@ -433,6 +457,19 @@ try {
         if (ids.includes('browser-only') && !ids.includes('far') && !ids.includes('none')) {
           console.log('  ✓ 临期候选包含「只有浏览器登录态」的站（过期前还能重读一次 Chrome）', ids.join(','))
         } else { failed += 1; console.log(`  ✗ 临期候选 — ${JSON.stringify(ids)}`) }
+      }
+
+      // 会话已经过期（过期前试过刷新与重读浏览器都没成）→ manual，且根因指名「会话已过期」
+      {
+        const past = new Date(Date.now() - 3600_000).toISOString()
+        const expired = inv.publicProvider({
+          id: 'expired', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: past,
+          browserSync: { phase: 'synced', expiresAt: past },
+          longTermProbe: { phase: 'done', tier: 'conditional', reason: '旧结论', evidence: { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' } },
+        })
+        if (expired.longTerm.tier === 'manual' && expired.longTerm.rootCause && expired.longTerm.rootCause.code === 'session-expired') {
+          console.log('  ✓ 会话过期 → manual，根因 session-expired（说明过期前已试过刷新与重读浏览器）')
+        } else { failed += 1; console.log(`  ✗ 过期判档 — ${JSON.stringify(expired.longTerm)}`) }
       }
 
       // ── stale probe：库里的旧 tier 不能直接用，必须按证据实时重算 ──
