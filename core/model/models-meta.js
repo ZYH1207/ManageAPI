@@ -208,6 +208,76 @@ export function collectModelFacts(db) {
  * @returns {{ name?: string, input_modalities?: string[], context_window?: number, max_tokens?: number,
  *   reasoning?: boolean, reasoning_efforts?: string[] }}
  */
+/**
+ * 手动覆盖（`settings.modelOverrides`）的清洗。
+ *
+ * 用户要能自己改「上下文 / 最大输出 / 图片 / 推理档位」——adapter 提供的模型在
+ * DSH 设置页是只读的，所以覆盖层归我们管。规矩：
+ *   - 只认正向整数（负数/0/NaN 直接丢掉，不写进结果）；
+ *   - `inputModalities` 只认 text/image；
+ *   - `reasoningEfforts` 允许**空数组**：那是「明确不支持推理」，与「没覆盖」不同。
+ *
+ * 返回值永远是可以直接存进 db 的干净对象；非法条目被丢弃而不是抛错（读路径不能炸）。
+ *
+ * @param {unknown} raw
+ * @returns {Record<string, {contextWindow?:number, maxTokens?:number, inputModalities?:string[], reasoningEfforts?:string[]}>}
+ */
+export function sanitizeModelOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    const modelKey = String(key || '').trim()
+    if (!modelKey || modelKey.length > 200) continue
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const entry = {}
+    for (const field of ['contextWindow', 'maxTokens']) {
+      const n = Number(value[field])
+      if (Number.isInteger(n) && n > 0 && n <= 100_000_000) entry[field] = n
+    }
+    if (Array.isArray(value.inputModalities)) {
+      const mods = value.inputModalities.map((m) => String(m).trim().toLowerCase()).filter((m) => m === 'text' || m === 'image')
+      if (mods.length > 0) entry.inputModalities = [...new Set(mods)]
+    }
+    if (Array.isArray(value.reasoningEfforts)) {
+      const efforts = []
+      for (const item of value.reasoningEfforts) {
+        const id = String(item ?? '').trim()
+        if (!id || id.length > 32 || efforts.includes(id)) continue
+        efforts.push(id)
+      }
+      entry.reasoningEfforts = efforts
+    }
+    if (Object.keys(entry).length > 0) out[modelKey] = entry
+  }
+  return out
+}
+
+/**
+ * 把一条覆盖应用到已经算好的 meta 上（**override > catalog > site > 不写**）。
+ *
+ * 逐字段覆盖：只改了上下文就只动上下文，别的仍然来自目录——否则「改一个字段」
+ * 会把其余能力一起抹掉，用户反而更懵。
+ */
+function applyOverride(meta, override) {
+  if (!override) return
+  if (Number.isInteger(override.contextWindow)) meta.context_window = override.contextWindow
+  if (Number.isInteger(override.maxTokens)) meta.max_tokens = override.maxTokens
+  if (Array.isArray(override.inputModalities) && override.inputModalities.length > 0) {
+    meta.input_modalities = override.inputModalities.slice()
+  }
+  if (Array.isArray(override.reasoningEfforts)) {
+    // 空数组 = 明确不支持推理：把目录带来的档位一并撤掉
+    if (override.reasoningEfforts.length > 0) {
+      meta.reasoning = true
+      meta.reasoning_efforts = override.reasoningEfforts.slice()
+    } else {
+      delete meta.reasoning
+      delete meta.reasoning_efforts
+    }
+  }
+  meta.capability_source = 'override'
+}
+
 export function modelMetaFor(modelKey, ctx) {
   const meta = {}
   // name 一定要有：DS Bot「发现模型」用它回填显示名，缺了就只剩 id。
@@ -254,6 +324,9 @@ export function modelMetaFor(modelKey, ctx) {
   }
   // 来源可追溯：catalog（models.dev 官方条目）或 site（站点自报）
   if (facts && facts.source) meta.capability_source = facts.source
+  // 手动覆盖最优先（用户明确设置过的就是事实）
+  const overrides = ctx && ctx.modelOverrides && typeof ctx.modelOverrides === 'object' ? ctx.modelOverrides : null
+  if (overrides) applyOverride(meta, overrides[modelKey])
   return meta
 }
 

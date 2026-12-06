@@ -309,4 +309,42 @@ console.log('\n[H5] 推理能力：目录写明才写，档位只写确切的 id
   ok(unknown.reasoning === undefined, '目录里没有的模型不写 reasoning', JSON.stringify(unknown))
 }
 
+console.log('\n[H6] 手动覆盖：override > catalog > site')
+{
+  const { sanitizeModelOverrides } = await import('../core/model/models-meta.js')
+  const empty = new Map()
+  const mk = (overrides) => shapeModelEntry(
+    { id: 'deepseek-v4-flash', providers: 1, healthy: 1 },
+    { ownedBy: 'manage-api', metaCtx: { displayNames: new Map(), visionModels: new Set(), modelFacts: empty, modelOverrides: overrides } },
+  )
+  const base = mk(null)
+  ok(base.context_window === 1048576 && base.capability_source === 'catalog', '无覆盖时仍用目录值', JSON.stringify(base))
+
+  const half = mk({ 'deepseek-v4-flash': { contextWindow: 500000 } })
+  ok(half.context_window === 500000 && half.capability_source === 'override', '覆盖上下文 → 500000 且 source=override', JSON.stringify(half))
+  ok(half.max_tokens === 131072 || half.max_tokens === 393216, '没覆盖的字段仍来自目录（逐字段覆盖）', String(half.max_tokens))
+
+  const noReason = mk({ 'deepseek-v4-flash': { reasoningEfforts: [] } })
+  ok(noReason.reasoning === undefined && noReason.reasoning_efforts === undefined,
+    '空数组 = 明确不支持推理（目录档位被撤掉）', JSON.stringify(noReason))
+
+  const custom = mk({ 'deepseek-v4-flash': { reasoningEfforts: ['low', 'high'] } })
+  ok(custom.reasoning === true && JSON.stringify(custom.reasoning_efforts) === '["low","high"]', '自定义档位生效', JSON.stringify(custom.reasoning_efforts))
+
+  const img = mk({ 'deepseek-v4-flash': { inputModalities: ['text'] } })
+  ok(JSON.stringify(img.input_modalities) === '["text"]', '覆盖成纯文字（目录的图片被撤掉）', JSON.stringify(img.input_modalities))
+
+  const cleaned = sanitizeModelOverrides({
+    a: { contextWindow: -1, maxTokens: 0, inputModalities: ['text', 'audio'], reasoningEfforts: ['low', 'low', ''] },
+    b: { contextWindow: 500000, maxTokens: 65536 },
+    c: null,
+    '': { contextWindow: 1 },
+  })
+  ok(!cleaned.a || (cleaned.a.contextWindow === undefined && cleaned.a.maxTokens === undefined), '负数/0 被丢弃', JSON.stringify(cleaned.a))
+  ok(cleaned.a && JSON.stringify(cleaned.a.inputModalities) === '["text"]', 'inputModalities 只留 text/image', JSON.stringify(cleaned.a && cleaned.a.inputModalities))
+  ok(cleaned.a && JSON.stringify(cleaned.a.reasoningEfforts) === '["low"]', '档位去重去空', JSON.stringify(cleaned.a && cleaned.a.reasoningEfforts))
+  ok(cleaned.b && cleaned.b.contextWindow === 500000, '合法值原样保留')
+  ok(!cleaned.c && !cleaned[''], '空值/空键丢弃')
+}
+
 console.log(`\n${fails === 0 ? '全部通过 ✓' : `失败 ${fails} 项 ✗`}`)

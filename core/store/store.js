@@ -186,6 +186,8 @@ export function emptyDb() {
      * 涉及语义（-thinking 是不是同一个模型、-highspeed 是不是另一个价）必须人拍。
      */
     modelAliases: {},
+    // 模型能力手动覆盖：键=模型身份键，值={contextWindow,maxTokens,inputModalities,reasoningEfforts}
+    modelOverrides: {},
     },
     providers: [],
     credentials: [],
@@ -547,6 +549,9 @@ function migrate(db) {
   // v6：模型名身份归一。不改 offer.modelKey（那是写给上游的名字，改了就 404）——
   // 合并按规则实时算，老库升上来直接生效。
   const settings = db.settings || (db.settings = {})
+  if (!settings.modelOverrides || typeof settings.modelOverrides !== 'object' || Array.isArray(settings.modelOverrides)) {
+    settings.modelOverrides = {}
+  }
   if (!settings.modelAliases || typeof settings.modelAliases !== 'object') {
     settings.modelAliases = {}
   }

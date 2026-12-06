@@ -2880,6 +2880,94 @@ function browserSyncText(p) {
   return '浏览器同步：还没同步过'
 }
 
+/**
+ * 「模型能力」编辑面板：上下文 / 最大输出 / 输入模态 / 推理档位。
+ *
+ * 为什么要有这一层：DSH 的模型编辑页只对 llm-pi-ai / llm-deepseek 两个命名空间
+ * 渲染可编辑字段（ProviderEditor.tsx:162-165），我们的命名空间落到 unknown →
+ * 只有一行提示。所以「能手动改」只能由我们自己的面板提供，写进 settings.modelOverrides，
+ * /v1/models 实时读，不用重启。
+ */
+let modelCapsData = null
+
+function closeModelCapabilities() {
+  const modal = $('#model-caps-modal')
+  if (modal) modal.hidden = true
+}
+
+function renderModelCapabilities() {
+  const box = $('#model-caps-list')
+  if (!box) return
+  const data = modelCapsData || { models: [], overrides: {} }
+  const overrides = data.overrides || {}
+  const sourceText = { catalog: '来自目录', site: '来自站点', override: '覆盖中', unknown: '未知' }
+  box.innerHTML = (data.models || []).map((m) => {
+    const ov = overrides[m.id] || {}
+    const overridden = Object.keys(ov).length > 0
+    const badge = `<span class="badge ${overridden ? 'ok' : ''}">${overridden ? '覆盖中' : sourceText[m.source] || '未知'}</span>`
+    const value = (field, current) => (ov[field] !== undefined ? ov[field] : '')
+    const hasImage = Array.isArray(m.inputModalities) ? m.inputModalities.includes('image') : false
+    const imageOn = ov.inputModalities ? ov.inputModalities.includes('image') : hasImage
+    const efforts = ov.reasoningEfforts !== undefined ? ov.reasoningEfforts : (m.reasoningEfforts || [])
+    return `<div class="keyrow" data-model-row="${esc(m.id)}" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+      <b style="min-width:180px">${esc(m.name || m.id)}</b>${badge}
+      <label>上下文 <input type="number" min="1" step="1" style="width:110px" data-field="contextWindow" value="${value('contextWindow')}" placeholder="${m.contextWindow ?? '未知'}"></label>
+      <label>最大输出 <input type="number" min="1" step="1" style="width:100px" data-field="maxTokens" value="${value('maxTokens')}" placeholder="${m.maxTokens ?? '未知'}"></label>
+      <label><input type="checkbox" data-field="image" ${imageOn ? 'checked' : ''}> 支持图片</label>
+      <label>推理档位 <input type="text" style="width:170px" data-field="efforts" value="${esc((efforts || []).join(','))}" placeholder="low,high,max"></label>
+      <label><input type="checkbox" data-field="noReasoning" ${ov.reasoningEfforts && ov.reasoningEfforts.length === 0 ? 'checked' : ''}> 不支持推理</label>
+      <span class="grow"></span>
+      <button class="ghost tiny" data-act="save-model-caps" data-model="${esc(m.id)}">保存</button>
+      <button class="ghost tiny" data-act="clear-model-caps" data-model="${esc(m.id)}">清除覆盖</button>
+    </div>`
+  }).join('') || '<p class="hint">还没有模型清单</p>'
+}
+
+/** 把一行输入读成 override 条目；非法值前端先拦，空值不写（= 用目录）。 */
+function readModelOverrideRow(row) {
+  const entry = {}
+  const readNum = (field) => {
+    const raw = row.querySelector(`[data-field="${field}"]`)?.value?.trim()
+    if (!raw) return undefined
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) throw new Error('上下文/最大输出必须是正整数')
+    return n
+  }
+  const ctx = readNum('contextWindow')
+  if (ctx !== undefined) entry.contextWindow = ctx
+  const max = readNum('maxTokens')
+  if (max !== undefined) entry.maxTokens = max
+  const image = Boolean(row.querySelector('[data-field="image"]')?.checked)
+  // 只要用户碰过这一行就明确写模态：勾选=文字+图片，不勾=仅文字
+  entry.inputModalities = image ? ['text', 'image'] : ['text']
+  const noReasoning = Boolean(row.querySelector('[data-field="noReasoning"]')?.checked)
+  const effortsText = String(row.querySelector('[data-field="efforts"]')?.value || '').trim()
+  if (noReasoning) entry.reasoningEfforts = []
+  else if (effortsText) entry.reasoningEfforts = effortsText.split(',').map((s) => s.trim()).filter(Boolean)
+  return entry
+}
+
+async function openModelCapabilities() {
+  try {
+    modelCapsData = await api('GET', '/api/model-capabilities')
+    renderModelCapabilities()
+    const modal = $('#model-caps-modal')
+    if (modal) modal.hidden = false
+  } catch (error) {
+    toast(error.message, true)
+  }
+}
+
+async function saveModelOverride(modelId, entry, { clear = false } = {}) {
+  const next = { ...((modelCapsData && modelCapsData.overrides) || {}) }
+  if (clear) delete next[modelId]
+  else next[modelId] = entry
+  state = await api('PATCH', '/api/settings', { modelOverrides: next })
+  modelCapsData = await api('GET', '/api/model-capabilities')
+  renderModelCapabilities()
+  toast(clear ? '已清除覆盖，回落到目录值' : '已保存，/v1/models 立即生效')
+}
+
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
@@ -4795,6 +4883,7 @@ function renderDecision() {
       <span class="grow"></span>
       <button class="ghost with-icon" data-act="egress-probe" title="${t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游。用来判断「站点全红」到底是我断网还是站坏了。')}">${icon('refresh')}${t('测出口')}</button>
       <button class="ghost with-icon" data-act="evidence-reset" title="${t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。会先给你看清单再落盘。')}">${icon('refresh')}${t('重新累积')}</button>
+      <button class="ghost with-icon" data-act="open-model-caps" title="${t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费；留空=用官方目录）')}">${icon('columns')}${t('模型能力')}</button>
       <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
       <button class="ghost" data-act="decision-reset" title="${t('清空搜索、恢复默认列显示并展开全部模型')}">${t('重置')}</button>
       ${colMenuHtml('decision', DECISION_COLS)}
@@ -11301,6 +11390,36 @@ document.addEventListener('click', async (event) => {
         toast(error.message, true)
       }
     })
+    return
+  }
+
+  if (action === 'open-model-caps') {
+    await openModelCapabilities()
+    return
+  }
+  if (action === 'close-model-caps') {
+    closeModelCapabilities()
+    return
+  }
+  if (action === 'save-model-caps') {
+    const modelId = actionButton.dataset.model
+    const row = actionButton.closest('[data-model-row]')
+    if (!modelId || !row) return
+    try {
+      await saveModelOverride(modelId, readModelOverrideRow(row))
+    } catch (error) {
+      toast(error.message, true)
+    }
+    return
+  }
+  if (action === 'clear-model-caps') {
+    const modelId = actionButton.dataset.model
+    if (!modelId) return
+    try {
+      await saveModelOverride(modelId, null, { clear: true })
+    } catch (error) {
+      toast(error.message, true)
+    }
     return
   }
 
