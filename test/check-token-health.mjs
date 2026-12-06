@@ -317,11 +317,14 @@ try {
     const { grade } = await import('../core/browser/longterm-probe.js')
     const inv = await import('../core/model/inventory.js')
     const cases = [
-      ['浏览器有登录态', { browser: 'found', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
+      ['浏览器登录态有效', { browser: 'found-valid', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
       ['refresh 正常+有账号', { browser: 'not-found', refresh: 'ok', login: 'untested' }, true, true, 'auto'],
       ['refresh 正常+无账号', { browser: 'not-found', refresh: 'ok', login: 'n/a' }, false, true, 'conditional'],
       ['验证码拦', { browser: 'not-found', refresh: 'fail', login: 'captcha' }, true, true, 'manual'],
       ['什么都没有', { browser: 'not-found', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
+      ['浏览器登录态已失效(无凭据)', { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' }, false, false, 'manual'],
+      ['浏览器登录态已失效(有账号)', { browser: 'found-invalid', refresh: 'n/a', login: 'untested' }, true, false, 'auto'],
+      ['校验超时/限流', { browser: 'unknown', refresh: 'n/a', login: 'n/a' }, false, false, 'auto'],
     ]
     for (const [name, evidence, hasLogin, hasRefresh, tier] of cases) {
       const got = grade({}, evidence, hasLogin, hasRefresh)
