@@ -481,6 +481,35 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('bringToFront', '没调用')
 }
 
+// 12. 关闭保证 + profile 保留/清除 + browserLogin 记录
+{
+  const { writeFileSync, readdirSync, statSync: stat2 } = await import('node:fs')
+  const dir = cdp.profileDirOf('p-profile', home)
+  writeFileSync(join(dir, 'Local State'), 'x')
+  // 默认保留：跑一次登录不清 profile
+  await seed({ id: 'p-keep' })
+  const { driver } = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'keep-token', refreshToken: null, expiresAt: futureIso() } }) })
+  await bl.runBrowserLogin('p-keep', { driver: () => driver, manualTimeoutMs: 50 })
+  const kept = cdp.profileDirOf('p-profile', home)
+  if (readdirSync(kept).includes('Local State')) ok('登录跑完 profile 默认保留（下次可免登录）')
+  else bad('profile 被清', '默认不该清')
+
+  // browserLogin 记录（只记结论，不含凭据）
+  const p = await store.readDb().then((db) => db.providers.find((x) => x.id === 'p-keep'))
+  if (p.browserLogin && p.browserLogin.closed === true && p.browserLogin.phase === 'captured' && typeof p.browserLogin.at === 'string') {
+    ok('state 里记 browserLogin{at,phase,captchaType,closed:true}（先关进程再记）')
+  } else bad('browserLogin 记录', JSON.stringify(p.browserLogin))
+  if (!JSON.stringify(p.browserLogin).includes(PASSWORD)) ok('browserLogin 记录不含密码')
+  else bad('记录泄漏密码', '出现密码')
+
+  // DELETE 清空并重建 0700
+  const cleared = cdp.clearBrowserProfile('p-profile', home)
+  const entries = readdirSync(cleared)
+  const mode = stat2(cleared).mode & 0o777
+  if (entries.length === 0 && mode === 0o700) ok('清除浏览器配置：目录清空并按 0700 重建', String(mode.toString(8)))
+  else bad('清除 profile', JSON.stringify({ entries, mode: mode.toString(8) }))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

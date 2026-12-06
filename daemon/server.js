@@ -20,6 +20,7 @@ import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longte
 import { runRenewChain } from '../core/browser/renew-chain.js'
 import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
 import { runBrowserLogin } from '../core/browser/browser-login.js'
+import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
@@ -2064,6 +2065,15 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
   invalidatePricing(ctx.params[0])
   probeLongTermInBackground(ctx.params[0])
   return { ...result, state: buildState() }
+})
+
+/**
+ * 清除某站的浏览器 profile（默认保留会话以便下次免登录；用户主动清理时才调）。
+ * 清完按 0700 重建空目录，下次启动直接可用。
+ */
+route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => {
+  const dir = clearBrowserProfile(ctx.params[0])
+  return { ok: true, profileDir: dir, state: buildState() }
 })
 
 /**
