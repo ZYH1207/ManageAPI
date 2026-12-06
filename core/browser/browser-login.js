@@ -739,10 +739,13 @@ export async function runBrowserLogin(providerId, options = {}) {
       } catch { /* 记录失败不影响结果 */ }
     }
     // 兜底：扫一遍我们 profile 目录下的孤儿 Chrome（只认 --user-data-dir 在我们目录下的）
-    try {
-      const { reapOurChrome } = await import('./chrome-reaper.js')
-      options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
-    } catch { /* 扫不掉也不影响结果 */ }
+    // 注意：交人接管时窗口正留着给用户操作，这次绝不能扫，否则会把交接中的实例一起杀掉
+    if (!handoffs.has(providerId)) {
+      try {
+        const { reapOurChrome } = await import('./chrome-reaper.js')
+        options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
+      } catch { /* 扫不掉也不影响结果 */ }
+    }
     inflight.delete(providerId)
   }
 }
