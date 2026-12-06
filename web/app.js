@@ -2578,6 +2578,11 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           </div>
         </div>
 
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted)">
+          <span>${browserSyncText(p)}</span>
+          <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(t('让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）'))}">立即同步</button>
+        </div>
+
         <div class="prov-groups">
           <span class="k">${groupNames.length ? `${groupNames.length} 个分组` : '还没有分组'}</span>
           <span class="prov-group-chips">
@@ -2795,6 +2800,19 @@ function bindAddProviderForm() {
 }
 
 /** 账号密码登录弹窗：登录产物写入 adminToken，现有读取逻辑全部复用 */
+/**
+ * 「浏览器自动同步」一行文案：daemon 从本机 Chrome 的 Local Storage 里读该站登录态。
+ * 只显示状态与原因，永远不显示令牌内容。
+ */
+function browserSyncText(p) {
+  const sync = p && p.browserSync ? p.browserSync : null
+  const phase = sync && sync.phase ? String(sync.phase) : ''
+  if (phase === 'synced') return `浏览器同步：已同步 ${sync.at ? fmtDateTime(sync.at) : ''}${sync.source ? `（${sync.source}）` : ''}`
+  if (phase === 'failed') return `浏览器同步：失败（${sync.error || '未知原因'}）`
+  if (phase === 'not-found') return '浏览器同步：未找到登录态（在 Chrome 里登录该站一次即可）'
+  return '浏览器同步：还没同步过'
+}
+
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
@@ -11162,6 +11180,24 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'sync-browser') {
+    const providerId = actionButton.dataset.provider
+    if (!providerId) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', `/api/providers/${providerId}/sync-from-browser`, {})
+        state = result.state || state
+        render()
+        if (result.found && result.ok) toast(`已从浏览器同步${result.source ? `（${result.source}）` : ''}${result.expiresAt ? `，到期 ${fmtDateTime(result.expiresAt)}` : ''}`)
+        else if (result.found === false) toast('浏览器里没找到该站的登录态：在 Chrome 里登录该站一次即可', true)
+        else toast(`同步失败：${result.error || '未知原因'}`, true)
+      } catch (error) {
+        toast(error.message, true)
+      }
+    })
     return
   }
 

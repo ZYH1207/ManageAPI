@@ -148,6 +148,8 @@ export function emptyDb() {
       // 不烧 token），但独立配置：账单是「实际花了多少钱」和「真实单价」的
       // 唯一权威来源，不该因为采集那边被关掉就跟着停更。
       ledgerIntervalMinutes: MONITOR_INTERVAL_DEFAULT,
+      /** 浏览器登录态静默同步间隔（分钟）；0 = 关闭 */
+      browserTokenSyncIntervalMinutes: 30,
       // 余额低于这个美元金额就告警（人民币站按汇率折算后比）。0 = 不告警。
       // 之所以用美元：中转站余额基本都是美元，用人民币要先折一次，多一层容易错。
       balanceWarnUsd: 1.5,
