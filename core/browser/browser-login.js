@@ -373,28 +373,34 @@ async function realDriver(context) {
       },
       async reveal() {
         // 1) 按本实例 pid 解隐藏 + 挪到屏幕中间 + 置前
-        const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
-        if (shown && shown.ok) return { ok: true, mode: 'unhide' }
-        // 本来就不是隐藏启动：窗口已经在屏幕上了，挪不动也别杀它
-        if (!hidden) return { ok: false, mode: 'already-visible' }
-        // 2) 解隐藏失败（无权限/超时）：先起一个可见的新实例，**成功之后**才关旧的
+        // 隐藏启动的实例：不指望 AppleScript 解隐藏（macOS 常常不给 osascript 辅助访问权限），
+        // 直接走「起一个可见实例」。可见实例才尝试挪窗口。
+        if (!hidden) {
+          const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
+          return shown && shown.ok ? { ok: true, mode: 'unhide' } : { ok: false, mode: 'already-visible' }
+        }
+        // 2) 隐藏实例：关掉它，再起一个可见实例（同 profile 会被 SingletonLock 挡住，必须先关）
         try {
-          const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
-          try {
-            await waitForCdpPort(relaunch.port)
-            const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
-            await cdp2.navigate(loginUrl)
-            const old = launched
-            cdp = cdp2
-            launched = relaunch
-            try { await old.close() } catch { /* 旧实例关不掉也不影响新的 */ }
-            await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
-            return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
-          } catch (error) {
-            // 新实例没起来：别把原来的也弄丢
-            try { await relaunch.close() } catch { /* 已经退了 */ }
-            return { ok: false, mode: 'relaunch-failed', error: String(error && error.message ? error.message : error) }
+          const oldPid = launched.pid || null
+          try { await launched.close() } catch { /* 已经退了 */ }
+          if (oldPid) { try { await killPid(oldPid) } catch { /* ignore */ } }
+          let lastError = null
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const relaunch = await launchChrome({ chromePath: findChromePath(settings), profile, port: await freePort(), hidden: false })
+              await waitForCdpPort(relaunch.port)
+              const cdp2 = await Cdp.connect(await pageTarget(relaunch.port))
+              await cdp2.navigate(loginUrl)
+              cdp = cdp2
+              launched = relaunch
+              await cdp2.revealWindow({ pid: relaunch.pid || null }).catch(() => {})
+              return { ok: true, mode: 'relaunch-visible', pid: relaunch.pid || null }
+            } catch (error) {
+              lastError = error
+              await new Promise((resolve) => setTimeout(resolve, 600))
+            }
           }
+          return { ok: false, mode: 'relaunch-failed', error: String(lastError && lastError.message ? lastError.message : lastError) }
         } catch (error) {
           return { ok: false, mode: 'failed', error: String(error && error.message ? error.message : error) }
         }
