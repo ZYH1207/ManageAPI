@@ -19,7 +19,7 @@ import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
 import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
-import { runBrowserLogin, cancelBrowserLogin } from '../core/browser/browser-login.js'
+import { runBrowserLogin, cancelBrowserLogin, isBrowserLoginActive } from '../core/browser/browser-login.js'
 import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
@@ -1773,6 +1773,10 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
     // 漂移监视器（daemon/drift-watcher.js）的可调参数：总开关 / 漂移阈值 /
     // 冷却期 / 试跑窗样本数。只在自动路由开着时工作，这个开关是独立闸门
     if (ctx.body.driftEnabled !== undefined) db.settings.driftEnabled = Boolean(ctx.body.driftEnabled)
+    // 登录成功、关掉独立浏览器之后，把用户的 Chrome 还回前台（默认开）
+    if (ctx.body.activateBrowserOnLoginDone !== undefined) {
+      db.settings.activateBrowserOnLoginDone = Boolean(ctx.body.activateBrowserOnLoginDone)
+    }
     if (ctx.body.driftThresholdPct !== undefined) {
       const v = Number(ctx.body.driftThresholdPct)
       if (!Number.isFinite(v) || v < 5 || v > 90) throw new HttpError(400, '漂移阈值必须在 5–90 之间（%）')
@@ -2116,23 +2120,108 @@ route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => 
 })
 
 /**
+ * 后台登录任务登记：每站一份（新一轮覆盖上一轮），只存在内存里 —— 进程重启即视为 idle。
+ * 有了它 POST 才能立刻返回，前端轮询 status 拿进度，不用干等十几秒。
+ */
+const browserLoginJobs = new Map()
+
+/** 捕获成功后顺手同步余额/分组（用户实测「登录完显示余额未同步」） */
+function capturedHook(providerId) {
+  return () => collectProviderSnapshots({ providerId }).catch(() => {})
+}
+
+/** 起一轮后台登录，结果写回登记表；同一站并发由 runBrowserLogin / 调用方拦。 */
+export function startBrowserLoginJob(providerId, options = {}) {
+  const startedAt = new Date().toISOString()
+  const job = { phase: 'running', startedAt, result: null }
+  browserLoginJobs.set(providerId, job)
+  const settle = (phase, result) => {
+    // 期间被新一轮覆盖时，旧结果不许盖掉新的
+    const current = browserLoginJobs.get(providerId)
+    if (current !== job) return
+    job.phase = phase
+    job.result = result
+    job.finishedAt = new Date().toISOString()
+  }
+  try {
+    runBrowserLogin(providerId, { logger: console, ...options, onCaptured: options.onCaptured || capturedHook(providerId) })
+      .then((result) => settle(result && result.phase ? result.phase : 'unknown', result))
+      .catch((error) => settle(
+        error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'failed',
+        {
+          phase: error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'failed',
+          reason: error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'browser-error',
+          detail: error && error.message ? error.message : String(error),
+        },
+      ))
+  } catch (error) {
+    // 同步抛出来的（参数/站点不存在之类）也要落到登记表，别让 status 永远 running
+    settle('failed', { phase: 'failed', reason: 'browser-error', detail: error && error.message ? error.message : String(error) })
+  }
+  return job
+}
+
+/**
  * 后台真实 Chrome 自动登录（Turnstile 站的无感方案）。
  *
  * 起一个独立 profile 的 headful Chrome（窗口甩到屏幕外），打开登录页：已经在登录态就
  * 直接读令牌；否则填账号密码提交，让 Turnstile 自己过，拿到令牌导入 + 续期。
  * 过不去（如 rapid）就返回 needs-manual，让前端退回「去验证」。
+ *
+ * **默认异步**：用户实测「点完之后过了 10 多秒才建好，建好之后又加载了半天才弹窗」——
+ * 因为这条路由原来要等浏览器起好、导航完才返回。现在立刻回 starting，进度走 status。
+ * 兼容：`?sync=1` 仍走原来的同步行为（返回最终 phase），现有脚本与测试不受影响。
  */
 route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
-  try {
-    // 允许把「当前输入框里的账号密码」直接带过来（不必先点「登录并启用续期」保存）
-    const body = ctx.body || {}
-    const credential = body.user && body.password ? { user: body.user, password: body.password } : null
-    const result = await runBrowserLogin(ctx.params[0], { logger: console, credential })
-    return { ...result, state: buildState() }
-  } catch (error) {
-    if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
-    throw new HttpError(400, error && error.message ? error.message : String(error))
+  // 允许把「当前输入框里的账号密码」直接带过来（不必先点「登录并启用续期」保存）
+  const body = ctx.body || {}
+  const credential = body.user && body.password ? { user: body.user, password: body.password } : null
+  const wantSync = ctx.query && (ctx.query.get('sync') === '1' || ctx.query.get('sync') === 'true')
+  if (wantSync) {
+    try {
+      const result = await runBrowserLogin(ctx.params[0], {
+        logger: console, credential, onCaptured: capturedHook(ctx.params[0]),
+      })
+      return { ...result, state: buildState() }
+    } catch (error) {
+      if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
+      throw new HttpError(400, error && error.message ? error.message : String(error))
+    }
   }
+  // 已经在跑就别再起一个（同一错误语义，前端照旧按 409 处理）
+  if (isBrowserLoginActive(ctx.params[0])) {
+    throw new HttpError(409, '这个站正在用浏览器登录，等它结束再试')
+  }
+  const job = startBrowserLoginJob(ctx.params[0], { credential })
+  return { phase: 'starting', started: true, at: job.startedAt, state: buildState() }
+})
+
+/** 后台登录进度的对外形状（只含结论字段，绝不含凭据）。 */
+export function browserLoginStatusOf(providerId) {
+  const job = browserLoginJobs.get(providerId)
+  if (!job) return { phase: 'idle' }
+  const startedMs = Date.parse(job.startedAt)
+  return {
+    phase: job.phase,
+    startedAt: job.startedAt,
+    elapsedMs: Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : null,
+    running: job.phase === 'running',
+    result: job.result
+      ? {
+          phase: job.result.phase || null,
+          reason: job.result.reason || null,
+          detail: job.result.detail || null,
+          expiresAt: job.result.expiresAt || null,
+          keepOpen: Boolean(job.result.keepOpen),
+          chain: job.result.chain || null,
+        }
+      : null,
+  }
+}
+
+/** 后台登录进度：running → captured / needs-manual / cancelled / failed；没跑过就是 idle。 */
+route('GET', /^\/api\/providers\/([\w-]+)\/browser-login\/status$/, async (ctx) => {
+  return browserLoginStatusOf(ctx.params[0])
 })
 
 /**
@@ -2142,6 +2231,13 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
 route('POST', /^\/api\/providers\/([\w-]+)\/browser-login\/cancel$/, async (ctx) => {
   const cancelled = await cancelBrowserLogin(ctx.params[0])
   if (!cancelled) throw new HttpError(404, '这个站现在没有在跑后台登录')
+  // 交人接管期间原请求早就返回了（phase=needs-manual），这里把登记表也落成 cancelled，
+  // 前端轮询 status 才能立刻看到「已取消」，而不是一直停在「等你验证」
+  const job = browserLoginJobs.get(ctx.params[0])
+  if (job && (job.phase === 'running' || job.phase === 'needs-manual')) {
+    job.phase = 'cancelled'
+    job.result = { ...(job.result || {}), phase: 'cancelled', reason: 'cancelled', keepOpen: false, detail: '你点了取消，已关掉后台浏览器（没有改动任何令牌）' }
+  }
   return { ok: true, cancelled: true, state: buildState() }
 })
 
