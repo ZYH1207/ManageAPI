@@ -528,7 +528,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 
   // 新 phase
   ok(app.includes("phase === 'needs-credentials'"), 'needs-credentials 有分支')
-  ok(app.includes('先在账号密码区填一次账号密码，才能自动登录'), 'needs-credentials 文案')
+  ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 文案（两处都没有时）')
   ok(app.includes("phase === 'timeout'") && app.includes('5 分钟内没检测到验证完成，已关闭窗口'), '人工接管超时文案')
   ok(!app.includes('当前档位：${badge.label}'), '结果行仍保持一句话')
 
@@ -579,6 +579,20 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   const iKeep = app.indexOf('窗口已弹出（标题含')
   const iNext = app.indexOf(": `浏览器没能自动过验证", iKeep)
   ok(iKeep > 0 && iNext > iKeep, '两条文案是三元分支（不是拼在一起）')
+}
+
+// ── 自动登录带上输入框里的账号密码（2026-12）────────────────────────────
+{
+  const iFn = app.indexOf('async function runBrowserLogin')
+  const fnSrc = app.slice(iFn, iFn + 2600)
+  ok(fnSrc.includes("document.querySelector('#form-login')"), '自动登录会读当前登录表单')
+  ok(fnSrc.includes('typedCred = typedUser && typedPassword'), '两个都填了才算一组凭据')
+  ok(fnSrc.includes('typedCred || {}'), '有凭据就带，没有就发空对象（交给库里已保存的）')
+  ok(!/typedPassword\s*=\s*String\([^)]*\)\.trim\(\)/.test(fnSrc), '密码不 trim（首尾空格是合法密码，trim 会静默登不上）')
+  ok(fnSrc.includes('loginForm.elements.password.value = \'\''), '成功后就地清空密码框')
+  ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 只在两处都没有时出现')
+  ok(!app.includes('先在账号密码区填一次账号密码，才能自动登录'), '旧误导文案已撤掉')
+  ok(app.includes('const inlineShown = () =>') && app.includes('if (!inlineShown()) toast('), '行内已显示时不再弹重复 toast')
 }
 
 console.log('')

@@ -3403,11 +3403,27 @@ async function runBrowserLogin(providerId, button) {
     button.classList.add('is-busy')
     button.textContent = '后台浏览器登录中…'
   }
+  // 用户刚在输入框里填的账号密码要一起带上：凭据只有点「登录并启用续期」才会存库，
+  // 所以「自动登录」不能只看库里有没有（用户填了却被回「请先填账号密码」，已踩过）。
+  const loginForm = document.querySelector('#form-login')
+  const typedUser = String(loginForm?.elements?.user?.value ?? '').trim()
+  // 密码不做 trim：合法密码可能有首尾空格，trim 掉就是「密码错」的静默 bug
+  const typedPassword = String(loginForm?.elements?.password?.value ?? '')
+  const typedCred = typedUser && typedPassword ? { user: typedUser, password: typedPassword } : null
+  // 弹窗开着时结果已经写在行内了，再弹一条同样的 toast 就是重复刷屏（用户截图里那条红字出现过两次）
+  const inlineShown = () => {
+    const box = $('#capture-login-status')
+    return Boolean(box && !box.hidden && box.offsetParent !== null)
+  }
+  const say = (line, isError = false) => {
+    setCaptureLoginStatus(line, isError ? 'bad' : 'ok')
+    if (!inlineShown()) toast(line, isError)
+  }
   try {
     setCaptureLoginStatus('正在后台启动一个独立 Chrome（窗口在屏幕外）自动填账号密码，等 Turnstile 自己过——通常十几秒，最多等 2 分钟。', 'warn')
     let result = null
     try {
-      result = await api('POST', `/api/providers/${providerId}/browser-login`, {}, null, { timeoutMs: BROWSER_LOGIN_TIMEOUT_MS })
+      result = await api('POST', `/api/providers/${providerId}/browser-login`, typedCred || {}, null, { timeoutMs: BROWSER_LOGIN_TIMEOUT_MS })
     } catch (error) {
       if (error?.status === 404) {
         throw new Error('当前网关还没有「自动登录（后台浏览器）」这个能力（升级网关后可用）；可以先点「打开站点完成验证并自动导入」手动过一次。')
@@ -3429,6 +3445,8 @@ async function runBrowserLogin(providerId, button) {
     const closedNote = (now) => (now && now.browserLogin && now.browserLogin.closed === true ? '，后台浏览器已关闭' : '')
     if (phase === 'captured') {
       const now = await reloadProvider()
+      // 成功即已保存：把密码框清掉，别让它一直挂明文
+      if (loginForm?.elements?.password) loginForm.elements.password.value = ''
       const expiresText = captureExpiryText(
         result && result.expiresAt,
         now.adminTokenExpiresAt,
@@ -3437,8 +3455,7 @@ async function runBrowserLogin(providerId, button) {
       )
       const summary = result && result.chain ? renewChainSummary(result.chain) : ''
       const line = `已自动登录并导入${expiresText}${summary ? `；续期链：${summary}` : ''}${closedNote(now)}`
-      setCaptureLoginStatus(line, 'ok')
-      toast(line)
+      say(line, false)
     } else if (phase === 'needs-manual') {
       const now = await reloadProvider()
       // keepOpen=true 表示我们自己的窗口已经弹出来并留着：这时必须在「这个窗口」里完成验证，
@@ -3448,7 +3465,7 @@ async function runBrowserLogin(providerId, button) {
         ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，5 分钟内有效${closedNote(now)}`
         : `浏览器没能自动过验证：请改用「打开站点完成验证并自动导入」手动过一次（登录一次就行）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
-      toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
+      if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
       if (!keepOpen) {
         // 窗口没留：只有这种情况才把焦点引到手动入口
         const manualBtn = document.querySelector('[data-act="capture-login"]')
@@ -3456,19 +3473,19 @@ async function runBrowserLogin(providerId, button) {
         manualBtn?.focus()
       }
     } else if (phase === 'needs-credentials') {
-      // 没有账号密码时后端不会起浏览器，直说下一步做什么
-      const line = '先在账号密码区填一次账号密码，才能自动登录（密码只在本机加密保存，不会发给别处）。'
+      // 只有「输入框与库里都没有」才会到这里：后端不会为此启动任何浏览器
+      const line = '请先填账号密码：输入框里没有，库里也没有保存过。'
       setCaptureLoginStatus(line, 'warn')
-      toast('先在账号密码区填一次账号密码，才能自动登录', true)
+      if (!inlineShown()) toast('请先填账号密码', true)
       document.querySelector('#form-login input[name="user"]')?.focus()
     } else if (phase === 'timeout') {
       // 人工接管超时：窗口已被后端关掉，别再让用户干等
       setCaptureLoginStatus('5 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
-      toast('5 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
+      if (!inlineShown()) toast('5 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
     } else {
       const detail = (result && (result.error || result.reason)) || '后台浏览器登录失败'
       setCaptureLoginStatus(`自动登录失败：${detail}`, 'bad')
-      toast(`自动登录失败：${detail}`, true)
+      if (!inlineShown()) toast(`自动登录失败：${detail}`, true)
     }
   } catch (error) {
     setCaptureLoginStatus(error.message, 'bad')
