@@ -78,7 +78,63 @@ function originCandidates(baseUrl, { stripApiPrefix = true } = {}) {
   return [...new Set(list.filter(Boolean))]
 }
 
-/** 兼容几种常见返回形态，抽出模型 id 列表。 */function extractModelIds(payload) {
+/**
+ * 站点 `/v1/models` 里「模型能力」字段的映射表。
+ *
+ * 中转站的返回形态五花八门（one-api / new-api / sub2api / 各家魔改），同一个
+ * 东西的键名能有好几种。这里**只认下面这些明确写出的来源**，不按名字猜语义：
+ *
+ *   上下文窗口 ← context_length / context_window / max_context_length / max_input_tokens
+ *   最大输出   ← max_output_tokens / max_tokens
+ *   图片能力   ← input_modalities / modalities（数组含 image）
+ *                architecture.input_modalities（数组含 image）
+ *                supports_vision === true
+ *
+ * 取不到的字段就是「不知道」，**绝不填默认值**：写个假数字比留空更糟
+ * （客户端会照着它发超长请求，打上游 400）。值必须是正整数才算数。
+ *
+ * @param {any} item 站点返回里的一个模型对象
+ * @returns {{contextWindow?:number, maxTokens?:number, inputModalities?:string[], source?:string}}
+ */
+export function extractModelFacts(item) {
+  const facts = {}
+  const sources = []
+  if (!item || typeof item !== 'object') return facts
+  const posInt = (v) => {
+    const n = Number(v)
+    return Number.isInteger(n) && n > 0 ? n : null
+  }
+  const pick = (obj, keys) => {
+    for (const k of keys) {
+      if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k]
+    }
+    return undefined
+  }
+  // 上下文窗口
+  const ctx = posInt(pick(item, ['context_length', 'context_window', 'max_context_length', 'max_input_tokens']))
+  if (ctx !== null) { facts.contextWindow = ctx; sources.push('context') }
+  // 最大输出
+  const maxOut = posInt(pick(item, ['max_output_tokens', 'max_tokens']))
+  if (maxOut !== null) { facts.maxTokens = maxOut; sources.push('maxTokens') }
+  // 图片能力：三种写法，任一明确含 image 即为「支持图片」
+  const modalityList = (v) => (Array.isArray(v) ? v.map((x) => String(x).toLowerCase()) : null)
+  const archInput = item.architecture && typeof item.architecture === 'object' ? item.architecture.input_modalities : undefined
+  const lists = [modalityList(item.input_modalities), modalityList(item.modalities), modalityList(archInput)].filter(Boolean)
+  const supportsVision = item.supports_vision === true
+  if (supportsVision || lists.some((l) => l.includes('image'))) {
+    facts.inputModalities = ['text', 'image']
+    sources.push('vision')
+  } else if (lists.length > 0) {
+    // 明确给了模态列表但都不含 image —— 这是「明确不支持」，记为否定事实
+    facts.inputModalities = ['text']
+    sources.push('vision:negative')
+  }
+  if (sources.length > 0) facts.source = sources.join('+')
+  return facts
+}
+
+/** 兼容几种常见返回形态，抽出模型 id 列表。 */
+function extractModelIds(payload) {
   const list = Array.isArray(payload) ? payload : payload?.data || payload?.models || []
   const ids = []
   for (const item of list) {
@@ -92,8 +148,31 @@ function originCandidates(baseUrl, { stripApiPrefix = true } = {}) {
 }
 
 /**
+ * 抽出「模型 id + 能力事实」的完整清单（供元数据层落库）。
+ * @returns {Array<{id:string, contextWindow?:number, maxTokens?:number, inputModalities?:string[], source?:string}>}
+ */
+export function extractModelEntries(payload) {
+  const list = Array.isArray(payload) ? payload : payload?.data || payload?.models || []
+  const byId = new Map()
+  for (const item of list) {
+    let id = null
+    let facts = {}
+    if (typeof item === 'string') id = item
+    else if (item && typeof item === 'object') {
+      id = item.id || item.model || item.name
+      facts = extractModelFacts(item)
+    }
+    if (!id) continue
+    id = String(id)
+    if (byId.has(id)) continue
+    byId.set(id, { id, ...facts })
+  }
+  return [...byId.values()]
+}
+
+/**
  * 拉取模型列表。成功即代表这条 Key 到该站是通的。
- * @returns {{models:string[], raw:number, elapsedMs:number}}
+ * @returns {{models:string[], entries:Array, raw:number, elapsedMs:number}}
  */
 export async function listModels({ baseUrl, apiKey, timeoutMs = 15000 }) {
   const url = `${String(baseUrl).replace(/\/+$/, '')}/models`
@@ -103,7 +182,10 @@ export async function listModels({ baseUrl, apiKey, timeoutMs = 15000 }) {
   if (models.length === 0) {
     throw new Error('接口通了但没有返回任何模型，可能是该站未开放 /v1/models')
   }
-  return { models, raw: models.length, elapsedMs: Date.now() - started }
+  // entries 带上能拿到的能力事实，供 callers 落库到 provider.modelMeta；
+  // models（纯 id 列表）保持原样，旧的去重/同步逻辑不用改。
+  const entries = extractModelEntries(payload)
+  return { models, entries, raw: models.length, elapsedMs: Date.now() - started }
 }
 
 /**

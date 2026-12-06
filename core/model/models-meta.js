@@ -11,16 +11,49 @@
  * ## 一条硬规矩：没有事实依据就不写
  *
  * 上下文窗口、最大输出这类数字**编不出来**：猜大了客户端会把超长上下文发过来，
- * 猜小了白白浪费能力。所以：
- *   - `name`：来自站点上的上游原名（同一模型跨多站时取出现最多的那个，保证稳定）
- *   - `context_window` / `max_tokens`：库里没有可信来源 → **不写**
- *   - `input_modalities`：只有**协议探查记录里 vision 通过**才算数 → 写
- *     `["text","image"]`；否则不写（不写 = 未知，客户端不会当成「不支持」）
+ * 猜小了白白浪费能力。所以取值有明确优先级：
+ *   1. **官方能力目录优先**：`core/model/model-capabilities.json`（由
+ *      `scripts/gen-model-capabilities.mjs` 从 models.dev 按厂商家族生成，可追溯
+ *      `provider` / `modelId` / `lastUpdated`）。命中即 `capability_source: 'catalog'`。
+ *   2. 官方没有、而站点自己在 `/v1/models` 里明确声明了 → 用站点值
+ *      （`capability_source: 'site'`；多站取最小、图片冲突则不写）。
+ *   3. 都没有 → **不写**（未知）。不写字段而不是写 0 / 写 false：0 是一个断言。
  *
- * 不写字段而不是写 0 / 写 false：0 是一个断言（"没有上下文"），我们并不知道。
+ * 字段映射：`limit.context → context_window`、`limit.output → max_tokens`、
+ * `modalities.input` 含 `image → ['text','image']`。
  */
 
+import { readFileSync } from 'node:fs'
 import { identityKey, canonicalModelKey } from './model-name.js'
+import { nameVariants } from './capability-names.js'
+
+/**
+ * 官方能力目录（`scripts/gen-model-capabilities.mjs` 生成，随仓库提交）。
+ *
+ * 运行时**不联网**：只读这一份静态 JSON。键是归一化后的模型名，值来自
+ * models.dev 里该模型**自己厂商**的条目（转售商在生成阶段就被过滤掉了）。
+ * 读不到/文件损坏时退回空表——能力字段留空，不是编一个默认值。
+ */
+const CAPABILITY_CATALOG = (() => {
+  try {
+    const raw = readFileSync(new URL('./model-capabilities.json', import.meta.url), 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed.models === 'object' && parsed.models ? parsed.models : {}
+  } catch {
+    return {}
+  }
+})()
+
+/** 按模型名查官方能力目录；归一化规则与生成脚本共用 `capability-names.js`。 */
+export function catalogFactFor(rawName) {
+  // 先按归一化主键查，再试「厂名前缀与数字之间差一个分隔符」的变体
+  // （models.dev 的 qwen3.8-max 与中转站的 qwen-3.8-max 是同一个模型）。
+  for (const key of nameVariants(rawName)) {
+    const fact = CAPABILITY_CATALOG[key]
+    if (fact && typeof fact === 'object') return fact
+  }
+  return null
+}
 
 /** 上游原名的落库形态可能带空格/大小写差异，这里统一比较口径 */
 function nameKeyOf(value) {
@@ -90,11 +123,84 @@ export function collectVisionModels(db) {
 }
 
 /**
+ * 把「各站自报的模型能力」按 canonical modelKey 归并成一份事实表。
+ *
+ * 数据来源：`provider.modelMeta`（`inventory.recordModelMeta` 从各站 /v1/models 落库）
+ * + 协议探查里的 vision 记录（`collectVisionModels`，实测通过，权威）。
+ *
+ * 冲突策略（**不猜**）：
+ *   - contextWindow / maxTokens：多站报不同值时取 **最小值**。理由：低估只会让超长请求
+ *     在本地提前被拦，高估会把超长请求打到上游 400；宁小勿大。来源记录在 sources。
+ *   - 图片能力：只要有一个**明确正面**来源（站点声明含 image，或 vision 实测通过）就写
+ *     `['text','image']`；但如果同时有站点**明确否定**（给了模态列表却不含 image），
+ *     视为冲突 → **不写**（未知），既不说能也不说不能。没有记录的站不算否定。
+ *
+ * @param {any} db
+ * @returns {Map<string, {contextWindow?:number, maxTokens?:number, image?:boolean}>}
+ */
+export function collectModelFacts(db) {
+  const offers = Array.isArray(db?.offers) ? db.offers : []
+  const providers = Array.isArray(db?.providers) ? db.providers : []
+  const providerById = new Map(providers.map((p) => [p && p.id, p]))
+  const vision = collectVisionModels(db)
+  /** @type {Map<string,{catalog:any,ctx:number[],max:number[],pos:Set<string>,neg:Set<string>}>} */
+  const buckets = new Map()
+  for (const offer of offers) {
+    if (!offer) continue
+    const key = offer.modelKey || canonicalModelKey(offer.upstreamName) || offer.upstreamName
+    if (!key) continue
+    const bucket = buckets.get(key) || { catalog: null, ctx: [], max: [], pos: new Set(), neg: new Set() }
+    // 官方目录优先：按 modelKey 与上游原名各试一次（两者常一个带厂名、一个是缩写）
+    if (!bucket.catalog) {
+      bucket.catalog = catalogFactFor(offer.modelKey) || catalogFactFor(offer.upstreamName)
+    }
+    // 站点自报的事实（降级为兜底来源）
+    const provider = providerById.get(offer.providerId)
+    const meta = provider && provider.modelMeta
+    const fact = meta && typeof meta === 'object' ? meta[offer.upstreamName] || meta[offer.modelKey] : null
+    if (fact && typeof fact === 'object') {
+      if (Number.isInteger(fact.contextWindow) && fact.contextWindow > 0) bucket.ctx.push(fact.contextWindow)
+      if (Number.isInteger(fact.maxTokens) && fact.maxTokens > 0) bucket.max.push(fact.maxTokens)
+      const mods = Array.isArray(fact.inputModalities) ? fact.inputModalities : null
+      if (mods) {
+        const src = String((provider && (provider.name || provider.id)) || '')
+        if (mods.includes('image')) bucket.pos.add(src)
+        else bucket.neg.add(src)
+      }
+    }
+    buckets.set(key, bucket)
+  }
+  const out = new Map()
+  for (const [key, bucket] of buckets) {
+    const aggregate = {}
+    if (bucket.catalog) {
+      // 官方目录命中：**只认官方数字**，不与站点值混合（冲突时官方为准）
+      const c = bucket.catalog
+      if (Number.isInteger(c.contextWindow) && c.contextWindow > 0) aggregate.contextWindow = c.contextWindow
+      if (Number.isInteger(c.maxTokens) && c.maxTokens > 0) aggregate.maxTokens = c.maxTokens
+      if (Array.isArray(c.inputModalities) && c.inputModalities.includes('image')) aggregate.image = true
+      aggregate.source = 'catalog'
+    } else {
+      // 官方没有 → 用站点明确声明（多站取最小值；图片冲突则不写）
+      if (bucket.ctx.length) aggregate.contextWindow = Math.min(...bucket.ctx)
+      if (bucket.max.length) aggregate.maxTokens = Math.min(...bucket.max)
+      const probeImage = vision.has(nameKeyOf(key)) || vision.has(`identity:${identityKey(key, {}) || canonicalModelKey(key)}`)
+      const siteImage = bucket.pos.size > 0 && bucket.neg.size === 0
+      if (probeImage || siteImage) aggregate.image = true
+      if (aggregate.contextWindow || aggregate.maxTokens || aggregate.image) aggregate.source = 'site'
+    }
+    // 一个字段都没有就不进表（「未知」不是一条事实）
+    if (aggregate.source) out.set(key, aggregate)
+  }
+  return out
+}
+
+/**
  * 为一个模型条目生成可写进 `/v1/models` 的扩展字段。
  *
  * @param {string} modelKey 清单里的模型 id
- * @param {{ displayNames: Map<string,string>, visionModels: Set<string> }} ctx
- * @returns {{ name?: string, input_modalities?: string[] }}
+ * @param {{ displayNames: Map<string,string>, visionModels: Set<string>, modelFacts?: Map }} ctx
+ * @returns {{ name?: string, input_modalities?: string[], context_window?: number, max_tokens?: number }}
  */
 export function modelMetaFor(modelKey, ctx) {
   const meta = {}
@@ -102,9 +208,35 @@ export function modelMetaFor(modelKey, ctx) {
   // 没有上游原名时直接等于 id（客户端不会因此报错，但界面上看得出没别名）。
   meta.name = ctx?.displayNames?.get(modelKey) || modelKey
   const vision = ctx?.visionModels
-  if (vision && (vision.has(nameKeyOf(modelKey)) || vision.has(`identity:${identityKey(modelKey, {}) || canonicalModelKey(modelKey)}`))) {
+  const visionHit = Boolean(
+    vision &&
+      (vision.has(nameKeyOf(modelKey)) ||
+        vision.has(`identity:${identityKey(modelKey, {}) || canonicalModelKey(modelKey)}`)),
+  )
+  let facts = ctx?.modelFacts && typeof ctx.modelFacts.get === 'function' ? ctx.modelFacts.get(modelKey) : null
+  if (!facts) {
+    // 兜底：网关清单的 id 与 offer.modelKey 可能写法不同（点号/短横），
+    // 直接按归一化规则查官方目录，避免「目录里有、清单里漏」。
+    const catalog = catalogFactFor(modelKey)
+    if (catalog) {
+      facts = {
+        contextWindow: catalog.contextWindow,
+        maxTokens: catalog.maxTokens,
+        image: Array.isArray(catalog.inputModalities) && catalog.inputModalities.includes('image'),
+        source: 'catalog',
+      }
+    }
+  }
+  const fromCatalog = Boolean(facts && facts.source === 'catalog')
+  // 官方目录命中时以官方为准：即使探测记录说能读图、官方条目没写 image，也不追加
+  if ((facts && facts.image === true) || (!fromCatalog && visionHit)) {
     meta.input_modalities = ['text', 'image']
   }
+  // 只有拿到可信事实才写；没有就留空（未知），绝不填默认值
+  if (facts && Number.isInteger(facts.contextWindow) && facts.contextWindow > 0) meta.context_window = facts.contextWindow
+  if (facts && Number.isInteger(facts.maxTokens) && facts.maxTokens > 0) meta.max_tokens = facts.maxTokens
+  // 来源可追溯：catalog（models.dev 官方条目）或 site（站点自报）
+  if (facts && facts.source) meta.capability_source = facts.source
   return meta
 }
 
