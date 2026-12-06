@@ -542,6 +542,25 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
+// ── 清理后台浏览器（关进程，不删配置）（2026-12）──────────────────────────
+{
+  ok(html.includes('data-act="cleanup-browsers"'), '有「清理后台浏览器」按钮')
+  ok(html.includes('data-act="clear-browser-profile"'), '「清除浏览器配置」仍在（两者并列）')
+  const iClean = html.indexOf('data-act="cleanup-browsers"')
+  const iClear = html.indexOf('data-act="clear-browser-profile"')
+  ok(iClean > 0 && iClear > 0 && Math.abs(iClean - iClear) < 800, '两个按钮在同一块区域并列')
+  ok(app.includes("action === 'cleanup-browsers'"), '按钮有处理器')
+  ok(app.includes("api('POST', '/api/browser/cleanup'"), '调 POST /api/browser/cleanup')
+  ok(app.includes('已关闭 ${killed} 个后台浏览器进程'), 'N>0 文案「已关闭 N 个后台浏览器进程」')
+  ok(app.includes("'没有需要清理的'"), 'N=0 文案「没有需要清理的」')
+  ok(app.includes('只关进程，登录会话保留'), '确认框说清「只关进程不删会话」')
+  ok(app.includes('清理失败：'), '失败时显示原因')
+  ok(app.includes('升级网关后可用') && app.includes('「清理后台浏览器」'), '404 时提示升级网关')
+  // 按钮恢复：走 withBusy（内部 try/finally）
+  const seg = app.slice(app.indexOf("action === 'cleanup-browsers'"), app.indexOf("action === 'cleanup-browsers'") + 900)
+  ok(seg.includes('await withBusy(actionButton'), '用 withBusy 包住（成功/失败/404 都恢复按钮）')
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)

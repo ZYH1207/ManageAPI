@@ -1116,9 +1116,10 @@
               <button type="submit" style="justify-self:start">验证并导入登录凭据</button>
             </form>
             <div id="browser-profile-options" class="grid" style="grid-template-columns:1fr">
-              <b style="font-size:13px">后台浏览器配置</b>
-              <p class="hint" style="margin:0">自动登录用的独立 Chrome 配置默认保留，下次往往免登录；清掉后下次要重新登。</p>
+              <b style="font-size:13px">后台浏览器</b>
+              <p class="hint" style="margin:0">「清理」只关进程、登录会话留着（下次更快）；「清除配置」才删数据，下次要重新登。</p>
               <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button type="button" class="ghost" data-act="cleanup-browsers" title="关掉所有我们起的后台 Chrome 进程（不删登录会话），你自己的 Chrome 不受影响">清理后台浏览器</button>
                 <button type="button" class="ghost" data-act="clear-browser-profile" title="只删这个站的后台浏览器配置（profile），站点令牌与账号密码都不动">清除浏览器配置</button>
               </div>
             </div>
