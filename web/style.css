@@ -23,6 +23,10 @@
   --warn: #92400e;
   --warn-strong: #e0a216;
   --warn-soft: #fffaeb;
+  /* 橙色：长期验证「必须手动」专用档（黄=半自动，绿=长期自动），和 warn 的黄要能一眼分开 */
+  --manual: #c2410c;
+  --manual-soft: #fff7ed;
+  --manual-border: #fed7aa;
   /* 信息色：给「免费模型」这类中性好消息用，不和「正常」的绿撞车 */
   --info: #3b5bdb;
   --info-soft: #eef1fd;
@@ -79,6 +83,9 @@
   --warn: #fbbf24;
   --warn-strong: #f59e0b;
   --warn-soft: rgba(251, 191, 36, 0.10);
+  --manual: #fb923c;
+  --manual-soft: rgba(251, 146, 60, 0.12);
+  --manual-border: rgba(251, 146, 60, 0.32);
   --info: #93a7f8;
   --info-soft: rgba(147, 167, 248, 0.14);
   --info-border: rgba(147, 167, 248, 0.30);
@@ -1877,6 +1884,8 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 .badge.prov-free svg { width: 11px; height: 11px; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.danger { background: var(--danger-soft); color: var(--danger); }
+/* 长期验证「必须手动」= 橙色：比黄重、比红轻，和「已失效」的红要能分开 */
+.badge.manual { background: var(--manual-soft); color: var(--manual); }
 
 /* -------------------------------------------------------------- key list */
 .keylist { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }

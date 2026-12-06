@@ -349,6 +349,79 @@ try {
     }
     if (!JSON.stringify(withProbe).includes('secret')) console.log('  ✓ probe 不泄漏令牌')
     else { failed += 1; console.log('  ✗ probe 泄漏令牌') }
+
+    // ── 根因：为什么这一站做不到全自动（链条第一个断点，不是复述现象）──
+    {
+      const rc = inv.longTermRootCause
+      const cases = [
+        ['验证码拦', { kind: 'sub2api', loginCred: 'x', tokenRenewError: 'ALTCHA_VERIFICATION_FAILED' },
+          { canAutoLogin: true, hasLoginCred: true, captchaBlocked: true }, 'manual', null, 'captcha-login'],
+        ['Chrome 令牌失效+无凭据', { kind: 'sub2api', adminTokenSource: 'session' },
+          { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual',
+          { evidence: { browser: 'found-invalid', refresh: 'n/a', login: 'n/a' } }, 'browser-session-invalid'],
+        ['只有 refresh', { kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y' },
+          { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, 'conditional', null, 'refresh-only'],
+        ['什么都没', { kind: 'sub2api', adminTokenSource: 'session' },
+          { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual', null, 'no-credentials'],
+        ['refresh 实测死亡', { kind: 'sub2api', adminTokenSource: 'session' },
+          { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual',
+          { evidence: { browser: 'not-found', refresh: 'fail', login: 'n/a' } }, 'refresh-dead'],
+        ['有账号但登录换不到令牌', { kind: 'sub2api', loginCred: 'x' },
+          { canAutoLogin: true, hasLoginCred: true, captchaBlocked: false }, 'manual',
+          { evidence: { browser: 'not-found', refresh: 'fail', login: 'fail' } }, 'login-failed'],
+      ]
+      for (const [name, provider, autoLogin, tier, probe, code] of cases) {
+        const got = rc(provider, autoLogin, tier, probe)
+        if (got && got.code === code && got.text.length >= 20) console.log(`  ✓ 根因(${name}) → ${code}`)
+        else { failed += 1; console.log(`  ✗ 根因(${name}) — ${JSON.stringify(got)}，期望 ${code}`) }
+      }
+      // 老数据（没 probe 过）靠 browserSync 判：同步过但令牌已过期
+      const legacyManual = rc({ kind: 'sub2api', adminTokenSource: 'session', browserSync: { phase: 'synced' } },
+        { canAutoLogin: false, hasLoginCred: false, captchaBlocked: false }, 'manual', null)
+      const legacyCond = rc({ kind: 'sub2api', adminTokenSource: 'session', refreshTokenEnc: 'y', browserSync: { phase: 'synced' } },
+        { canAutoLogin: true, hasLoginCred: false, captchaBlocked: false }, 'conditional', null)
+      if (legacyManual && legacyManual.code === 'browser-session-invalid' && legacyCond && legacyCond.code === 'refresh-only') {
+        console.log('  ✓ 老数据（无 probe）也能判根因：登录态过期→manual / 只剩 refresh→conditional')
+      } else { failed += 1; console.log(`  ✗ 老数据根因 — ${JSON.stringify([legacyManual, legacyCond])}`) }
+      // 长期自动不该有根因；根因文案不能说成「失败了」这种复述
+      const autoP = inv.publicProvider({ id: 'a', kind: 'sub2api', loginCred: 'x' })
+      if (autoP.longTerm.rootCause === null) console.log('  ✓ 长期自动没有根因（能自动就不拿理由烦用户）')
+      else { failed += 1; console.log(`  ✗ auto 不该有根因 — ${JSON.stringify(autoP.longTerm.rootCause)}`) }
+      const texts = cases.map(([n, pr, al, t, pb]) => rc(pr, al, t, pb)).map((r) => r.text)
+      const allExplain = texts.every((t) => t.length >= 20 && !/^(失败|出错了)/.test(t) && /[，：]|且|只能|无法|没有/.test(t))
+      if (allExplain) console.log('  ✓ 根因文案都写「为什么」，不是复述「失败了」')
+      else { failed += 1; console.log(`  ✗ 根因文案不合格 — ${JSON.stringify(texts)}`) }
+      // 半自动/需手动在 publicProvider 里必须带 rootCause，且不含令牌
+      const manualP = inv.publicProvider({ id: 'm', kind: 'sub2api', adminTokenSource: 'session' })
+      if (manualP.longTerm.tier === 'manual' && manualP.longTerm.rootCause && manualP.longTerm.rootCause.code === 'no-credentials') {
+        console.log('  ✓ publicProvider 给半自动/需手动带 rootCause')
+      } else { failed += 1; console.log(`  ✗ publicProvider rootCause — ${JSON.stringify(manualP.longTerm)}`) }
+      // 只读校验超时/限流：不降档，但要如实标「未验证」
+      const unknownP = inv.publicProvider({ id: 'u', kind: 'sub2api', adminTokenSource: 'session', adminTokenExpiresAt: new Date(Date.now() + 6 * 3600_000).toISOString(), browserSync: { phase: 'synced' }, longTermProbe: { phase: 'done', tier: 'auto', reason: 'Chrome 有登录态（校验超时/限流，未验证）', evidence: { browser: 'unknown', refresh: 'n/a', login: 'n/a' } } })
+      if (unknownP.longTerm.tier === 'auto' && !unknownP.longTerm.rootCause && /未验证/.test(unknownP.longTerm.note || '')) {
+        console.log('  ✓ 校验超时/限流 → 仍是 auto，但标注「未验证」（不误降档）')
+      } else { failed += 1; console.log(`  ✗ unknown 处理 — ${JSON.stringify(unknownP.longTerm)}`) }
+      if (inv.longTermRootCause({ kind: 'sub2api' }, {}, 'auto', null) === null) console.log('  ✓ auto 档不产出根因')
+      else { failed += 1; console.log('  ✗ auto 档产出了根因') }
+      // 我们自己写的「去站点重新登录」引导里带「人机验证」四个字 —— 那不是站点拦了程序。
+      // 判成验证码就会把根因从「refresh 被拒」错说成「验证码拦」（实测踩过）。
+      {
+        const ownText = '网站刷新会话已失效或被拒绝，请在站点重新登录、完成人机验证后导入新的登录响应'
+        const siteText = '此站需要在官网完成人机验证'
+        if (!inv.isCaptchaError(ownText) && inv.isCaptchaError(siteText) && inv.isCaptchaError('ALTCHA_VERIFICATION_FAILED')) {
+          console.log('  ✓ 引导话术里的「人机验证」不算验证码拦截，站点真实提示才算')
+        } else {
+          failed += 1
+          console.log(`  ✗ 验证码识别 — own=${inv.isCaptchaError(ownText)} site=${inv.isCaptchaError(siteText)}`)
+        }
+        // 带这句引导的站，根因不能是 captcha-login
+        const p2 = { kind: 'sub2api', adminTokenSource: 'session', tokenRenewError: ownText }
+        const auto2 = { canAutoLogin: false, hasLoginCred: false, captchaBlocked: inv.isCaptchaError(ownText) }
+        const rc2 = inv.longTermRootCause(p2, auto2, 'manual', { evidence: { browser: 'found-invalid', refresh: 'fail', login: 'n/a' } })
+        if (rc2 && rc2.code === 'refresh-dead') console.log('  ✓ refresh 被拒的站，根因归到 refresh-dead，不误报验证码')
+        else { failed += 1; console.log(`  ✗ 根因误报 — ${JSON.stringify(rc2)}`) }
+      }
+    }
   }
 
   exit = failed === 0 ? 0 : 1

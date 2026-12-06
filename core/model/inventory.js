@@ -2816,8 +2816,24 @@ export function tokenDeadlineOf(provider, renewal, now = Date.now()) {
  * 这类失败不是「账号密码错了」，重试也没用——必须让用户去浏览器登录，
  * 由 Local Storage 静默同步兜底。文案要分开，否则用户会一直改密码。
  */
+// 我们**自己**写的引导话术里带了「人机验证」四个字，那不是站点拦了程序。
+// 用它判验证码会把「refresh 被拒」误判成「站点要验证码」，进而把根因说错——
+// 实测踩过（秋/rapid 的 tokenRenewError 就是这段话）。
+const OWN_RELOGIN_GUIDANCE = /请在站点重新登录、完成人机验证后导入新的登录响应|请在站点重新登录并导入登录响应/
+const CAPTCHA_SIGNATURE = /ALTCHA|captcha|turnstile|verification|人机验证/i
+
+/**
+ * 这条错误是不是「站点登录强制人机验证」。
+ *
+ * 注意区分两件事：① 站点真的在拦验证码（有 ALTCHA / captcha / turnstile 等签名）；
+ * ② 我们自己写的「去站点重新登录后导入」的引导（里面顺带提了一句人机验证）。
+ * ②必须返回 false，否则根因会从「refresh 被拒」错说成「验证码拦」。
+ */
 export function isCaptchaError(message) {
-  return /ALTCHA|人机验证|captcha|verification|turnstile/i.test(String(message || ''))
+  const text = String(message || '')
+  if (!text) return false
+  if (OWN_RELOGIN_GUIDANCE.test(text)) return CAPTCHA_SIGNATURE.test(text.replace(OWN_RELOGIN_GUIDANCE, ''))
+  return CAPTCHA_SIGNATURE.test(text)
 }
 
 /**
@@ -2900,6 +2916,83 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
   return { tier: 'manual', reason: '无凭据，需重新登录' }
 }
 
+/**
+ * 「这一站为什么还不能全自动」的**根因**——不是复述现象，而是链条里第一个断了、
+ * 且没有任何替代路的那一环。用户要的就是这句：到底是哪一步把自动化卡死了。
+ *
+ * 链条（顺序即判定顺序）：
+ *   1. 有可用 access token → 2. 过期能 refresh → 3. refresh 死了能账号密码重登
+ *   → 4. 重登要不要人机验证 → 5. 浏览器里有有效登录态可静默同步
+ *
+ * 只有 conditional / manual 有根因；auto 返回 null（能自动就别拿理由烦用户）。
+ *
+ * @param {any} p 原始 provider
+ * @param {any} autoLogin publicProvider 里那三态
+ * @param {'auto'|'conditional'|'manual'} tier
+ * @param {any} probe provider.longTermProbe（可为空，老数据没探过）
+ * @returns {{code:string, text:string}|null}
+ */
+export function longTermRootCause(p, autoLogin, tier, probe) {
+  if (tier !== 'conditional' && tier !== 'manual') return null
+  const auto = autoLogin || {}
+  const ev = (probe && probe.evidence) || null
+  const hasRefresh = Boolean(p && p.kind === 'sub2api' && p.refreshTokenEnc)
+  const syncSynced = Boolean(p && p.browserSync && p.browserSync.phase === 'synced')
+
+  // 1. 登录被验证码拦：最根本无法绕过的一环，站点侧安全设计
+  if (auto.captchaBlocked === true || (ev && ev.login === 'captcha')) {
+    return {
+      code: 'captcha-login',
+      text: '站点登录强制人机验证（ALTCHA），程序无法通过——这是站点侧的安全设计，客户端绕不过',
+    }
+  }
+  // 2. 有账号密码却仍续不上：不是缺凭据，是这次登录被站点拒了
+  if (auto.hasLoginCred === true) {
+    return {
+      code: 'login-failed',
+      text: '有账号密码，但登录换不到新令牌（账号失效或被站点拒绝），需要人工确认一次',
+    }
+  }
+  // 3. refresh 实测/已知失效：刷新这条路彻底断了
+  if (ev && ev.refresh === 'fail') {
+    return {
+      code: 'refresh-dead',
+      text: 'refresh_token 已失效，且没有账号密码可以自动重登——刷新这条路彻底断了',
+    }
+  }
+  // 4. Chrome 登录态明确失效（401）
+  if (ev && ev.browser === 'found-invalid') {
+    return {
+      code: 'browser-session-invalid',
+      text: 'Chrome 里那份登录态已失效（401），且没有账号密码/refresh 可以自动重登',
+    }
+  }
+  // 5. 老数据没有 probe：靠 browserSync 同步过但令牌已过期这个事实
+  if (!ev && syncSynced) {
+    return tier === 'manual'
+      ? {
+          code: 'browser-session-invalid',
+          text: 'Chrome 登录态已过期，且没有账号密码/refresh 可以自动重登',
+        }
+      : {
+          code: 'refresh-only',
+          text: 'Chrome 登录态已过期，只剩 refresh_token 撑着；它一失效就只能人工登录',
+        }
+  }
+  // 6. 只存了短期 refresh：平时够用，但站点没给可自动重登的账号密码
+  if (hasRefresh || auto.canAutoLogin === true) {
+    return {
+      code: 'refresh-only',
+      text: '站点只发了短期 refresh_token、没有账号密码；refresh 一失效就没有能自动重登的凭据',
+    }
+  }
+  // 7. 什么都没有
+  return {
+    code: 'no-credentials',
+    text: '没有任何免人工凭据（账号密码 / refresh_token / Chrome 登录态），只能人工登录一次',
+  }
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
@@ -2926,9 +3019,22 @@ export function publicProvider(p) {
     // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
     autoLogin,
     // 长期验证分档：探测结果优先（有证据就用证据），否则按存量字段推导
-    longTerm: (p.longTermProbe && p.longTermProbe.tier)
-      ? { tier: p.longTermProbe.tier, reason: p.longTermProbe.reason || '' }
-      : longTermTier(p, autoLogin),
+    longTerm: (() => {
+      const base = (p.longTermProbe && p.longTermProbe.tier)
+        ? { tier: p.longTermProbe.tier, reason: p.longTermProbe.reason || '' }
+        : longTermTier(p, autoLogin)
+      const ev = (p.longTermProbe && p.longTermProbe.evidence) || null
+      return {
+        tier: base.tier,
+        reason: base.reason,
+        // 为什么还不能全自动：取链条里第一个断了且无替代路的那一环
+        rootCause: longTermRootCause(p, autoLogin, base.tier, p.longTermProbe),
+        // 只读校验没做成（超时/限流）：不降档，但如实标「未验证」，别让人误以为已经验过
+        note: ev && ev.browser === 'unknown'
+          ? '校验未完成（超时/限流），未验证——按不降级处理'
+          : null,
+      }
+    })(),
     // 最近一次自动探测的依据（只含结论与证据标签，不含令牌）
     longTermProbe: p.longTermProbe && typeof p.longTermProbe === 'object'
       ? {
