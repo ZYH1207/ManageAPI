@@ -199,6 +199,42 @@ try {
     }
   }
 
+  // ── 到期语义：能自动续 vs 必须重登 ──────────────────────────────
+  {
+    const inv = await import('../core/model/inventory.js')
+    const now = Date.parse('2026-12-06T04:00:00Z')
+    const iso = (h) => new Date(now + h * 3600_000).toISOString()
+    const cases = [
+      ['可自动续·3天', { adminTokenExpiresAt: iso(72) }, 'refresh', { autoRenewable: true, mustReloginBy: null, level: 'warn' }],
+      ['可自动续·12h', { adminTokenExpiresAt: iso(12) }, 'refresh', { autoRenewable: true, mustReloginBy: null, level: 'warn' }],
+      ['仅手动·20h', { adminTokenExpiresAt: iso(20) }, null, { autoRenewable: false, mustReloginBy: iso(20), level: 'urgent' }],
+      ['仅手动·5天', { adminTokenExpiresAt: iso(120) }, null, { autoRenewable: false, mustReloginBy: iso(120), level: 'ok' }],
+      ['refresh失效·20h', { adminTokenExpiresAt: iso(20), tokenRenewError: 'invalid refresh token' }, 'refresh', { autoRenewable: false, mustReloginBy: iso(20), level: 'urgent' }],
+    ]
+    for (const [name, provider, renewal, want] of cases) {
+      const got = inv.tokenDeadlineOf(provider, renewal, now)
+      const same = got.autoRenewable === want.autoRenewable
+        && got.mustReloginBy === want.mustReloginBy
+        && got.level === want.level
+      if (same) console.log(`  ✓ ${name} → ${JSON.stringify({ autoRenewable: got.autoRenewable, level: got.level, daysLeft: got.daysLeft })}`)
+      else { failed += 1; console.log(`  ✗ ${name} — ${JSON.stringify(got)} ≠ ${JSON.stringify(want)}`) }
+    }
+    const noExpiry = inv.tokenDeadlineOf({}, 'refresh', now)
+    if (noExpiry.level === 'unknown' && noExpiry.mustReloginBy === null) console.log('  ✓ 没有到期时间 → unknown，不编日期')
+    else { failed += 1; console.log(`  ✗ 没有到期时间 — ${JSON.stringify(noExpiry)}`) }
+
+    // publicProvider 必须把 tokenDeadline 带出去（web 与插件都靠它，禁止各算一套）
+    const view = inv.publicProvider({
+      id: 'p1', name: '甲站', kind: 'sub2api', adminTokenSource: 'login', loginCred: 'x',
+      adminToken: 'secret', adminTokenExpiresAt: iso(20), tokenRenewError: null,
+    })
+    if (view.tokenDeadline && view.tokenDeadline.level === 'warn' && view.tokenDeadline.autoRenewable === true) {
+      console.log('  ✓ publicProvider 带出 tokenDeadline（自动续期口径）')
+    } else { failed += 1; console.log(`  ✗ publicProvider tokenDeadline — ${JSON.stringify(view.tokenDeadline)}`) }
+    if (!JSON.stringify(view).includes('secret')) console.log('  ✓ tokenDeadline 不泄漏令牌原文')
+    else { failed += 1; console.log('  ✗ tokenDeadline 泄漏令牌') }
+  }
+
   exit = failed === 0 ? 0 : 1
   console.log(exit === 0 ? '\n✓ 全部通过' : `\n✗ ${failed} 条失败`)
 } catch (error) {

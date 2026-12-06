@@ -2771,9 +2771,50 @@ export async function checkTokenRenewalHealth({ logger = console } = {}) {
   return results
 }
 
+/**
+ * 「续期错误」里哪些代表 **refresh 真的没救了**。
+ *
+ * 这几个词是各站 sub2api / one-api 刷新接口的固定失败文案；命中就说明
+ * 「不是这次网络抖了，是这枚 refresh_token 已作废」——这时候到期日才变成
+ * 「必须在该日前重新登录」的硬截止。其它错误（超时、5xx、验证码拦）只算
+ * 「这次没续上」，下次还会再试，不据此报警。
+ */
+const FATAL_RENEW_ERROR = /invalid.?refresh|refresh.?token.?invalid|invalid_grant|登录已失效|请重新登录/i
+
+/**
+ * 到期语义：把「访问令牌到期」翻译成前端能直接渲染的两种情况。
+ *
+ * - `autoRenewable`：到期会被自动续（refresh/login 且有凭据、且最近没有致命错误）；
+ * - `mustReloginBy`：**只有**不能自动续时才有值，是「必须在该时间前到浏览器重新登录」的硬截止；
+ * - `level`：不可自动续且 ≤24h → urgent；≤72h → warn；其余 ok。
+ *
+ * 关键区分（用户确认过的口径）：能自动续的站即使 12 小时后到期也只是 warn，
+ * 不该按硬截止报警——那会天天吓人。
+ *
+ * @param {any} provider 原始 provider 记录（含密文字段也没关系，只读布尔与时间）
+ * @param {string|null} renewal publicProvider 算出来的续期方式
+ * @param {number} [now]
+ */
+export function tokenDeadlineOf(provider, renewal, now = Date.now()) {
+  const expiresAt = provider && provider.adminTokenExpiresAt ? String(provider.adminTokenExpiresAt) : null
+  const at = expiresAt ? new Date(expiresAt).getTime() : NaN
+  if (!expiresAt || !Number.isFinite(at)) {
+    return { expiresAt: null, autoRenewable: false, mustReloginBy: null, daysLeft: null, level: 'unknown' }
+  }
+  const hoursLeft = (at - now) / 3600_000
+  const daysLeft = Math.round((hoursLeft / 24) * 10) / 10
+  const fatal = FATAL_RENEW_ERROR.test(String(provider.tokenRenewError || ''))
+  const autoRenewable = (renewal === 'refresh' || renewal === 'login') && !fatal
+  const mustReloginBy = autoRenewable ? null : expiresAt
+  const level = hoursLeft <= 24 && !autoRenewable ? 'urgent' : hoursLeft <= 72 ? 'warn' : 'ok'
+  return { expiresAt, autoRenewable, mustReloginBy, daysLeft, level }
+}
+
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
+  const tokenRenewal = ['login', 'session'].includes(p.adminTokenSource)
+    ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null) : null
   return {
     ...view,
     hasAdminToken: Boolean(adminToken),
@@ -2782,8 +2823,9 @@ export function publicProvider(p) {
     hasLoginCred: Boolean(loginCred),
     // session 导入且没有 refresh_token：只能撑到过期，面板要红字提示
     sessionRenewWarning: p.kind === 'sub2api' && p.adminTokenSource === 'session' && !refreshTokenEnc,
-    tokenRenewal: ['login', 'session'].includes(p.adminTokenSource)
-      ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null) : null,
+    tokenRenewal,
+    // 到期语义（可自动续 vs 必须重登）+ 预警等级：web 与插件共用这一个口径
+    tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
   }
 }
 
