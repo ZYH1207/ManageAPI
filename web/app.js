@@ -458,6 +458,22 @@ function longTermBadge(p) {
   return { label: '需手动', cls: 'danger', reason }
 }
 
+/**
+ * 探测依据的一行话：把 evidence 三个标签翻成人话。
+ * 只描述「测到了什么」，不猜——没测就是「账号未验证」。
+ */
+function longTermEvidenceText(probe) {
+  if (!probe || !probe.evidence) return ''
+  const ev = probe.evidence
+  const browser = ev.browser === 'found' ? 'Chrome 有登录态' : ev.browser === 'not-found' ? 'Chrome 无登录态' : ''
+  const refresh = ev.refresh === 'ok' ? 'refresh 正常' : ev.refresh === 'fail' ? 'refresh 失败' : ''
+  const login = ev.login === 'ok' ? '账号登录成功'
+    : ev.login === 'captcha' ? '账号登录被验证码拦'
+      : ev.login === 'untested' ? '账号未验证'
+        : ev.login === 'fail' ? '账号登录失败' : ''
+  return [browser, refresh, login].filter(Boolean).join(' · ')
+}
+
 /** 站点区总览：真正长期 / 半自动 / 需手动 / 已过期 */
 function tokenHealthSummary(providers) {
   const list = Array.isArray(providers) ? providers : []
@@ -2709,7 +2725,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
             ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
             ${tokenDeadlineHtml(p)}
-            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span></div>
+            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span><button class="ghost tiny" data-act="probe-longterm" data-provider="${esc(p.id)}" title="真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button></div>
+            ${longTermEvidenceText(p.longTermProbe) ? `<div class="hint" style="margin-top:2px;color:var(--faint)">依据：${esc(longTermEvidenceText(p.longTermProbe))}${p.longTermProbe?.at ? ` · ${fmtDateTime(p.longTermProbe.at)}` : ''}</div>` : ''}
             ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
           </div>
         </div>`
@@ -11491,6 +11508,23 @@ document.addEventListener('click', async (event) => {
     } catch (error) {
       toast(error.message, true)
     }
+    return
+  }
+
+  if (action === 'probe-longterm') {
+    const providerId = actionButton.dataset.provider
+    if (!providerId) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', `/api/providers/${providerId}/probe-longterm`, { full: true })
+        state = result.state || state
+        render()
+        const probe = result.probe || {}
+        toast(`检测完成：${probe.tier === 'auto' ? '长期自动' : probe.tier === 'conditional' ? '半自动' : '需手动'}（${probe.reason || ''}）`)
+      } catch (error) {
+        toast(error.message, true)
+      }
+    })
     return
   }
 

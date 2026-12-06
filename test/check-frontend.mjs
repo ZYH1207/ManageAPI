@@ -280,6 +280,26 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
+// ── 长期能力探测 UI（原版 web）──────────────────────────────────────
+{
+  ok(app.includes('function longTermEvidenceText'), 'web 有探测依据函数')
+  ok(app.includes('data-act="probe-longterm"') && app.includes("'重新检测'") === false, '站点卡有「重新检测」按钮')
+  ok(/probe-longterm`, \{ full: true \}/.test(app), '按钮走 full=true 深探')
+
+  const vm = await import('node:vm')
+  const m = /function longTermEvidenceText\(probe\) \{[\s\S]*?\n\}/.exec(app)
+  if (!m) { failed += 1; console.log('  ✗ 没找到 longTermEvidenceText') } else {
+    const sandbox = {}
+    vm.createContext(sandbox)
+    vm.runInContext(m[0], sandbox)
+    const full = sandbox.longTermEvidenceText({ evidence: { browser: 'found', refresh: 'ok', login: 'untested' } })
+    ok(full.includes('Chrome 有登录态') && full.includes('refresh 正常') && full.includes('账号未验证'), '证据翻译成三句人话', full)
+    const cap = sandbox.longTermEvidenceText({ evidence: { browser: 'not-found', refresh: 'fail', login: 'captcha' } })
+    ok(cap.includes('验证码拦'), '验证码如实写进依据', cap)
+    ok(sandbox.longTermEvidenceText(null) === '' && sandbox.longTermEvidenceText({}) === '', '没探测过就不写依据')
+  }
+}
+
 console.log('')
 if (failed) {
   console.log(`${failed} 项失败`)
