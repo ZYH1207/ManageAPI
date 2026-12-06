@@ -416,6 +416,22 @@ try {
       if (unknownP.longTerm.tier === 'conditional' && /未验证/.test(unknownP.longTerm.note || '')) {
         console.log('  ✓ 校验超时/限流 → 判半自动（不敢承诺永久），并标注「未验证」')
       } else { failed += 1; console.log(`  ✗ unknown 处理 — ${JSON.stringify(unknownP.longTerm)}`) }
+      // 有可用 refresh 的站，即使历史上出现过验证码，也必须判 auto（能自续，不需要人）
+      {
+        const withCaptcha = inv.publicProvider({
+          id: 'cap-refresh', kind: 'sub2api', adminTokenSource: 'session', tokenCaptchaAt: '2026-12-01T00:00:00Z',
+          longTermProbe: { phase: 'done', tier: 'auto', reason: '', evidence: { browser: 'found-valid', refresh: 'ok', login: 'n/a' } },
+        })
+        if (withCaptcha.longTerm.tier === 'auto') console.log('  ✓ refresh 实测可用 + 验证码历史 → 仍是 auto（能自续就不该压成 manual）')
+        else { failed += 1; console.log(`  ✗ captcha+refresh — ${JSON.stringify(withCaptcha.longTerm)}`) }
+        const deadRefresh = inv.publicProvider({
+          id: 'cap-dead', kind: 'sub2api', adminTokenSource: 'session', tokenCaptchaAt: '2026-12-01T00:00:00Z',
+          longTermProbe: { phase: 'done', tier: 'manual', reason: '', evidence: { browser: 'found-valid', refresh: 'fail', login: 'n/a' } },
+        })
+        if (deadRefresh.longTerm.tier === 'manual') console.log('  ✓ refresh 失效 + 验证码历史 → manual（必须人工重登）')
+        else { failed += 1; console.log(`  ✗ captcha+dead — ${JSON.stringify(deadRefresh.longTerm)}`) }
+      }
+
       if (inv.longTermRootCause({ kind: 'sub2api' }, {}, 'auto', null) === null) console.log('  ✓ auto 档不产出根因')
       else { failed += 1; console.log('  ✗ auto 档产出了根因') }
 
