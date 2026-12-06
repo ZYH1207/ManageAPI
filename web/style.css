@@ -1387,6 +1387,31 @@ a.icon-btn:hover { text-decoration: none; }
 .prov-tile-duo .badge { font-size: 10px; padding: 1px 4px; }
 /* 令牌 tile：徽章和「更换/填写」挤在同一个 b 里，窄列下按钮文字会被压成竖排 */
 .prov-tiles b button { flex: none; white-space: nowrap; }
+/* 长期验证整成一行结论：单独占满一整行（原来挤在三列里的一列，只能糊成一堵墙），
+   窄列里宁可截断 + title 放全文，也不许换行 */
+.prov-tiles .lt-wide { grid-column: 1 / -1; }
+.prov-tiles b.lt-summary {
+  font-size: 12px; font-weight: 500; letter-spacing: 0;
+  flex-wrap: nowrap; overflow: hidden; min-width: 0;
+}
+.lt-summary .lt-when {
+  flex: none; white-space: nowrap;
+  color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.lt-summary .lt-reason {
+  flex: 1 1 auto; min-width: 0;
+  color: var(--muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 「长期令牌 / 续期」详情弹窗：分区罗列，排障时才点进来 */
+#longterm-modal .modal-body { display: flex; flex-direction: column; gap: 14px; }
+.lt-section { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.lt-section:last-of-type { padding-bottom: 0; border-bottom: 0; }
+.lt-label { font-size: 11px; color: var(--faint); margin-bottom: 4px; }
+.lt-headline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.lt-headline b { font-size: 14px; font-weight: 600; }
+.lt-section summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.lt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* 阈值数字可点改：虚线下摆暗示可编辑，悬停变色；编辑时就在原位变输入框，
    撑满那半列、去 spinner（不然数字被箭头挤到显示不全） */
 .edit-warn { cursor: pointer; border-bottom: 1px dashed var(--border); }

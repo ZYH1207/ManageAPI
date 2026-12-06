@@ -416,15 +416,6 @@ function tokenDeadlineLine(p) {
   return { text: `必须在 ${at} 前在浏览器重新登录该站，或先填写账号密码启用自动登录`, danger: true }
 }
 
-function tokenDeadlineHtml(p) {
-  const line = tokenDeadlineLine(p)
-  if (!line) return ''
-  const style = line.danger
-    ? 'margin-top:6px;color:var(--danger);font-weight:600'
-    : 'margin-top:6px;color:var(--muted)'
-  return `<div class="hint" style="${style}">${esc(line.text)}</div>`
-}
-
 function tokenExpiryInfo(p) {
   const at = Date.parse(p?.adminTokenExpiresAt)
   if (!Number.isFinite(at)) return { state: 'unknown', label: '到期未知', cls: '', when: '' }
@@ -517,6 +508,16 @@ function renewChainStepsLines(chain) {
   return chain.steps
     .filter((s) => s && (s.ok !== null || s.error))
     .map((s) => `${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.name}${s.error ? `：${s.error}` : ''}`)
+}
+
+/**
+ * 卡片上只放一行：超过 max 个字符就截断加省略号，全文另有 title 兜底。
+ * 窄列里换行会把整块糊成一堵墙，所以宁可截断也不许 wrap。
+ */
+function shortText(text, max = 30) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return ''
+  return s.length > max ? `${s.slice(0, max)}…` : s
 }
 
 /** 站点区总览：真正长期 / 半自动 / 需手动 / 已过期 */
@@ -776,21 +777,51 @@ async function copyWithFeedback(text, okMessage, boxTitle = '手动复制') {
   return false
 }
 
-async function api(method, path, body, extraHeaders = null) {
-  const res = await fetch(path, {
-    method,
-    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(extraHeaders || {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const error = new Error(data.error || `请求失败（${res.status}）`)
-    // 把响应体挂上去：调用方要判断 needConfirm 之类的结构化错误
-    error.status = res.status
-    error.data = data
-    throw error
+/** 账号登录的硬超时：站点挂住时按钮不能永远转圈，20 秒就放弃并说明原因 */
+const LOGIN_REQUEST_TIMEOUT_MS = 20000
+
+/**
+ * options.timeoutMs：给这一条请求加硬超时（AbortController）。
+ * 不传就是老行为（无限等）——只有确实可能挂住的调用才传，别给轮询加。
+ */
+async function api(method, path, body, extraHeaders = null, options = null) {
+  const timeoutMs = Number(options?.timeoutMs) || 0
+  const controller = timeoutMs > 0 ? new AbortController() : null
+  let timer = null
+  let timedOut = false
+  if (controller) {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
   }
-  return data
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(extraHeaders || {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller ? controller.signal : undefined,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const error = new Error(data.error || `请求失败（${res.status}）`)
+      // 把响应体挂上去：调用方要判断 needConfirm 之类的结构化错误
+      error.status = res.status
+      error.data = data
+      throw error
+    }
+    return data
+  } catch (error) {
+    if (timedOut || (error && error.name === 'AbortError')) {
+      const timeoutError = new Error(`请求超过 ${Math.round(timeoutMs / 1000)} 秒没有响应，已取消`)
+      timeoutError.timeout = timedOut
+      timeoutError.aborted = true
+      throw timeoutError
+    }
+    throw error
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 function providerName(id) {
@@ -2763,25 +2794,23 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
 
         ${(() => {
           const expiry = tokenExpiryInfo(p)
-          const lastRenew = tokenLastRenewText(p)
+          const badge = longTermBadge(p)
+          // 卡片只放一行结论：根因全文、怎么变绿、续期链每步、错误原文全收进详情弹窗
+          const reasonFull = [badge.reason, longTermRootCauseText(p), p.longTerm?.action, badge.note].filter(Boolean).join(' / ')
           return `<div class="prov-tiles">
-          <div title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组'))}">
-            <span class="k">令牌</span>
-            <b>${p.hasAdminToken
-              ? (p.tokenStatus === 'invalid'
-                ? '<span class="badge danger">已失效</span>'
-                : '<span class="badge ok">已填</span>')
-              : '<span class="badge">未填</span>'}${tokenRenewalBadge(p)}<span class="badge ${expiry.cls}">${expiry.label}</span>${expiry.when ? `<span class="hint">${expiry.when}</span>` : ''}<button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button><button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button></b>
-            ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
-            ${tokenDeadlineHtml(p)}
-            <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span><button class="ghost tiny" data-act="renew-chain" data-provider="${esc(p.id)}" title="依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功即顺延">重新尝试全链</button><button class="ghost tiny" data-act="probe-longterm" data-provider="${esc(p.id)}" title="真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button></div>
-            ${renewChainSummary(p.renewChain) ? `<div class="hint" style="margin-top:2px;color:${p.renewChain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)'}">续期链：${esc(renewChainSummary(p.renewChain))}${p.renewChain.at ? ` · ${fmtDateTime(p.renewChain.at)}` : ''}</div>` : ''}
-            ${renewChainStepsLines(p.renewChain).map((line) => `<div class="hint" style="margin-top:1px;color:var(--faint);white-space:pre-wrap">${esc(line)}</div>`).join('')}
-            ${longTermRootCauseText(p) ? `<div class="hint" style="margin-top:2px;color:var(--manual)">根因：${esc(longTermRootCauseText(p))}</div>` : ''}
-            ${p.longTerm && p.longTerm.action ? `<div class="hint" style="margin-top:2px;color:var(--accent)">怎么变绿：${esc(p.longTerm.action)}</div>` : ''}
-            ${longTermBadge(p).note ? `<div class="hint" style="margin-top:2px;color:var(--faint)">${esc(longTermBadge(p).note)}</div>` : ''}
-            ${longTermEvidenceText(p.longTermProbe) ? `<div class="hint" style="margin-top:2px;color:var(--faint)">依据：${esc(longTermEvidenceText(p.longTermProbe))}${p.longTermProbe?.at ? ` · ${fmtDateTime(p.longTermProbe.at)}` : ''}</div>` : ''}
-            ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
+          <div class="lt-wide" title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组；长期验证这一行是结论，细节点「详情」'))}">
+            <span class="k">长期验证</span>
+            <b class="lt-summary">
+              <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
+              ${tokenRenewalBadge(p)}
+              <span class="badge ${expiry.cls}">${expiry.label}</span>
+              ${expiry.when ? `<span class="lt-when">${esc(expiry.when)}</span>` : ''}
+              <span class="badge ${badge.cls}">${esc(badge.label)}</span>
+              <span class="lt-reason" title="${esc(reasonFull || badge.reason)}">${esc(shortText(badge.reason || reasonFull))}</span>
+              <button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button>
+              <button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
+              <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="根因、怎么变绿、续期链每步结果、账号登录与导入都在这里">详情</button>
+            </b>
           </div>
         </div>`
         })()}
@@ -3108,6 +3137,70 @@ async function saveModelOverride(modelId, entry, { clear = false } = {}) {
   modelCapsData = await api('GET', '/api/model-capabilities')
   renderModelCapabilities()
   toast(clear ? '已清除覆盖，回落到目录值' : '已保存，/v1/models 立即生效')
+}
+
+/**
+ * 「长期令牌 / 续期」详情弹窗：把卡片那一行装不下的东西全收进来——
+ * 状态摘要、根因全文、怎么变绿、续期链每步结果（可折叠）、以及全部操作入口。
+ * 卡片只留结论，排障时才点进来，两者不再同时刷屏。
+ */
+function openLongTermModal(providerId) {
+  const modal = $('#longterm-modal')
+  if (!modal) return
+  const provider = (state.providers || []).find((p) => p.id === providerId)
+  if (!provider) return
+  modal.dataset.provider = providerId
+  const title = $('#longterm-modal-title')
+  if (title) title.textContent = `${provider.name || '站点'} · 长期令牌 / 续期`
+  const badge = longTermBadge(provider)
+  const expiry = tokenExpiryInfo(provider)
+  const lastRenew = tokenLastRenewText(provider)
+  const kind = tokenRenewalKind(provider)
+  const mode = kind === 'long' ? '官方长期令牌（可由站点撤销）'
+    : kind === 'refresh' ? '官方刷新令牌自动续期'
+      : kind === 'login' ? '账号自动重登续期'
+        : kind === 'manual' ? '手动令牌（无法自动续期）' : '尚未配置'
+  const chain = provider.renewChain
+  const steps = renewChainStepsLines(chain)
+  const stepOk = steps.filter((line) => line.startsWith('✓')).length
+  const rootCause = longTermRootCauseText(provider)
+  const evidence = longTermEvidenceText(provider.longTermProbe)
+  const body = $('#longterm-modal-body')
+  if (!body) return
+  body.innerHTML = `
+    <div class="lt-section">
+      <div class="lt-headline">
+        <span class="badge ${badge.cls}">${esc(badge.label)}</span>
+        <b>${esc(badge.reason || '暂无结论')}</b>
+      </div>
+      <div class="hint">当前方式：${esc(mode)}。到期：${esc(expiry.label)}${expiry.when ? `（${esc(expiry.when)}）` : ''}</div>
+      ${lastRenew ? `<div class="hint">${esc(lastRenew)}</div>` : ''}
+      ${provider.sessionRenewWarning ? '<div class="hint" style="color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>' : ''}
+      ${badge.note ? `<div class="hint" style="color:var(--faint)">${esc(badge.note)}</div>` : ''}
+    </div>
+    ${rootCause ? `<div class="lt-section"><div class="lt-label">根因（卡在哪一环）</div><div class="hint" style="color:var(--manual)">${esc(rootCause)}</div></div>` : ''}
+    ${provider.longTerm && provider.longTerm.action ? `<div class="lt-section"><div class="lt-label">怎么变绿</div><div class="hint" style="color:var(--accent)">${esc(provider.longTerm.action)}</div></div>` : ''}
+    ${evidence ? `<div class="lt-section"><div class="lt-label">依据</div><div class="hint" style="color:var(--faint)">${esc(evidence)}${provider.longTermProbe?.at ? ` · ${fmtDateTime(provider.longTermProbe.at)}` : ''}</div></div>` : ''}
+    ${chain ? `<details class="lt-section"${chain.final === 'renewed' ? '' : ' open'}>
+      <summary>续期链每步结果${steps.length ? `（${stepOk}/${steps.length} 步成功）` : ''}</summary>
+      <div class="hint" style="margin-top:6px;color:${chain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)'}">${esc(renewChainSummary(chain))}${chain.at ? ` · ${fmtDateTime(chain.at)}` : ''}</div>
+      ${steps.map((line) => `<div class="hint" style="margin-top:2px;color:var(--faint);white-space:pre-wrap">${esc(line)}</div>`).join('')}
+    </details>` : '<div class="lt-section hint">还没有跑过续期链——点下面的「重新尝试全链」会依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验。</div>'}
+    <div class="lt-actions">
+      <button class="ghost" data-act="test-renew" data-provider="${esc(provider.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
+      <button class="ghost" data-act="renew-chain" data-provider="${esc(provider.id)}" title="依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功即顺延">重新尝试全链</button>
+      <button class="ghost" data-act="probe-longterm" data-provider="${esc(provider.id)}" title="真跑一次 refresh → 账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button>
+      <button data-act="open-login" data-focus="login" data-provider="${esc(provider.id)}">账号登录</button>
+      <button class="ghost" data-act="open-login" data-focus="session" data-provider="${esc(provider.id)}" title="站点要求人机验证时：先在官网正常登录，再把登录响应粘进来">导入登录响应</button>
+      <button class="ghost" data-act="open-login" data-focus="long-token" data-provider="${esc(provider.id)}" title="旧版 OneAPI/NewAPI 可生成无固定到期日的管理令牌">长期令牌</button>
+    </div>`
+  modal.hidden = false
+  translateDom(modal)
+}
+
+function closeLongTermModal() {
+  const modal = $('#longterm-modal')
+  if (modal) modal.hidden = true
 }
 
 function openLoginModal(providerId) {
@@ -9657,7 +9750,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key !== 'Escape') return
   closeLangMenu()
-  for (const id of ['help-modal', 'contact-modal', 'group-modal', 'pf-accounts-modal', 'add-provider-modal', 'prov-modal', 'login-modal', 'usage-detail']) {
+  for (const id of ['help-modal', 'contact-modal', 'group-modal', 'pf-accounts-modal', 'add-provider-modal', 'prov-modal', 'login-modal', 'longterm-modal', 'usage-detail']) {
     const modal = document.getElementById(id)
     if (modal && !modal.hidden) modal.hidden = true
   }
@@ -11351,8 +11444,36 @@ document.addEventListener('click', async (event) => {
   }
 
   if (action === 'open-login') {
-    const providerId = actionButton.closest('[data-provider]')?.dataset.provider
+    const providerId = actionButton.closest('[data-provider]')?.dataset.provider || actionButton.dataset.provider
+    // 从详情弹窗点进来时先收掉它，避免两层弹窗叠着
+    closeLongTermModal()
     if (providerId) openLoginModal(providerId)
+    // 详情弹窗里的三个入口按钮把用户直接送到对应区块，不用自己找
+    const focus = actionButton.dataset.focus
+    if (focus && providerId) {
+      setTimeout(() => {
+        if (focus === 'session') {
+          const area = document.querySelector('#form-import-session textarea')
+          area?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          area?.focus()
+        } else if (focus === 'long-token') {
+          document.querySelector('#legacy-token-options')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        } else {
+          document.querySelector('#form-login input[name="user"]')?.focus()
+        }
+      }, 140)
+    }
+    return
+  }
+
+  if (action === 'open-longterm') {
+    const providerId = actionButton.dataset.provider || actionButton.closest('[data-provider]')?.dataset.provider
+    if (providerId) openLongTermModal(providerId)
+    return
+  }
+
+  if (action === 'close-longterm') {
+    closeLongTermModal()
     return
   }
 
@@ -11374,6 +11495,7 @@ document.addEventListener('click', async (event) => {
         state = await api('GET', '/api/state')
         render()
         if (!$('#login-modal')?.hidden) openLoginModal(providerId)
+        if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
       } catch (error) {
         toast(error.message, true)
       }
@@ -11573,6 +11695,7 @@ document.addEventListener('click', async (event) => {
         const result = await api('POST', `/api/providers/${providerId}/renew-chain`)
         state = result.state || state
         render()
+        if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         toast(renewChainSummary(result) || (result.ok ? '已续期' : '全链没有拿到新令牌'), !result.ok)
       } catch (error) {
         toast(error.message, true)
@@ -11589,6 +11712,7 @@ document.addEventListener('click', async (event) => {
         const result = await api('POST', `/api/providers/${providerId}/probe-longterm`, { full: true })
         state = result.state || state
         render()
+        if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         const probe = result.probe || {}
         toast(`检测完成：${probe.tier === 'auto' ? '长期自动' : probe.tier === 'conditional' ? '半自动' : '需手动'}（${probe.reason || ''}）`)
       } catch (error) {
@@ -12221,20 +12345,33 @@ document.addEventListener('submit', async (event) => {
     event.preventDefault()
     const submitBtn = loginForm.querySelector('button[type="submit"]')
     if (submitBtn?.disabled) return
-    if (submitBtn) submitBtn.disabled = true
     const providerId = loginForm.dataset.provider
     const data = Object.fromEntries(new FormData(loginForm))
+    const errBox = $('#token-login-error')
+    // 按钮恢复必须在 finally 里：此前只有成功/部分错误恢复，请求挂住就永久灰着
+    const originalLabel = submitBtn ? submitBtn.textContent : ''
+    if (submitBtn) {
+      submitBtn.disabled = true
+      submitBtn.classList.add('is-busy')
+      submitBtn.textContent = '登录中…'
+    }
+    if (errBox) {
+      errBox.hidden = true
+      errBox.textContent = ''
+    }
     const doLogin = (confirmUnknown = false) =>
       api('POST', `/api/providers/${providerId}/login`, {
         user: data.user,
         password: data.password,
         ...(confirmUnknown ? { confirmUnknown: true } : {}),
-      })
+      }, null, { timeoutMs: LOGIN_REQUEST_TIMEOUT_MS })
     try {
       let result
       try {
         result = await doLogin(false)
       } catch (error) {
+        // 超时不进「系别确认」分支：站点没响应，重发一次错误协议登录没有意义
+        if (error.timeout) throw error
         // 系别识别不出：登录会向站点发一次错误协议的失败登录，先让用户确认
         if (error.data?.needConfirm && confirm(error.message)) {
           result = await doLogin(true)
@@ -12253,15 +12390,26 @@ document.addEventListener('submit', async (event) => {
       toast(`登录成功 · 识别为 ${kindLabel}（${via} 协议），令牌已自动获取并开始续期`)
     } catch (error) {
       const box = $('#token-login-error')
-      box.hidden = false
-      box.textContent = error.data?.browserLoginRequired
-        ? '此站要求官网人机验证，账号密码直连无法完成。请打开站点后台正常登录，然后使用上方「官网验证后导入」。'
-        : error.message
+      if (box) {
+        box.hidden = false
+        box.textContent = error.timeout
+          ? `登录超时：${Math.round(LOGIN_REQUEST_TIMEOUT_MS / 1000)} 秒内没收到站点响应，已取消。可能是站点不可达、被限流，或该站要求人机验证——可稍后重试，或改用上方「官网验证后导入」。`
+          : error.name === 'TypeError'
+            ? `网络请求失败：${error.message}（检查网络，或确认该站点现在能打开）`
+            : error.status
+              ? `站点返回 ${error.status}：${error.data?.error || error.message}`
+              : error.message
+      }
       if (error.data?.browserLoginRequired) {
         loginForm.elements.password.value = ''
-        box.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        box?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       }
-      if (submitBtn) submitBtn.disabled = false
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false
+        submitBtn.classList.remove('is-busy')
+        submitBtn.textContent = originalLabel
+      }
     }
     return
   }
