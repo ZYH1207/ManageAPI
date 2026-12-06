@@ -126,6 +126,26 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
   return { child, port: debugPort, profile, hidden: plan.hidden, reused: false, close }
 }
 
+/**
+ * 优雅关闭：先让 Chrome 自己退（Browser.close），等最多 killAfterMs，仍不退才 SIGKILL。
+ *
+ * 为什么不能直接 kill -9：localStorage 是异步落盘的，硬杀会把刚登录写进去的令牌一起丢掉
+ * （实测：用户在窗口里登录成功，但我们读不到令牌）。
+ */
+export async function closeChromeGracefully({ cdp, child, killAfterMs = 5000 } = {}) {
+  try { await cdp?.send('Browser.close', {}, { timeoutMs: 2000 }) } catch { /* 连接可能已断 */ }
+  const deadline = Date.now() + killAfterMs
+  while (child && Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode) break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (child && child.exitCode === null) {
+    try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  return { graceful: !(child && child.exitCode === null) }
+}
+
 /** 等 CDP 端口就绪（最多 timeoutMs） */
 export async function waitForCdpPort(port, { timeoutMs = 15000, intervalMs = 200 } = {}) {
   const deadline = Date.now() + timeoutMs

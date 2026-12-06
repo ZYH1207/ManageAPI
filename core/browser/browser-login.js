@@ -22,6 +22,7 @@ import { runRenewChain } from './renew-chain.js'
 import { pickTokens } from './chrome-local-storage.js'
 import {
   findChromePath, freePort, profileDirOf, launchChrome, waitForCdpPort, pageTarget, Cdp,
+  closeChromeGracefully,
 } from './chrome-cdp.js'
 import { CAPTCHA_TYPE_SCRIPT, solveAltcha, altchaSubmitScript } from './altcha.js'
 
@@ -38,6 +39,50 @@ const READ_STORAGE = `(() => {
     }
   } catch (e) { return JSON.stringify({ error: String(e && e.message || e) }); }
   return JSON.stringify({ entries: out });
+})()`
+
+/**
+ * 从「宽读取」的结果里挑令牌：不限键名——值是 JWT 或键名含 token/auth/session 都算候选；
+ * JSON 里嵌的 access_token/refresh_token 也扒出来（有的站整块存 JSON）。
+ */
+export function pickWideTokens(rows) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && r.value) : []
+  const isJwt = (v) => /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(String(v)) || /^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\./.test(String(v))
+  const fromJson = (value) => {
+    const text = String(value)
+    const pick = (name) => {
+      const m = new RegExp(`"${name}"\\s*:\\s*"([^"]{4,})"`).exec(text)
+      return m ? m[1] : null
+    }
+    const access = pick('access_token') || pick('accessToken') || pick('token')
+    if (!access) return null
+    return { accessToken: access, refreshToken: pick('refresh_token') || pick('refreshToken') || null, expiresAt: pick('token_expires_at') || pick('expires_in') || null }
+  }
+  const tokenish = list.filter((r) => /token|auth|jwt|session|credential/i.test(r.key) || isJwt(r.value) || /"access_?[tT]oken"\s*:/.test(r.value))
+  for (const row of tokenish) {
+    if (/^\{/.test(row.value.trim())) {
+      const parsed = fromJson(row.value)
+      if (parsed) return parsed
+    }
+    if (isJwt(row.value)) {
+      const refresh = tokenish.find((r) => /refresh/i.test(r.key) && r.value !== row.value)
+      return { accessToken: row.value, refreshToken: refresh ? refresh.value : null, expiresAt: null }
+    }
+  }
+  // cookie 里的 JWT 也算（有的站把令牌塞 cookie）
+  const cookie = list.find((r) => r.where === 'cookie' && isJwt(r.value))
+  if (cookie) return { accessToken: cookie.value, refreshToken: null, expiresAt: null }
+  return null
+}
+
+/** 宽读取：localStorage + sessionStorage + cookie 全扫，不限已知键名（codexpert 存法可能不同） */
+const WIDE_READ = `(() => {
+  const rows = [];
+  const push = (where, key, value) => { if (value) rows.push({ where, key: String(key), value: String(value).slice(0, 4000) }); };
+  try { for (let i = 0; i < localStorage.length; i += 1) { const k = localStorage.key(i); push('local', k, localStorage.getItem(k)); } } catch (e) {}
+  try { for (let i = 0; i < sessionStorage.length; i += 1) { const k = sessionStorage.key(i); push('session', k, sessionStorage.getItem(k)); } } catch (e) {}
+  try { push('cookie', 'document.cookie', document.cookie); } catch (e) {}
+  return JSON.stringify({ url: location.href, rows });
 })()`
 
 const TURNSTILE_STATE = `(() => {
@@ -297,12 +342,16 @@ async function realDriver(context) {
         } catch { return { ok: false, reason: 'altcha-failed' } }
       },
       async readTokens() {
-        const raw = await cdp.evaluate(READ_STORAGE)
+        const raw = await cdp.evaluate(WIDE_READ)
         if (!raw) return null
-        const parsed = JSON.parse(raw)
-        if (!parsed || parsed.error) return null
-        const tokens = pickTokens(parsed.entries || [])
-        return tokens ? { tokens, source: 'browser-login' } : null
+        let parsed = null
+        try { parsed = JSON.parse(raw) } catch { return null }
+        const rows = (parsed && parsed.rows) || []
+        const tokens = pickWideTokens(rows)
+        return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
+      },
+      async readUrl() {
+        try { const raw = await cdp.evaluate(WIDE_READ); return raw ? JSON.parse(raw).url : '' } catch { return '' }
       },
       async fillAndSubmit(user, password) {
         const raw = await cdp.evaluate(fillScript(user, password))
@@ -325,8 +374,24 @@ async function realDriver(context) {
       },
       async close() {
         try { guard.stop() } catch { /* 已停 */ }
+        // 先让 Chrome 自己退（localStorage 异步落盘），5s 不退才硬杀
+        try { await closeChromeGracefully({ cdp, child: launched.child }) } catch { /* 兜底 */ }
         cdp?.close()
         await launched.close()
+      },
+      async debugShot(dir) {
+        try {
+          const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 5000 })
+          const url = (await cdp.evaluate('location.href')) || ''
+          const text = (await cdp.evaluate(`(document.body?document.body.innerText:'').replace(/\s+/g,' ').slice(0,200)`)) || ''
+          if (shot && shot.data) {
+            const { writeFileSync } = await import('node:fs')
+            const file = `${dir || profile}/last-error.png`
+            writeFileSync(file, Buffer.from(shot.data, 'base64'))
+            return { debugShot: file, url, text }
+          }
+          return { debugShot: null, url, text }
+        } catch { return { debugShot: null, url: '', text: '' } }
       },
     }
   } catch (error) {
@@ -371,6 +436,24 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
         await new Promise((resolve) => setTimeout(resolve, Math.min(2000, Math.max(50, deadline - Date.now()))))
       }
     } catch { /* 后台捡不到就算了，用户还能点「去验证」 */ } finally {
+      // 超时/没捡到：留一份现场（截图 + URL + 可见文本），方便下次排查
+      try {
+        const dbg = await driver.debugShot?.()
+        if (dbg) {
+          await mutate((live) => {
+            const p = (live.providers || []).find((x) => x && x.id === providerId)
+            if (!p) return
+            p.browserLogin = {
+              ...(p.browserLogin || {}),
+              at: nowIso(),
+              phase: p.browserLogin && p.browserLogin.phase ? p.browserLogin.phase : 'timeout',
+              debugShot: dbg.debugShot || null,
+              debugUrl: dbg.url || null,
+              debugText: dbg.text || null,
+            }
+          })
+        }
+      } catch { /* 抓不到现场也不影响关窗 */ }
       try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
       handoffs.delete(providerId)
     }

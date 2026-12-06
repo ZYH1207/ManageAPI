@@ -558,6 +558,38 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('cleanup 计数', JSON.stringify(cleaned))
 }
 
+// 14. 读令牌要宽：不限已知键名（codexpert 那次「登录成功但读不到」的教训）
+{
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.signaturepart'
+  const unknownKey = bl.pickWideTokens([{ where: 'local', key: 'weird_custom_key', value: jwt }])
+  if (unknownKey && unknownKey.accessToken === jwt) ok('未知键名但值是 JWT → 认出来（不再只认 auth_token）')
+  else bad('未知键名 JWT', JSON.stringify(unknownKey))
+
+  const jsonRow = bl.pickWideTokens([{ where: 'session', key: 'session_blob', value: JSON.stringify({ access_token: jwt, refresh_token: 'ref-xyz' }) }])
+  if (jsonRow && jsonRow.accessToken === jwt && jsonRow.refreshToken === 'ref-xyz') ok('整块 JSON 里嵌的 access_token/refresh_token 也能扒出来')
+  else bad('JSON 令牌', JSON.stringify(jsonRow))
+
+  const pair = bl.pickWideTokens([
+    { where: 'local', key: 'access_token', value: jwt },
+    { where: 'local', key: 'refresh_token', value: 'ref-abc' },
+  ])
+  if (pair && pair.refreshToken === 'ref-abc') ok('access/refresh 成对读到时一并带走')
+  else bad('成对读取', JSON.stringify(pair))
+
+  if (bl.pickWideTokens([{ where: 'local', key: 'theme', value: 'dark' }]) === null) ok('没有令牌时返回 null（不把主题当成令牌）')
+  else bad('误判', '把普通键当令牌')
+
+  // 优雅关闭：先让 Chrome 自己退，再等退出（不等就直接硬杀会丢 localStorage）
+  const sent = []
+  const fakeCdp2 = { send: async (method) => { sent.push(method); return {} } }
+  const closed = await cdp.closeChromeGracefully({ cdp: fakeCdp2, child: { exitCode: 0 }, killAfterMs: 100 })
+  if (sent.includes('Browser.close') && closed.graceful) ok('优雅关闭：先 Browser.close，进程已退就不再 SIGKILL')
+  else bad('优雅关闭', JSON.stringify({ sent, closed }))
+  const src = await (await import('node:fs/promises')).readFile(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (src.includes('last-error.png') && src.includes('Page.captureScreenshot')) ok('超时会抓截图存 last-error.png（带上 URL 与页面文本）')
+  else bad('超时现场', '没有截图逻辑')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })
