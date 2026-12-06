@@ -2389,6 +2389,15 @@ export function clearReloginCooldown(providerId) {
  * 登录成功同时把 kind 修正为登录实际使用的系别（unknown 站的双端点
  * 试探结果是免费可靠的系别证据）。
  */
+/**
+ * 程序化登录/刷新要不要带浏览器化请求头（settings.loginBrowserHeaders，默认开）。
+ *
+ * 关掉是为了留一条退路：某个站若因为我们「太像脚本」而报错，可以关了这个开关再试。
+ */
+function loginBrowserHeadersOf(db) {
+  return !(db && db.settings && db.settings.loginBrowserHeaders === false)
+}
+
 export function loginWithCredentials(providerId, options) {
   if (renewals.has(providerId)) throw new Error('此站正在更新令牌，请稍后再试')
   const pending = loginAndSave(providerId, options).finally(() => renewals.delete(providerId))
@@ -2430,6 +2439,7 @@ async function loginAndSave(providerId, { user, password, confirmUnknown = false
     kind,
     user,
     password,
+    browserHeaders: loginBrowserHeadersOf(db),
   })
 
   const encrypted = await encryptSecret(JSON.stringify({ user, password }))
@@ -2566,7 +2576,9 @@ async function renewProviderSession(providerId) {
     if (provider.kind === 'sub2api' && provider.refreshTokenEnc) {
       try {
         result = await providers.refreshProviderToken({
-          baseUrl: provider.baseUrl, refreshToken: await decryptSecret(provider.refreshTokenEnc),
+          baseUrl: provider.baseUrl,
+          refreshToken: await decryptSecret(provider.refreshTokenEnc),
+          browserHeaders: loginBrowserHeadersOf(db),
         })
         method = 'refresh'
       } catch (error) {
@@ -2586,6 +2598,7 @@ async function renewProviderSession(providerId) {
       result = await providers.loginProvider({
         baseUrl: provider.baseUrl, kind: provider.kind === 'relay' ? undefined : provider.kind,
         user: plain.user, password: plain.password,
+        browserHeaders: loginBrowserHeadersOf(db),
       })
     }
     const tokenEnc = await encryptSecret(result.token)
@@ -2729,7 +2742,10 @@ async function probeRefreshOnly(providerId) {
   }
   if (!refreshToken) return { ok: false, reason: 'no-refresh-token' }
   try {
-    const result = await providers.refreshProviderToken({ baseUrl: provider.baseUrl, refreshToken })
+    const result = await providers.refreshProviderToken({
+      baseUrl: provider.baseUrl, refreshToken,
+      browserHeaders: loginBrowserHeadersOf(db),
+    })
     const tokenEnc = await encryptSecret(result.token)
     const refreshEnc = result.refreshToken ? await encryptSecret(result.refreshToken) : provider.refreshTokenEnc
     const saved = await mutate((db2) => {
