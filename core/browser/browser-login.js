@@ -443,7 +443,8 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     const deadline = Date.now() + waitMs
     try {
       while (Date.now() < deadline) {
-        const found = await driver.readTokens()
+        let found = null
+        try { found = await driver.readTokens() } catch { found = null }
         if (found && found.tokens && found.tokens.accessToken) {
           await importProviderSession(providerId, {
             access_token: found.tokens.accessToken,
