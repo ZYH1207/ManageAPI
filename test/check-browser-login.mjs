@@ -1051,6 +1051,59 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('反复覆盖', String(fillOnlyCalls))
 }
 
+// 旧令牌「没过期但站点已作废」：不许直接当成功，必须先只读校验
+// 用户实测（2026-12-07）：codexpert 的 profile 里留着 401 的旧令牌，流程直接 adopt →
+// 跳过验证码 → 界面写「已自动登录并导入」，实际 tokenStatus=invalid。
+{
+  // a. 校验 found-invalid → 不 adopt，继续走真实登录（最终进入验证码/交人）
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-stale', withCred: true, extra: { captchaKind: 'image' } })
+  const stale = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'stale-token-not-accepted', refreshToken: null, expiresAt: futureIso() } }) })
+  let verifyCalls = 0
+  const res = await bl.runBrowserLogin('p-stale', {
+    driver: () => stale.driver,
+    manualTimeoutMs: 120,
+    verifyToken: async () => { verifyCalls += 1; return 'found-invalid' },
+  })
+  if (verifyCalls >= 1) ok('读到未过期令牌会先只读校验（不再盲信过期时间）', `${verifyCalls} 次`)
+  else bad('没做校验', String(verifyCalls))
+  if (res.phase === 'needs-manual') ok('站点不认的旧令牌 → 不 adopt，改走真实登录并交人', res.reason)
+  else bad('仍按已登录处理', JSON.stringify(res).slice(0, 140))
+  if (res.keepOpen === true) ok('交人时保留窗口（用户要能过验证）')
+  else bad('没留窗口', String(res.keepOpen))
+
+  // b. 校验通过 → 仍走 already-logged-in（不破坏原行为）
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-fresh', withCred: true })
+  const totalBefore = (await store.readDb()).providers.length
+  const good = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'good-token', refreshToken: null, expiresAt: futureIso() } }) })
+  const res2 = await bl.runBrowserLogin('p-fresh', {
+    driver: () => good.driver,
+    verifyToken: async () => 'found-valid',
+  })
+  if (res2.phase === 'captured' && res2.reason === 'already-logged-in') ok('校验通过的令牌仍直接 captured（行为不变）')
+  else bad('校验通过却没成功', JSON.stringify(res2).slice(0, 140))
+  ok('站数没变（没误建站）', String((await store.readDb()).providers.length === totalBefore))
+
+  // c. adopt 后站点仍不认 → 返回 needs-manual 且 keepOpen，不许报 captured
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-adopt-bad', withCred: true, extra: { captchaKind: 'image' } })
+  let verifyRound = 0
+  const bad = fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'token-saved-but-401', refreshToken: null, expiresAt: futureIso() } }) })
+  const res3 = await bl.runBrowserLogin('p-adopt-bad', {
+    driver: () => bad.driver,
+    manualTimeoutMs: 120,
+    // 第一次（导入前校验）放行，第二次（导入后校验）判站点不认
+    verifyToken: async () => { verifyRound += 1; return verifyRound === 1 ? 'found-valid' : 'found-invalid' },
+  })
+  if (verifyRound >= 2) ok('adopt 之后再校验一次', `${verifyRound} 次`)
+  else bad('adopt 后没再校验', String(verifyRound))
+  if (res3.phase === 'needs-manual' && res3.reason === 'captured-token-invalid') ok('导入后站不认 → 交人验证（不再谎报已导入）', res3.reason)
+  else bad('仍报 captured', JSON.stringify(res3).slice(0, 140))
+  if (res3.keepOpen === true) ok('这条路径也保留窗口')
+  else bad('没留窗口', String(res3.keepOpen))
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

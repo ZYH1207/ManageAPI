@@ -18,8 +18,9 @@
 
 import { spawn } from 'node:child_process'
 import { readDb, mutate, decryptSecret, encryptSecret } from '../store/store.js'
-import { importProviderSession, isCaptchaError } from '../model/inventory.js'
+import { importProviderSession, isCaptchaError, revealAdminToken } from '../model/inventory.js'
 import { runRenewChain } from './renew-chain.js'
+import { verifyBrowserToken } from './longterm-probe.js'
 import { pickTokens } from './chrome-local-storage.js'
 import {
   findChromePath, freePort, profileDirOf, launchChrome, waitForCdpPort, pageTarget, Cdp,
@@ -969,6 +970,29 @@ export async function runBrowserLogin(providerId, options = {}) {
         ...(tokens.refreshToken ? { refresh_token: tokens.refreshToken } : {}),
       })
       const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
+      // 导入了不等于站点认：再只读校验一次。站不认就别报「已导入成功」——
+      // 用户实测那次就是这样：界面写「已自动登录并导入」，实际 tokenStatus=invalid。
+      // 注意：refresh 失败但 access token 本身有效（校验通过）仍算 captured，不要误判。
+      let afterVerdict = 'unknown'
+      try {
+        const fresh = await revealAdminToken(providerId)
+        if (fresh) {
+          afterVerdict = await raceCancel(providerId, Promise.resolve(verifyToken(provider, { accessToken: fresh, refreshToken: null })))
+        }
+      } catch { afterVerdict = 'unknown' }
+      if (afterVerdict === 'found-invalid') {
+        options.logger?.warn?.('[后台登录] 导入了但站点不认（401），改为交人验证', { reason })
+        options.__captchaType = options.__captchaType || null
+        return await takeOver({
+          reason: 'captured-token-invalid',
+          detail: '读到的令牌站点不认（401）：请在弹出的窗口里过一次验证，完成后会自动读回新令牌',
+          captchaType: options.__captchaType || null,
+          driver,
+          providerId,
+          options,
+          existing: null,
+        })
+      }
       await mutate((live) => {
         const p = (live.providers || []).find((x) => x && x.id === providerId)
         if (!p) return
@@ -1006,11 +1030,30 @@ export async function runBrowserLogin(providerId, options = {}) {
       }
     }
 
-    // 1) 已经是登录态 → 直接读
+    // 1) 已经是登录态 → 先只读校验站点认不认，再决定要不要当成「已登录」
+    //
+    // 用户实测（2026-12-07）：codexpert 的独立 profile 里留着一枚「没过期但已被站点 401 作废」
+    // 的旧令牌（单点会话站点，新登录会顶掉旧的）。原来只看「过没过期」就直接 adopt，
+    // 于是跳过登录和验证码，最后 tokenStatus=invalid——用户看到的「怎么没让我过验证码」。
+    const verifyToken = typeof options.verifyToken === 'function'
+      ? options.verifyToken
+      : (prov, tkns) => verifyBrowserToken(prov, tkns)
     const existing = await driver.readTokens()
     if (existing && existing.tokens && existing.tokens.accessToken) {
       const exp = existing.tokens.expiresAt ? Date.parse(existing.tokens.expiresAt) : NaN
-      if (!Number.isFinite(exp) || exp > Date.now()) return await adopt(existing.tokens, 'already-logged-in')
+      const notExpired = !Number.isFinite(exp) || exp > Date.now()
+      if (notExpired) {
+        let verdict = 'unknown'
+        try { verdict = await raceCancel(providerId, Promise.resolve(verifyToken(provider, existing.tokens))) } catch { verdict = 'unknown' }
+        if (verdict === 'found-invalid') {
+          // 站点不认这枚令牌：当它不存在，继续走真实登录（会进验证码 / 交人那条路）
+          options.logger?.info?.('[后台登录] 旧令牌站点不认（401），改走真实登录', { captchaType: options.__captchaType || null })
+        } else {
+          // 校验通过，或这次没验成（网络/端点不在）→ 沿用原行为：没过期就当已登录
+          if (verdict === 'unknown') options.logger?.info?.('[后台登录] 旧令牌没法校验，按未过期直接用', {})
+          return await adopt(existing.tokens, 'already-logged-in')
+        }
+      }
     }
 
     // 2) 没有账号密码（库里没有、本次也没带）→ 只能让用户手动
