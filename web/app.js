@@ -453,9 +453,21 @@ function tokenLastRenewText(p) {
 function longTermBadge(p) {
   const tier = (p && p.longTerm && p.longTerm.tier) || 'manual'
   const reason = (p && p.longTerm && p.longTerm.reason) || ''
-  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason }
-  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason }
-  return { label: '需手动', cls: 'danger', reason }
+  const rootCause = (p && p.longTerm && p.longTerm.rootCause) || null
+  const note = (p && p.longTerm && p.longTerm.note) || ''
+  // 颜色即结论：绿=长期自动、黄=半自动、橙=必须手动（红留给「已失效」，不混用）
+  if (tier === 'auto') return { label: '长期自动', cls: 'ok', reason, rootCause: null, note }
+  if (tier === 'conditional') return { label: '半自动', cls: 'warn', reason, rootCause, note }
+  return { label: '需手动', cls: 'manual', reason, rootCause, note }
+}
+
+/**
+ * 根因一行话：为什么这一站做不到全自动（卡在哪一环），不是复述「失败了」。
+ * 半自动/需手动必须写，长期自动不写。
+ */
+function longTermRootCauseText(p) {
+  const badge = longTermBadge(p)
+  return badge.rootCause && badge.rootCause.text ? badge.rootCause.text : ''
 }
 
 /**
@@ -486,9 +498,9 @@ function tokenHealthSummary(providers) {
   let manual = 0
   let expired = 0
   for (const p of list) {
-    const badge = longTermBadge(p)
-    if (badge.cls === 'ok') auto += 1
-    else if (badge.cls === 'warn') conditional += 1
+    const tier = (p && p.longTerm && p.longTerm.tier) || 'manual'
+    if (tier === 'auto') auto += 1
+    else if (tier === 'conditional') conditional += 1
     else manual += 1
     if (tokenExpiryInfo(p).state === 'expired') expired += 1
   }
@@ -861,11 +873,15 @@ function buildNotifications() {
         : deadline.autoRenewable
         ? t('{name} 的访问令牌即将到期（会自动续期）', { name: p.name })
         : t('{name} 的访问令牌即将到期，且无法自动续期', { name: p.name }),
-      desc: deadline.autoRenewable
-        ? t('{at} 到期，系统会自动续期，无需处理', { at })
-        : (p.autoLogin && p.autoLogin.captchaBlocked)
-          ? t('此站自动登录会被验证码拦：请在 Chrome 登录该站，{at} 前完成一次即可静默同步', { at })
-          : t('必须在 {at} 前到 Chrome 重新登录该站，或填写账号密码后由系统自动登录', { at }),
+      desc: [
+        deadline.autoRenewable
+          ? t('{at} 到期，系统会自动续期，无需处理', { at })
+          : (p.autoLogin && p.autoLogin.captchaBlocked)
+            ? t('此站自动登录会被验证码拦：请在 Chrome 登录该站，{at} 前完成一次即可静默同步', { at })
+            : t('必须在 {at} 前到 Chrome 重新登录该站，或填写账号密码后由系统自动登录', { at }),
+        // 为什么不能全自动：一句话根因（半自动/需手动才有）
+        longTermRootCauseText(p) ? t('根因：{why}', { why: longTermRootCauseText(p) }) : '',
+      ].filter(Boolean).join(' '),
     })
   }
 
@@ -2729,6 +2745,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             ${lastRenew ? `<div class="hint" style="margin-top:4px">${esc(lastRenew)}</div>` : ''}
             ${tokenDeadlineHtml(p)}
             <div class="hint" style="margin-top:4px"><span class="badge ${longTermBadge(p).cls}">${esc(longTermBadge(p).label)}</span> <span style="color:var(--muted)">${esc(longTermBadge(p).reason)}</span><button class="ghost tiny" data-act="probe-longterm" data-provider="${esc(p.id)}" title="真跑一次 refresh→账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button></div>
+            ${longTermRootCauseText(p) ? `<div class="hint" style="margin-top:2px;color:var(--manual)">根因：${esc(longTermRootCauseText(p))}</div>` : ''}
+            ${longTermBadge(p).note ? `<div class="hint" style="margin-top:2px;color:var(--faint)">${esc(longTermBadge(p).note)}</div>` : ''}
             ${longTermEvidenceText(p.longTermProbe) ? `<div class="hint" style="margin-top:2px;color:var(--faint)">依据：${esc(longTermEvidenceText(p.longTermProbe))}${p.longTermProbe?.at ? ` · ${fmtDateTime(p.longTermProbe.at)}` : ''}</div>` : ''}
             ${p.sessionRenewWarning ? `<div class="hint" style="margin-top:4px;color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>` : ''}
           </div>

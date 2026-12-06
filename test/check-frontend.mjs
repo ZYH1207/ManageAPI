@@ -275,9 +275,41 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     const c = sandbox.longTermBadge({ longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' } })
     ok(c.cls === 'warn' && c.label === '半自动', 'conditional → 黄「半自动」', c.label)
     const man = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录' } })
-    ok(man.cls === 'danger' && man.label === '需手动', 'manual → 红「需手动」', man.label)
+    ok(man.cls === 'manual' && man.label === '需手动', 'manual → 橙「需手动」（红留给「已失效」，不混用）', man.label)
     ok(sandbox.longTermBadge({}).label === '需手动', '老 daemon 没字段时按需手动（保守）')
+    // 半自动/需手动必须带根因；长期自动不带
+    const manRc = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录', rootCause: { code: 'no-credentials', text: '没有任何免人工凭据（账号密码 / refresh_token / Chrome 登录态），只能人工登录一次' } } })
+    ok(manRc.rootCause && manRc.rootCause.code === 'no-credentials', '需手动带出根因（为什么不能全自动）')
+    ok(a.rootCause === null, '长期自动不出根因')
+    const condRc = sandbox.longTermBadge({ longTerm: { tier: 'conditional', reason: '只存了 refresh_token', rootCause: { code: 'refresh-only', text: '站点只发了短期 refresh_token、没有账号密码' } } })
+    ok(condRc.rootCause && condRc.rootCause.code === 'refresh-only', '半自动也带根因')
   }
+
+  // 橙色档：颜色必须走 token 体系，不许写裸色值
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(/--manual:\s*#[0-9a-f]{6}/i.test(css) && /--manual-soft:\s*#[0-9a-f]{6}/i.test(css), '浅色档新增 --manual / --manual-soft 橙色 token')
+  ok(/--manual:\s*rgba\(/.test(css) || /--manual:\s*#[0-9a-f]{6}/i.test(css.slice(css.indexOf("data-theme='dark'"))), '深色档也给了橙色 token')
+  ok(/\.badge\.manual\s*\{[^}]*var\(--manual-soft\)[^}]*var\(--manual\)/.test(css), '.badge.manual 用橙色 token（不写裸色值）')
+
+  // 根因渲染：半自动/需手动才出一行，长期自动不出
+  ok(app.includes('function longTermRootCauseText'), 'web 有根因取值函数')
+  {
+    const vm = await import('node:vm')
+    const m1 = /function longTermBadge\(p\) \{[\s\S]*?\n\}/.exec(app)
+    const m2 = /function longTermRootCauseText\(p\) \{[\s\S]*?\n\}/.exec(app)
+    if (!m1 || !m2) { failed += 1; console.log('  ✗ 没找到根因函数') } else {
+      const sandbox = {}
+      vm.createContext(sandbox)
+      vm.runInContext(m1[0] + '\n' + m2[0], sandbox)
+      const text = sandbox.longTermRootCauseText({ longTerm: { tier: 'manual', rootCause: { code: 'captcha-login', text: '站点登录强制人机验证（ALTCHA），程序无法通过' } } })
+      ok(text.includes('程序无法通过'), '根因一句话直接说明「卡在哪」，不是复述失败', text)
+      ok(sandbox.longTermRootCauseText({ longTerm: { tier: 'auto' } }) === '', '长期自动不显示根因')
+      ok(sandbox.longTermRootCauseText({}) === '', '老 daemon 没根因字段时不出空行')
+    }
+  }
+  ok(/根因：\$\{esc\(longTermRootCauseText\(p\)\)\}/.test(app), '站点卡渲染「根因：」一行')
+  ok(app.includes('var(--manual)'), '根因这行用橙色 token 着色')
+  ok(/longTermRootCauseText\(p\) \? t\('根因：\{why\}'/.test(app), '到期通知也带根因一句话')
 }
 
 // ── 长期能力探测 UI（原版 web）──────────────────────────────────────
