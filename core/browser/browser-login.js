@@ -702,6 +702,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
   } finally {
     // 交人接管（keepOpen）时窗口要留着给用户操作，由 takeOver 的后台循环负责关
+    try { options.logger?.info?.('[后台登录] finally', { handingOff: handoffs.has(providerId) }) } catch { /* 日志失败不影响 */ }
     if (!handoffs.has(providerId)) {
       try { await driver?.close?.() } catch { /* 关不掉也别把整个调用拖死 */ }
       try {
