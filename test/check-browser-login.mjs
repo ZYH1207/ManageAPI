@@ -864,6 +864,98 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('前台激活', '没找到')
 }
 
+// 「随时能取消」：用户实测空密码误点后台登录，转起来之后没有任何取消方式
+{
+  // 25.1 卡在等 Turnstile（永不返回）时点取消 → 立刻收尾、phase=cancelled、Chrome 被关
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-cancel', withCred: true, extra: { captchaKind: null } })
+  const before = await inv.revealAdminToken('p-cancel')
+  const beforeExpiry = (await store.readDb()).providers.find((p) => p.id === 'p-cancel').adminTokenExpiresAt
+  const { driver, seen } = fakeDriver({
+    readTokens: () => null,
+    waitTurnstile: () => new Promise(() => {}),   // 永远等着，模拟 Turnstile 卡住
+  })
+  const running = bl.runBrowserLogin('p-cancel', { driver: () => driver, turnstileTimeoutMs: 60000 })
+  await new Promise((r) => setTimeout(r, 300))
+  const cancelledAt = Date.now()
+  const didCancel = await bl.cancelBrowserLogin('p-cancel')
+  // 取消会关掉 Chrome，卡住的 CDP 调用随之抛错收尾；给 2 秒上限判断
+  const result = await Promise.race([
+    running,
+    new Promise((r) => setTimeout(() => r({ phase: 'timeout-wait' }), 2000)),
+  ])
+  const tookMs = Date.now() - cancelledAt
+  if (didCancel === true) ok('取消接口返回 true（有在跑的登录）')
+  else bad('取消返回', String(didCancel))
+  if (result.phase === 'cancelled') ok('取消后原请求以 phase=cancelled 收尾', result.detail)
+  else bad('取消收尾', JSON.stringify(result).slice(0, 160))
+  if (tookMs < 2000) ok('取消是立刻生效的（不用等 Turnstile 超时）', `${tookMs}ms`)
+  else bad('取消耗时', `${tookMs}ms`)
+  if (seen.closed >= 1) ok('取消时确实关掉了那个 Chrome')
+  else bad('取消没关浏览器', String(seen.closed))
+  // 一个字节都不许写：令牌原文与到期时间必须和取消前完全一致
+  const afterToken = await inv.revealAdminToken('p-cancel')
+  const afterExpiry = (await store.readDb()).providers.find((p) => p.id === 'p-cancel').adminTokenExpiresAt
+  if (afterToken === before && afterExpiry === beforeExpiry) ok('取消后令牌与到期时间一个字节没动')
+  else bad('取消改写了库', `${String(afterToken).slice(-4)}/${afterExpiry}`)
+
+  // 25.2 没在跑时取消 → false（路由据此回 404）
+  const again = await bl.cancelBrowserLogin('p-cancel')
+  if (again === false) ok('没在跑时取消返回 false（路由回 404）')
+  else bad('空取消', String(again))
+
+  // 25.3 取消后能立刻重新发起：BROWSER_LOGIN_BUSY 不许残留
+  const retry = bl.runBrowserLogin('p-cancel', {
+    driver: () => fakeDriver({ readTokens: () => ({ tokens: { accessToken: 'again-token', refreshToken: null, expiresAt: futureIso() } }) }).driver,
+  })
+  const retried = await Promise.race([
+    retry.catch((error) => ({ phase: 'threw', code: error && error.code })),
+    new Promise((r) => setTimeout(() => r({ phase: 'hung' }), 4000)),
+  ])
+  if (retried.phase === 'captured') ok('取消后同一站能立刻重新登录（BUSY 没残留）')
+  else bad('取消后重登', JSON.stringify(retried).slice(0, 160))
+}
+
+// 「已知需人工」不该再等表单：用户实测 codexpert 标着 image 还转 60 秒
+{
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-known-nof', withCred: true, extra: { captchaKind: 'image' } })
+  const { driver, seen } = fakeDriver({ readTokens: () => null })
+  // 表单永远找不到（旧代码这里会 30 秒 + 再等 30 秒，然后直接失败）
+  driver.formState = async () => ({ ok: false, reason: 'form-not-found-after-wait' })
+  const t0 = Date.now()
+  const result = await Promise.race([
+    bl.runBrowserLogin('p-known-nof', { driver: () => driver, manualTimeoutMs: 100 }),
+    new Promise((r) => setTimeout(() => r({ phase: 'hung' }), 15000)),
+  ])
+  const ms = Date.now() - t0
+  if (result.phase === 'needs-manual' && result.keepOpen === true) ok('表单没等到也照样交人（不再直接失败）', result.reason)
+  else bad('表单缺失交人', JSON.stringify(result).slice(0, 160))
+  if (ms < 15000) ok('从启动到交人有硬上限（<15 秒）', `${ms}ms`)
+  else bad('交人耗时超限', `${ms}ms`)
+  if (seen.fills >= 1) ok('已知需人工这条路径仍然尽力填了一次表')
+  else bad('没尽力填表', String(seen.fills))
+  // 让接管循环自己超时收尾，别把定时器带出这个用例
+  await new Promise((r) => setTimeout(r, 400))
+}
+
+// 取消能力必须两端可达：后端路由 + 前端按钮都钉住
+{
+  const { readFile: rf3 } = await import('node:fs/promises')
+  const srv = await rf3(join(root, 'daemon/server.js'), 'utf8')
+  if (/browser-login\\?\/cancel\$/.test(srv)) ok('daemon 有 POST .../browser-login/cancel 路由')
+  else bad('取消路由', '没找到')
+  if (/cancelBrowserLogin\(ctx\.params\[0\]\)/.test(srv)) ok('取消路由真的调了 cancelBrowserLogin')
+  else bad('取消路由没接线', '没找到调用')
+  if (/HttpError\(404, '这个站现在没有在跑后台登录'\)/.test(srv)) ok('没在跑时回 404（不是 500）')
+  else bad('404 语义', '没找到')
+  const srcBl = await rf3(join(root, 'core/browser/browser-login.js'), 'utf8')
+  if (/phase: 'cancelled'/.test(srcBl) && /BROWSER_LOGIN_CANCELLED/.test(srcBl)) ok('取消有明确的 phase 与错误码')
+  else bad('取消语义', '没找到')
+  if (/handoffs\.delete\(providerId\)/.test(srcBl) && /aborts\.delete\(providerId\)/.test(srcBl)) ok('取消时清掉交接与可中止记录（可立刻重登）')
+  else bad('取消清理', '没找到')
+}
+
 bl.resetBrowserLoginsForTest()
 station.close()
 rmSync(home, { recursive: true, force: true })

@@ -19,7 +19,7 @@ import * as browserSync from '../core/browser/browser-sync.js'
 import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
 import { runRenewChain } from '../core/browser/renew-chain.js'
 import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
-import { runBrowserLogin } from '../core/browser/browser-login.js'
+import { runBrowserLogin, cancelBrowserLogin } from '../core/browser/browser-login.js'
 import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
@@ -2009,6 +2009,34 @@ route('POST', /^\/api\/lan\/token\/rotate$/, async () => {
 // ---------------------------------------------------------------- providers
 
 /** 账号密码登录：拿到的 token 写入 adminToken，下游全部读取逻辑复用。 */
+/**
+ * 读回这个站已加密保存的账号密码（只读，只走单站点路径）。
+ *
+ * 用户原话「库里有密码，就让它显示出来呀」：密码框一直留空、只提示「留空 = 沿用已保存的密码」，
+ * 于是他空着框点了「自动登录」，它真的拿库里的密码去登录了，他完全不知道库里存了什么。
+ * 所以打开弹窗时把存过的那份填回去（界面仍是圆点），他要改就改、不改就直接用。
+ *
+ * 绝不进 /api/state、绝不进 publicProvider；日志不打印 password 原文。
+ */
+route('GET', /^\/api\/providers\/([\w-]+)\/login-credential$/, async (ctx) => {
+  const db = await store.readDb()
+  const provider = (db.providers || []).find((p) => p && p.id === ctx.params[0])
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const user = provider.loginUserName || null
+  // 没存过就如实回空（不回 404：前端分支少一点）
+  if (!provider.loginCred) return { user, password: null }
+  try {
+    const cred = JSON.parse(await store.decryptSecret(provider.loginCred))
+    return {
+      user: user || (cred && cred.user ? String(cred.user) : null),
+      password: cred && cred.password ? String(cred.password) : null,
+    }
+  } catch {
+    // 老数据损坏：给能给的，不让整个面板 500
+    return { user, password: null, error: '凭据解不开，请重新填一次' }
+  }
+})
+
 route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
   const { user, password, confirmUnknown } = ctx.body || {}
   if (!user || !password) throw new HttpError(400, '账号和密码都不能为空')
@@ -2105,6 +2133,16 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
     if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
     throw new HttpError(400, error && error.message ? error.message : String(error))
   }
+})
+
+/**
+ * 取消这个站正在跑的后台浏览器登录（用户实测：空密码误点后「转起来了，没有任何取消方式」）。
+ * 立刻关掉那个 Chrome，正在跑的 browser-login 会以 phase='cancelled' 收尾，令牌一个字节不动。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/browser-login\/cancel$/, async (ctx) => {
+  const cancelled = await cancelBrowserLogin(ctx.params[0])
+  if (!cancelled) throw new HttpError(404, '这个站现在没有在跑后台登录')
+  return { ok: true, cancelled: true, state: buildState() }
 })
 
 /**
