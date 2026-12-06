@@ -680,6 +680,14 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('parkWindow', 'chrome-cdp 没有 parkWindow')
   if (/if \(hidden\) \{ try \{ await cdp\.parkWindow\(\)/.test(blSrc)) ok('静默启动后立刻 parkWindow（不再在屏幕左上角摆窗口）')
   else bad('park 调用', '启动后没 park 窗口')
+  {
+    // 就地解隐藏这段里绝不能再 open -a：那会激活用户日常 Chrome（面板），焦点来回跳
+    const iReveal = blSrc.indexOf('async reveal()')
+    const iFallback = blSrc.indexOf('兜底：就地解隐藏失败')
+    const seg = iReveal > 0 && iFallback > iReveal ? blSrc.slice(iReveal, iFallback) : ''
+    if (seg && !/open', \['-a', 'Google Chrome'\]/.test(seg)) ok('就地解隐藏不再激活用户日常 Chrome（不再把面板顶到前面）')
+    else bad('reveal 激活', '首选路径里仍有 open -a')
+  }
   if (/revealWindow\(\{ pid: launched\.pid/.test(blSrc)) ok('传入的是本实例 pid')
   else bad('pid 传递', '没把 launched.pid 传给 revealWindow')
   if (/let hidden = !showWindow/.test(blSrc)) ok('默认静默启动（只有显式 browserLoginShowWindow=true 才一开始就可见）')

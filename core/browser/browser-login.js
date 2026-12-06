@@ -593,10 +593,9 @@ async function realDriver(context) {
           const shown = await cdp.revealWindow({ pid: launched.pid || null }).catch(() => null)
           if (shown && shown.ok) {
             hidden = false
-            if (process.platform === 'darwin') {
-              // 窗口已在屏幕内，再把 Chrome 激活一下让它真的到最前（失败不影响窗口已可见）
-              try { spawn('open', ['-a', 'Google Chrome'], { stdio: 'ignore', detached: true }).unref?.() } catch { /* ignore */ }
-            }
+            // 不要再 `open -a "Google Chrome"`：macOS 会去激活**用户日常那个 Chrome**（面板所在），
+            // 于是面板被顶到前面、过一会才被我们的窗口抢回来——用户实测「还没等我输入，
+            // 它又把网关换出来了」。窗口已经在屏幕内并 Page.bringToFront 过，这就够了。
             return { ok: true, mode: 'unhide' }
           }
           await new Promise((resolve) => setTimeout(resolve, 700))
