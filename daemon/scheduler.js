@@ -44,6 +44,8 @@ const RECOVERY_INTERVAL_MIN = 10
  * 也不会把慢站（翻 5 页要 5 秒）压得太频繁。
  */
 const LEDGER_INTERVAL_DEFAULT = 10
+/** 令牌续期健康检查：默认 6 小时一次（只测 refresh，不碰账号登录/验证码） */
+const TOKEN_HEALTH_INTERVAL_DEFAULT = 360
 /**
  * 出口自检的自动补跑间隔。
  *
@@ -69,6 +71,8 @@ export function startProbeScheduler({
   // 站点账单同步（daemon/ledger-runner.js）：把各站自己的走账清单拉回来。
   // 和监控采集同档（纯读后台、不烧 token），但独立到期判断，见下面的账板块
   syncLedger = null,
+  // 续期健康检查（core/model/inventory.js#checkTokenRenewalHealth）：只测 refresh
+  checkTokenHealth = null,
   logger = console,
   // 测试用：e2e 要把「60 秒一轮」压到亚秒级才验得出「到点关、到点开」
   tickMs = Number(process.env.MANAGE_API_PROBE_TICK_MS) || CHECK_INTERVAL_MS,
@@ -80,6 +84,7 @@ export function startProbeScheduler({
   let rechecking = false
   // 账单同步正在跑：翻页慢站一轮要几秒到十几秒，不加锁会被下一分钟的 tick 重入
   let ledgerSyncing = false
+  let tokenHealthRunning = false
   // 出口自检正在跑：三个对照目标并发，通常 < 2 秒，但断网时可能卡满超时
   let egressProbing = false
   // 暂停状态只在「翻转」时打一条日志：每分钟刷一条会把日志淹掉
@@ -212,6 +217,46 @@ export function startProbeScheduler({
             logger.warn?.(`[账单] 记录同步时间失败：${error.message}`)
           }
           ledgerSyncing = false
+        }
+      }
+    }
+
+    // ------------------------------------------------------- 令牌续期健康检查
+    // 只测 refresh（不碰账号登录，避免人机验证/ALTCHA 与 10 分钟复登冷却）。
+    // 目的：在令牌到期前就发现 refresh 失效，而不是等鉴权 401 才知道。
+    // 独立节流（tokenHealthCheckedAt），不受 relogin 冷却影响。
+    if (!tokenHealthRunning) {
+      const rawHealth = db.settings.tokenHealthIntervalMinutes
+      const healthMinutes =
+        rawHealth === null || rawHealth === undefined || rawHealth === ''
+          ? TOKEN_HEALTH_INTERVAL_DEFAULT
+          : Number(rawHealth)
+      const lastHealth = db.settings.tokenHealthCheckedAt ? Date.parse(db.settings.tokenHealthCheckedAt) : 0
+      const healthDue =
+        Number.isFinite(healthMinutes) &&
+        healthMinutes > 0 &&
+        db.providers.some((p) => p.kind === 'sub2api' && p.refreshTokenEnc) &&
+        (!lastHealth || Date.now() - lastHealth >= healthMinutes * 60000)
+      if (healthDue) {
+        tokenHealthRunning = true
+        try {
+          const check = typeof checkTokenHealth === 'function' ? checkTokenHealth : inv.checkTokenRenewalHealth
+          const results = await check({ logger })
+          const okCount = results.filter((r) => r.ok).length
+          logger.info?.(`[令牌健康] 本轮探测 ${okCount}/${results.length} 个站点刷新正常`)
+        } catch (error) {
+          logger.warn?.(`[令牌健康] 探测失败：${error.message}`)
+        } finally {
+          // 时间戳由调度器写：失败也写，避免一个坏站把整轮探测变成每分钟重试
+          try {
+            await store.mutate((d) => {
+              d.settings.tokenHealthCheckedAt = new Date().toISOString()
+              return d
+            })
+          } catch (error) {
+            logger.warn?.(`[令牌健康] 记录探测时间失败：${error.message}`)
+          }
+          tokenHealthRunning = false
         }
       }
     }

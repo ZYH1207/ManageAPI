@@ -95,6 +95,8 @@ export function emptyDb() {
       probeTimeoutMs: 45000,
       // 0 = 关闭定时探测
       probeIntervalMinutes: 60,
+      // 令牌续期健康检查间隔（分钟）：只测 refresh，默认 6 小时一次
+      tokenHealthIntervalMinutes: 360,
       // 超过这个小时数的探测结果视为过期，不再参与路由
       scoreMaxAgeHours: 6,
       // 定时关闭检测：每天若干段「暂停探测」的窗口（见 core/gateway/schedule.js）。

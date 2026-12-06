@@ -72,6 +72,21 @@ console.log('[B] 数据动作 → 处理器 必须成对存在')
   ok(app.includes("data-act=" + String.fromCharCode(34) + "rg-add" + String.fromCharCode(34)), "rg-add 有 change 处理")
 }
 
+console.log('[D] 长期验证（令牌续期）与插件版对齐')
+{
+  ok(app.includes('function tokenExpiryInfo'), '到期四态函数存在')
+  ok(app.includes('function tokenRenewalBadge') && app.includes('仅手动'), '续期方式徽章（含仅手动）')
+  ok(app.includes('function tokenLastRenewText') && app.includes('tokenRenewError'), '上次续期结果含失败原文')
+  ok(app.includes('sessionRenewWarning') && app.includes('只能撑到过期'), '会话导入站的红字警告')
+  ok(app.includes('function tokenHealthSummary') && app.includes('个站可自动续期'), '站点区总览计数')
+  ok(app.includes('function testRenewMessage') && app.includes('no-refresh-token'), '续期探测结果翻译（含 no-refresh-token）')
+  ok(html.includes('id="token-renew-result"'), '弹窗里有续期结果容器')
+  ok(html.includes('data-act="test-renew"'), '弹窗「测试续期」按钮存在')
+  ok(app.includes('data-act="test-renew" data-provider='), '站点卡也有「测试续期」按钮')
+  ok(app.includes("action === 'test-renew'"), 'test-renew 有处理器（点了不会没反应）')
+  ok(app.includes('/test-renew'), '请求打到后端 test-renew 端点')
+}
+
 console.log('[C] data-* 属性不能撞上更早的分支')
 {
   // 主点击处理器里「切页」分支是：

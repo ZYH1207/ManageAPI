@@ -1059,7 +1059,8 @@
         <button class="ghost" data-act="close-login">关闭</button>
       </div>
       <div class="modal-body">
-        <div id="token-session-summary" class="hint" style="margin-bottom:16px"></div>
+        <div id="token-session-summary" class="hint" style="margin-bottom:8px"></div>
+        <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:16px"></div>
         <div id="token-login-error" role="alert" hidden style="padding:12px;border:1px solid var(--warn);border-radius:8px;margin-bottom:16px;line-height:1.7"></div>
         <form id="form-import-session" class="grid" style="grid-template-columns:1fr;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><b>官网验证后导入 · Sub2API</b><a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a></div>
@@ -1088,6 +1089,7 @@
           </label>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
+            <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
             <button type="button" class="ghost" data-act="renew-site-token">立即续期</button>
             <button type="submit" class="primary">登录并启用续期</button>
           </div>
