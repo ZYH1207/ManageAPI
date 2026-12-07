@@ -42,7 +42,8 @@ try {
   await backupNow({ reason: 'test-2', keep: 2 })
   await backupNow({ reason: 'test-3', keep: 2 })
   const dirs = (await readdir(process.env.MANAGE_API_BACKUP_DIR, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory())
+    // .trash 是过期备份的回收目录（见 core/backup.js 的 prune），不算保留份数
+    .filter((entry) => entry.isDirectory() && entry.name !== '.trash')
   assert.equal(dirs.length, 2, '保留策略应只留下 keep 份')
 
   const firstLock = await acquireInstanceLock({ port: 4567 })

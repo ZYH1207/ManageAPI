@@ -20,6 +20,7 @@ Thumbs.db
 .research/
 # agent 的本地记忆/会话产物，不进库
 .workbuddy/
+.agents/
 
 # 本机真实数据的临时备份，别误提交
 db.json
