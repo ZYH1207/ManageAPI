@@ -594,6 +594,8 @@ let overviewLoading = false
 let overviewDays = 14
 // 真实花费：今天 / 本周 / 本月，三个区间后端一次算好，切换只重画不重拉
 let overviewSpendRange = 'today'
+// Token 卡：今天 / 近 7 天 / 近 30 天，同样只切视图
+let overviewTokenRange = 'today'
 const OVERVIEW_MONITOR_TTL = 60 * 1000
 /** 站点配色按 providerId 稳定取色，不再按「第几个」分配：
  *  以前颜色 = 余额升序里的位置，某站余额一浮动、或者新站补上余额，后面所有站就整体换色，
@@ -727,6 +729,34 @@ function todayUsage() {
   return byDay[key] || null
 }
 
+/**
+ * Token 卡的三档用量。
+ * 新 daemon 在 state.usageRanges 里一次算好（口径 all：网关 + 插件直连）；
+ * 老 daemon 没有这个字段时，今天用 usageToday，近 7/30 天从 usage.byDay 现加。
+ */
+function tokenUsageOf(range = overviewTokenRange) {
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  const precomputed = state.usageRanges?.[key]
+  if (precomputed) return precomputed
+  if (key === 'today') return todayUsage()
+  const byDay = state.usage?.byDay
+  if (!byDay) return null
+  const days = Object.keys(byDay)
+    .sort()
+    .slice(-(key === 'd7' ? 7 : 30))
+  const row = { requests: 0, input: 0, output: 0, cached: 0, cacheCreation: 0 }
+  for (const day of days) {
+    const value = byDay[day]
+    if (!value) continue
+    row.requests += value.requests || 0
+    row.input += value.input || 0
+    row.output += value.output || 0
+    row.cached += value.cached || 0
+    row.cacheCreation += value.cacheCreation || 0
+  }
+  return row
+}
+
 /** 概览 5 张卡：站点 → 总金额 → 真实花费 → 今日 Token → 平均响应（顺序是定死的） */
 function overviewCardItems() {
   const s = state.summary
@@ -772,19 +802,33 @@ function overviewCardItems() {
     )
     .join('')}</div>`
 
-  // 今日 Token / 平均响应：来自今天这一行用量（含插件推来的直连用量）。
-  // input / output / cached 都是净值，三者相加才是「今天一共过了多少 token」；
+  // Token / 平均响应：来自用量汇总（含插件推来的直连用量）。
+  // input / output / cached 都是净值，三者相加才是「一共过了多少 token」；
   // 缓存写入（cacheCreation）单独计费，也算进「缓存」那一项，否则这个数会比账单小。
   const today = todayUsage()
-  const todayTokens = today ? (today.input || 0) + (today.output || 0) + (today.cached || 0) : 0
-  const tokenValue = today && today.requests ? formatTokens(todayTokens) : '—'
-  const tokenSub = today && today.requests
+  const token = tokenUsageOf()
+  const tokenTokens = token ? (token.input || 0) + (token.output || 0) + (token.cached || 0) : 0
+  const tokenValue = token && token.requests ? formatTokens(tokenTokens) : '—'
+  const tokenSub = token && token.requests
     ? t('输入 {a} / 输出 {b} / 缓存 {c}', {
-        a: formatTokens(today.input || 0),
-        b: formatTokens(today.output || 0),
-        c: formatTokens((today.cached || 0) + (today.cacheCreation || 0)),
+        a: formatTokens(token.input || 0),
+        b: formatTokens(token.output || 0),
+        c: formatTokens((token.cached || 0) + (token.cacheCreation || 0)),
       })
-    : t('今天还没有请求')
+    : overviewTokenRange === 'today'
+      ? t('今天还没有请求')
+      : t(overviewTokenRange === 'd7' ? '近7天还没有请求' : '近30天还没有请求')
+  // 和真实花费卡一样，区间切换放在卡片里
+  const tokenSeg = `<div class="seg seg-tiny">${[
+    ['today', '今天'],
+    ['d7', '近7天'],
+    ['d30', '近30天'],
+  ]
+    .map(
+      ([value, label]) =>
+        `<button data-overview-token="${value}" class="${overviewTokenRange === value ? 'active' : ''}">${t(label)}</button>`,
+    )
+    .join('')}</div>`
   const latencyValue = today ? latencyText(today.avgLatencyMs) : '—'
   const latencySub = today && today.requests
     ? t('今天 {n} 次请求的均值', { n: today.requests })
@@ -794,7 +838,7 @@ function overviewCardItems() {
     [t('站点'), providerTotal, t('个'), 'servers', 'tint-muted', t('在售 {n}', { n: s.providerCount })],
     [t('总金额'), balanceValue, '', 'wallet', 'tint-accent', balanceSub],
     [t('真实花费'), spendValue, '', 'receipt', 'tint-warn', spendSub, spendSeg + renewAllBtn],
-    [t('今日 Token'), tokenValue, '', 'box', 'tint-accent', tokenSub],
+    [t('Token 用量'), tokenValue, '', 'box', 'tint-accent', tokenSub, tokenSeg],
     [t('平均响应'), latencyValue, '', 'clock', 'tint-muted', latencySub],
   ]
 }
@@ -6258,6 +6302,17 @@ document.addEventListener('click', async (event) => {
     const next = overviewSpendBtn.dataset.overviewSpend
     if (next && next !== overviewSpendRange) {
       overviewSpendRange = next
+      renderOverview()
+      translateDom($('#view-overview') || document.body)
+    }
+    return
+  }
+
+  const overviewTokenBtn = event.target.closest('[data-overview-token]')
+  if (overviewTokenBtn) {
+    const next = overviewTokenBtn.dataset.overviewToken
+    if (next && next !== overviewTokenRange) {
+      overviewTokenRange = next
       renderOverview()
       translateDom($('#view-overview') || document.body)
     }

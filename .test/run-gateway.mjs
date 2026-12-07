@@ -35,6 +35,8 @@ for (const station of stations) {
   if (state.providers.some((p) => p.name === station.name)) continue
   state = await api('POST', '/api/providers', { name: station.name, baseUrl: station.url })
   const provider = state.providers.find((p) => p.name === station.name)
+  // 报价币种必须显式声明：不声明时基准价导入会拒绝（人民币站按美元写会差 ~7 倍）
+  await api('PATCH', `/api/providers/${provider.id}`, { priceCurrency: 'USD' })
   await api('POST', '/api/credentials', { providerId: provider.id, label: '默认', secret: `sk-${provider.id}` })
   await api('POST', `/api/providers/${provider.id}/sync`, {})
 }

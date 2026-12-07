@@ -1244,8 +1244,11 @@ Object.assign(EN, {
   // 概览后两张卡（今日用量 / 平均响应）：数字来自本地记的 usage.json，
   // 含网关流量与插件推来的直连用量，口径说明写在卡底那行小字里
   '今日 Token': 'Tokens today',
+  'Token 用量': 'Token usage',
   '平均响应': 'Avg response',
   '今天还没有请求': 'No requests today',
+  '近7天还没有请求': 'No requests in the last 7 days',
+  '近30天还没有请求': 'No requests in the last 30 days',
   '数字直接来自站点自己的账单接口，按天汇总，不是本地估算。':
     'The number comes straight from the site\u2019s own billing API, summed per day. It is not a local estimate.',
   '只有当站点开放用量接口、且填了有效令牌时才有数；读不到显示「读不到账单」，不会拿估算顶替。':

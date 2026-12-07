@@ -56,6 +56,7 @@ import {
 // 入站协议适配：Anthropic Messages 与 Gemini v1beta 都翻成 OpenAI 再发上游
 import * as anthropic from '../core/protocols/anthropic.js'
 import * as gemini from '../core/protocols/gemini.js'
+import * as responses from '../core/protocols/responses.js'
 import { ProtocolError } from '../core/protocols/common.js'
 import { rankFreePool } from '../core/rank-free.js'
 import * as platforms from '../core/platforms/index.js'
@@ -725,10 +726,12 @@ export async function buildState({ light = false, panel = false } = {}) {
     : Math.max(0, freePoolSource.length - liveOffers.length)
 
   const usage = await usageSummary({ days: 30 })
-  // 概览「今日 Token / 平均响应」两张卡只关心当天：单独取一次 days:1 的汇总，口径用 all
-  // （网关流量 + DSH 插件推来的直连用量），否则卡片上的数字和用户今天实际消耗对不上。
-  // usageSummary 读的是内存里的 usage.json，多算一次很便宜。
+  // 概览「Token / 平均响应」卡：单独取今天 / 近 7 天 / 近 30 天三档，口径用 all
+  // （网关流量 + DSH 插件推来的直连用量），否则卡片上的数字和用户实际消耗对不上。
+  // usageSummary 读的是内存里的 usage.json，多算两次很便宜。
   const usageTodayAll = await usageSummary({ days: 1, source: 'all' })
+  const usage7All = await usageSummary({ days: 7, source: 'all' })
+  const usage30All = await usageSummary({ days: 30, source: 'all' })
   // 关注度：有真实用量 > 调过手动顺序 > 探过。headline 优先推你真正在用的模型
   const focusOrder = [
     ...new Set([
@@ -914,6 +917,12 @@ export async function buildState({ light = false, panel = false } = {}) {
     usage,
     // 当天一张汇总（概览卡用）：input/output/cached 是净值，三者相加才是「今天一共用了多少 token」
     usageToday: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+    // Token 卡的三档区间；一次算好，前端切换只重画不重拉
+    usageRanges: {
+      today: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+      d7: usage7All.totals,
+      d30: usage30All.totals,
+    },
     routing: (db.routing || []).slice(-40).reverse(),
   }
   // 轻量版：自动刷新轮询用，只裁 decisions（每模型候选表，最大的一块）。
@@ -5743,6 +5752,36 @@ async function forwardToUpstream({
           return { committed: false, error: parsed.error.message || '上游返回 error' }
         }
 
+        // 已提交后上游在带内报错：协议客户端等的是明确的失败事件，
+        // 不能把 error 帧当普通数据丢掉、最后再发一个「成功」的收尾。
+        if (parsed?.error) {
+          await reader.cancel().catch(() => {})
+          cleanup()
+          if (writer) {
+            await startWriter()
+            try {
+              for (const frame of writer.fail(parsed.error.message || '上游返回 error')) await push(frame)
+            } catch {
+              /* 客户端已经走了 */
+            }
+          } else {
+            await flushHeld().catch(() => {})
+            try {
+              await push(raw)
+            } catch {
+              /* 客户端已经走了 */
+            }
+          }
+          if (!res.writableEnded) res.end()
+          return {
+            committed: true,
+            usage,
+            ttftMs,
+            upstreamStatus,
+            streamError: parsed.error.message || '上游返回 error',
+          }
+        }
+
         // 只带 usage 的收尾 chunk，客户端没要求就别塞给它。
         // 协议写出器（Anthropic/Gemini）的 usage 已经在上面记进 usage 变量，
         // 会在 message_delta / usageMetadata 里补出来，这里一律不再单独成帧。
@@ -5778,9 +5817,17 @@ async function forwardToUpstream({
       return { committed: false, error: '上游没有返回任何内容', upstreamStatus }
     }
 
+    // 流结束时把 held 里剩下的非内容帧也交给写出器。特别是「只有 finish_reason」
+    // 的收尾帧：上游不发 [DONE] 时它一直留在 held 里，writer 就拿不到 length/
+    // content_filter，会把截断误报成正常完成。
+    await flushHeld()
+
     // 协议收尾：Anthropic 的 message_delta/message_stop、Gemini 的 finishReason/`]`
     if (writer) {
       await startWriter()
+      // usage 常来自那个 choices:[] 的收尾帧；协议写出器拿不到它（被上面过滤了），
+      // 这里把整轮记下的 usage 补给它，否则 Anthropic/Responses 的收尾用量会是空的
+      writer.noteUsage?.(usage)
       for (const frame of writer.finish()) await push(frame)
     }
 
@@ -5799,6 +5846,14 @@ async function forwardToUpstream({
     }
     const reason = idleTimedOut ? `上游流中断（${STREAM_IDLE_MS / 1000} 秒无数据）` : error.message
     if (!committed) return { committed: false, error: `流中断：${reason}`, upstreamStatus }
+    // Responses 客户端靠 response.failed 判断这一轮失败了；只断流会让它一直等 completed
+    if (writer?.fail) {
+      try {
+        for (const frame of writer.fail(reason)) await push(frame)
+      } catch {
+        /* 客户端已经走了，写不出去就算了 */
+      }
+    }
     if (!res.writableEnded) res.end()
     return { committed: true, usage, ttftMs, streamError: reason }
   }
@@ -5822,7 +5877,7 @@ async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFr
   let request
   try {
     request = protocol
-      ? protocol.parseRequest(rawBody, route)
+      ? await protocol.parseRequest(rawBody, route)
       : { body: rawBody, model: rawBody?.model, stream: rawBody?.stream === true }
   } catch (error) {
     if (error instanceof ProtocolError) {
@@ -5983,6 +6038,9 @@ async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFr
             stream: body.stream === true,
             inputTokensHint: requestTokens,
             mode: route.mode,
+            // Responses 要拿原始 messages 做 previous_response_id 的会话存档；
+            // keyId 用于 GET/DELETE 时校验会话归属
+            meta: { ...request.meta, keyId: keyRecord?.id ?? null },
           })
         : null
       const result = await forwardToUpstream({
@@ -6244,6 +6302,7 @@ async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFr
 function protocolForPath(pathname, req) {
   if (pathname === '/v1beta' || pathname.startsWith('/v1beta/')) return gemini
   if (pathname === '/v1/messages' || pathname.startsWith('/v1/messages/')) return anthropic
+  if (pathname === '/v1/responses' || pathname.startsWith('/v1/responses/')) return responses
   if (pathname === '/v1/models') {
     // Anthropic SDK 查模型列表走 /v1/models 但带 anthropic-version / x-api-key
     return req.headers['anthropic-version'] || req.headers['x-api-key'] ? anthropic : null
@@ -6264,7 +6323,7 @@ async function handleCountTokens(req, res, protocol, route = {}) {
   const rawBody = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
   let request
   try {
-    request = protocol.countTokensRequest(rawBody, route)
+    request = await protocol.countTokensRequest(rawBody, route)
   } catch (error) {
     if (error instanceof ProtocolError) {
       return sendProtocolError(res, protocol, error.status, error.message, error.type, error.details)
@@ -6368,6 +6427,56 @@ async function handleProxy(req, res, url) {
     return handleCountTokens(req, res, anthropic)
   }
 
+  // ---------------------------------------------------------------- Responses
+  if (pathname === '/v1/responses') {
+    if (req.method !== 'POST') {
+      return sendProtocolError(res, responses, 405, '/v1/responses 只支持 POST', 'invalid_request_error')
+    }
+    return handleChatCompletions(
+      req,
+      res,
+      db,
+      auth.keyRecord,
+      // keyId 用于 previous_response_id 的归属校验，必须和 GET/DELETE 用同一把 Key
+      { protocol: responses, route: { keyId: auth.keyRecord?.id ?? null } },
+      isFreeEntry,
+    )
+  }
+  // 已保存的响应：GET 取回、DELETE 删除。Codex 主要用 POST，这两个是 Responses 规范的一部分。
+  const responsesItem = /^\/v1\/responses\/([^/]+)$/.exec(pathname)
+  if (responsesItem) {
+    let responseId
+    try {
+      responseId = decodeURIComponent(responsesItem[1])
+    } catch {
+      return sendProtocolError(res, responses, 400, 'response id 不是合法的 URL 编码', 'invalid_request_error')
+    }
+    if (req.method === 'GET' || req.method === 'DELETE') {
+      const record = await responses.getStoredResponse(responseId)
+      // 旧记录没有 keyId（本次升级前保存的），仍然允许读取；新记录按 Key 隔离
+      const owned = !record || !record.keyId || !auth.keyRecord?.id || record.keyId === auth.keyRecord.id
+      if (!record || !owned) {
+        return sendProtocolError(res, responses, 404, `response 不存在或已过期：${responseId}`, 'not_found_error')
+      }
+      if (req.method === 'GET') return json(res, 200, record.response || record)
+      const existed = await responses.deleteStoredResponse(responseId)
+      if (!existed) {
+        return sendProtocolError(res, responses, 404, `response 不存在：${responseId}`, 'not_found_error')
+      }
+      return json(res, 200, { id: responseId, object: 'response', deleted: true })
+    }
+    return sendProtocolError(res, responses, 405, `${pathname} 只支持 GET / DELETE`, 'invalid_request_error')
+  }
+  if (/^\/v1\/responses\/[^/]+\/cancel$/.test(pathname)) {
+    return sendProtocolError(
+      res,
+      responses,
+      404,
+      '不支持取消已完成的响应；流式请求直接断开连接即可中止',
+      'not_found_error',
+    )
+  }
+
   // ------------------------------------------------------------------- Gemini
   // 形态：/v1beta/models/{model}:generateContent | :streamGenerateContent | :countTokens
   const geminiRoute = /^\/v1beta\/models\/(.+):(generateContent|streamGenerateContent|countTokens)$/.exec(
@@ -6407,7 +6516,7 @@ async function handleProxy(req, res, url) {
     res,
     protocolForPath(pathname, req),
     404,
-    `暂不支持 ${pathname}。可用：/v1/chat/completions、/v1/messages、/v1beta/models/{model}:generateContent、/v1/models`,
+    `暂不支持 ${pathname}。可用：/v1/chat/completions、/v1/responses、/v1/messages、/v1beta/models/{model}:generateContent、/v1/models`,
     'invalid_request_error',
   )
 }

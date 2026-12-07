@@ -55,7 +55,7 @@ node daemon/index.js --open        # 启动后自动开浏览器
 
 | 页面 | 用途 |
 |---|---|
-| **概览** | 一句话结论、关键指标（今日 Token / 平均响应 / 真实花费）、余额趋势、站点榜 |
+| **概览** | 一句话结论、关键指标（Token 用量 / 平均响应 / 真实花费；Token 与花费可切今天 / 近 7 天 / 近 30 天）、余额趋势、站点榜 |
 | **站点** | 余额曲线、倍率变动、上游公告；站点与 Key 管理（版式参考 [bejix/upstream-ops](https://github.com/bejix/upstream-ops)） |
 | **免费** | 中转站免费模型与平台积分，独立成页、不参与付费比价 |
 | **比价** | 同一模型跨站对比，行内改价 |
@@ -252,17 +252,18 @@ ZCode（智谱）走另一条路：它的授权是桌面协议 `zcode://…`，�
 
 `model` 填归一化后的名字（`GET /v1/models` 能列出来）。换上游 Key 时客户端不用改。
 
-同一个网关也认 **Anthropic Messages** 和 **Gemini v1beta** 两种入站方言：网关内部把它们翻译成 OpenAI `chat/completions` 再发给上游，所以上游依旧只需要那批 OpenAI 兼容中转站，不用另外接原生 Anthropic / Gemini 站点。
+同一个网关也认 **Anthropic Messages**、**Gemini v1beta** 和 **OpenAI Responses** 三种入站方言：网关内部把它们翻译成 OpenAI `chat/completions` 再发给上游，所以上游依旧只需要那批 OpenAI 兼容中转站，不用另外接原生 Anthropic / Gemini / Responses 站点。
 
 | 客户端方言 | Base URL | 鉴权头 |
 |---|---|---|
 | OpenAI 兼容 | `http://127.0.0.1:4319/v1` | `Authorization: Bearer sk-mapi-...` |
+| OpenAI Responses（Codex） | `http://127.0.0.1:4319/v1`（SDK 自己拼 `/responses`） | `Authorization: Bearer sk-mapi-...` |
 | Anthropic Messages | `http://127.0.0.1:4319`（SDK 自己拼 `/v1/messages`） | `x-api-key: sk-mapi-...` |
 | Gemini | `http://127.0.0.1:4319`（SDK 自己拼 `/v1beta`） | `x-goog-api-key: sk-mapi-...`，也认 `?key=` |
 
-三种方言共用同一套 Key、选站、记账与月度限额。已覆盖：文本与图片输入、流式、工具调用（Anthropic `tool_use` ⇄ OpenAI `tool_calls` ⇄ Gemini `functionCall`）、`count_tokens` / `countTokens`（本地估算，不花上游 token）、模型列表。
+四种方言共用同一套 Key、选站、记账与月度限额。已覆盖：文本与图片输入、流式、工具调用（Anthropic `tool_use` ⇄ OpenAI `tool_calls` ⇄ Gemini `functionCall` ⇄ Responses `function_call`）、`count_tokens` / `countTokens`（本地估算，不花上游 token）、模型列表。
 
-各自的口径差异：Anthropic 的 `max_tokens` 缺省 4096；`thinking` 块按普通推理内容透传，不回传签名；Gemini 的 `responseMimeType: application/json` 映射成 `response_format`，`responseSchema` 映射成 `json_schema`；`candidateCount > 1`、`safetySettings` 这类上游没有的能力会被忽略。
+各自的口径差异：Anthropic 的 `max_tokens` 缺省 4096；`thinking` 块按普通推理内容透传，不回传签名；Gemini 的 `responseMimeType: application/json` 映射成 `response_format`，`responseSchema` 映射成 `json_schema`；`candidateCount > 1`、`safetySettings` 这类上游没有的能力会被忽略。Responses 的 `previous_response_id` 由网关自己保存上下文来模拟（默认 24 小时、最多 200 轮）；`custom` 自由格式工具会近似映射成带 `input` 字符串参数的 function；服务端托管工具（`web_search` 等）、加密推理这类上游没有的能力会明确降级并留日志。完整映射见 [`docs/protocols-responses.md`](docs/protocols-responses.md)。
 
 ![网关页](docs/screenshot-gateway.png)
 
@@ -320,6 +321,7 @@ ZCode（智谱）走另一条路：它的授权是桌面协议 `zcode://…`，�
 | `benchmark.json` | 基准价表，可手工编辑 |
 | `free.json` | 免费池平台账号与积分账本 |
 | `usage.json` | 用量统计（按天聚合，会持续增长） |
+| `responses.json` | Responses 方言的会话状态（`previous_response_id` 续接用，默认保留 24 小时 / 200 轮；`MANAGE_API_RESPONSE_STORE=0` 可关闭） |
 
 `MANAGE_API_HOME=/path/to/data node daemon/index.js` 可换目录。
 
@@ -348,7 +350,8 @@ ZCode（智谱）走另一条路：它的授权是桌面协议 `zcode://…`，�
 
 - **余额和账单都要站点登录态。** one-api 的 `/api/user/self`、sub2api 的 `/api/v1/usage` 要的都是登录态，不是 `sk-` key，而不少站直接关了这类接口。在站点卡片「账号登录」（或「导入登录态」）一次即可，之后过期会**自动续期**（刷新令牌优先，其次用账号密码重新登录），续不上的站会在卡片上写明原因。读不到就显示「无数据 / 未采集」，工具不猜数字。
 - **成本口径要靠实测或手填，否则按 ×1 算。** 没测也没填的站，它的标价会按「一个数字=一元钱」折算；如果是美元标价、人民币扣费的站，这一行会显得比实际便宜约 7 倍。界面上这种行会标「未实测」，点「重测成本口径」就能拉回真实值。粒度目前是**站点级（按分组）**，同一站不同分组口径不同时要靠手填覆盖。
-- **只代理对话类接口**：OpenAI 的 `/v1/chat/completions`、`/v1/models`，Anthropic 的 `/v1/messages`（含 `count_tokens`），Gemini 的 `/v1beta/models/*:generateContent|streamGenerateContent|countTokens`；embeddings / images 没做。
+- **只代理对话类接口**：OpenAI 的 `/v1/chat/completions`、`/v1/models`，OpenAI Responses 的 `/v1/responses`（含 `previous_response_id` 续接与 GET/DELETE 已保存响应），Anthropic 的 `/v1/messages`（含 `count_tokens`），Gemini 的 `/v1beta/models/*:generateContent|streamGenerateContent|countTokens`；embeddings / images 没做。
+- **Responses 方言只保证共同子集无损。** 文本、流式、函数调用、usage、错误形状是完整的；`custom` 工具会近似成 function；`reasoning` 正文能透传但签名、加密推理、服务端托管工具（`web_search` / `file_search` / `computer_use` 等）无法映射，遇到时会降级并打日志，不会静默假装支持。`previous_response_id` 的上下文由网关自己保存（默认 24 小时 / 200 轮），不是 OpenAI 的服务端状态。
 - **用量依赖上游返回 `usage`。** 少数站即使要求了也不返回，这类请求记 0 token，但请求数仍计入。客户端提前断流、但上游已经把整轮交付完的请求会记成「已交付 · 客户端先关」，`usage` 与首字照样入账（长对话几乎都是这种收尾，扔掉它们等于长对话那一档永远没有数据）。
 - **探针只能证明「不慢」，证明不了「快」。** 探针是 45 token 小请求，外加 6 小时一次的两发 14.5k 缓存探测；真实 20 万 token 对话的首字会比它慢 2.6~11.9 倍。所以快慢评分优先用真实流量样本，**按 prompt 大小分三档**（6 万 / 18 万 token 为界）同档比较；同档样本不到 3 条时偏差按比例往 1.00 收缩，没有同档样本就不给超额。新站、或刚切换上下文大小的站，快慢会偏保守。
 - **一次「探测全部」最多 20 个**：按最久没探过的先探轮转，冷却中的站跳过；供给多于 20 条时点两次即可覆盖全部。
@@ -367,6 +370,7 @@ node .test/check-fx.mjs        # 汇率：自动/手动/失败兜底（假 fetch
 node .test/run-e2e.mjs         # 端到端探针（需先起 3 个假站 + 4399 实例，见文件头注释）
 node .test/run-gateway.mjs     # 网关：路由、故障切换、流式、鉴权
 node .test/check-protocols.mjs # Anthropic / Gemini 入站协议：非流式、流式、工具调用、错误形状
+node .test/check-responses.mjs # OpenAI Responses 入站：请求/响应映射、流式事件、custom 工具、previous_response_id
 node .test/check-currency.mjs  # 币种：钱包币种 / 标价币种推断 / 脏值兜底
 node .test/check-price-normalize.mjs  # 价格归一 R1~R12、诊断码、排序门槛
 node .test/check-price-unit.mjs       # 成本口径：单位落价、实测分类、×N 一致性

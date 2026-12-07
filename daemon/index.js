@@ -13,6 +13,7 @@ import * as fxLib from '../core/fx.js'
 import * as pricing from '../core/pricing.js'
 import { planCurrencyReconcile, applyCurrencyReconcile } from '../core/currency-reconcile.js'
 import { backupKeep, backupNow, backupRoot, startBackupScheduler } from '../core/backup.js'
+import { flushResponseStore } from '../core/response-store.js'
 import { startProbeScheduler } from './scheduler.js'
 import { runProbes } from './probe-runner.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
@@ -136,12 +137,19 @@ function shutdown(signal) {
   // 攒批的决策日志/流量计数先冲一次；close 等待期间和强退前再各冲一次（幂等），
   // 不然最后 2-5 秒的成败样本凭空消失，参与评分的可用率会失真
   flushGatewayBuffers()
+  flushResponseStore().catch(() => {})
   server.close(() => {
-    flushGatewayBuffers().finally(() => process.exit(0))
+    flushGatewayBuffers()
+      .then(() => flushResponseStore())
+      .catch(() => {})
+      .finally(() => process.exit(0))
   })
   // 有长连接（比如正在流式返回）时 close 会等很久，5 秒后强退
   setTimeout(() => {
-    flushGatewayBuffers().finally(() => process.exit(0))
+    flushGatewayBuffers()
+      .then(() => flushResponseStore())
+      .catch(() => {})
+      .finally(() => process.exit(0))
   }, 5000).unref()
 }
 

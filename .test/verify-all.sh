@@ -51,6 +51,7 @@ unit() {
 }
 
 unit currency .test/check-currency.mjs
+unit responses .test/check-responses.mjs
 
 cycle e2e        .test/run-e2e.mjs         good:5101 good:5102 bogus:5103
 cycle gateway    .test/run-gateway.mjs     good:5101 good:5102 bogus:5103
