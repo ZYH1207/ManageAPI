@@ -374,6 +374,32 @@ export function createWriter({ model, stream, mode = 'array', inputTokensHint = 
       return frames
     },
 
+    /**
+     * 已经提交响应头之后上游在带内报错 / 流被掐断：给客户端一个明确的错误体。
+     *
+     * 两种流格式各自收尾：
+     *   array  默认是 JSON 数组，所以补一个 `{"error":{...}}` 元素再把 `]` 关上；
+     *          只 feed 半截数组会让 @google/genai 解析失败、报一个和真实原因无关的错。
+     *   sse    `?alt=sse` 每帧是 data，错误帧就是 `data: {"error":{...}}`。
+     * 之前这里没有 fail()，网关在 5763 行无条件调用它，直接抛 TypeError。
+     */
+    fail(reason) {
+      const message = String(reason || '上游流中断')
+      const error = {
+        error: {
+          code: 500,
+          message,
+          // 只认 Google 自己的枚举名，和 renderError 同一套映射
+          status: ERROR_STATUS[500],
+        },
+      }
+      if (mode === 'array') {
+        // wrap() 会自动处理分隔逗号；这里没有 begin() 也能得到合法 JSON
+        return [...wrap(error), ']']
+      }
+      return [sse(null, error)]
+    },
+
     renderJson(payload) {
       const choice = payload?.choices?.[0] ?? {}
       const message = choice.message ?? {}
