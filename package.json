@@ -37,7 +37,9 @@
     "start": "node daemon/index.js",
     "dev": "node daemon/index.js --open",
     "mock": "node .test/mock-upstream.mjs",
-    "test": "node .test/run-e2e.mjs",
+    "test": "node .test/run-offline.mjs",
+    "test:offline": "node .test/run-offline.mjs",
+    "test:e2e": "node .test/run-e2e.mjs",
     "seed:showcase": "node .test/seed-showcase.mjs",
     "shots": "node .test/capture-shots.mjs"
   },

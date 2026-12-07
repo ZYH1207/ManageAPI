@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
-# 回归总闸：先跑纯函数自检，再三组端到端验证各跑一遍（互不污染：每组独立的 MANAGE_API_HOME）。
+# 端到端回归（历史脚本，保留备用）。
+#
+# 离线/纯函数检查已由 `node .test/run-offline.mjs`（npm test）统一接管；
+# 本脚本只剩需要手动编排 mock 上游 + daemon 的三组端到端验证。
 #   bash .test/verify-all.sh
+#
+# 临时数据目录用 mktemp 新建；不删除任何已有目录（不碰 rm -rf）。
 # 输出最后一行 SUMMARY 给出每组退出码。
-cd /d/AgentWorkPlace/DSH/ManageAPI || exit 1
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+cd "$ROOT" || exit 1
+
+TMPBASE="$(mktemp -d "${TMPDIR:-/tmp}/ma-verify.XXXXXX")" || exit 1
+echo "临时目录 $TMPBASE"
 SUMMARY=""
 
 cycle() {
@@ -11,8 +20,9 @@ cycle() {
   local script=$2
   shift 2
 
-  rm -rf "/tmp/ma-$name"
-  MANAGE_API_HOME="/tmp/ma-$name" node daemon/index.js --port 4399 >"/tmp/d-$name.log" 2>&1 &
+  local home="$TMPBASE/$name"
+  mkdir -p "$home"
+  MANAGE_API_HOME="$home" node daemon/index.js --port 4399 >"$TMPBASE/d-$name.log" 2>&1 &
   local dp=$!
   sleep 3
 
@@ -21,12 +31,12 @@ cycle() {
   for spec in "$@"; do
     mode=${spec%%:*}
     port=${spec##*:}
-    MODE="$mode" PORT="$port" node .test/mock-upstream.mjs >"/tmp/m-$name-$port.log" 2>&1 &
+    MODE="$mode" PORT="$port" node .test/mock-upstream.mjs >"$TMPBASE/m-$name-$port.log" 2>&1 &
     pids+=($!)
   done
   sleep 1
 
-  timeout 180 node "$script" >"/tmp/t-$name.log" 2>&1
+  timeout 180 node "$script" >"$TMPBASE/t-$name.log" 2>&1
   local rc=$?
 
   kill "${pids[@]}" 2>/dev/null
@@ -43,7 +53,7 @@ unit() {
   local name=$1
   local script=$2
 
-  timeout 120 node "$script" >"/tmp/t-$name.log" 2>&1
+  timeout 120 node "$script" >"$TMPBASE/t-$name.log" 2>&1
   local rc=$?
 
   printf '%-12s exit=%s\n' "$name" "$rc"

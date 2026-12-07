@@ -8,15 +8,17 @@
  * 这个位置在仓库外，不会被 git clean / 重新 clone 带走。
  * 可用 MANAGE_API_BACKUP_DIR 覆盖，MANAGE_API_BACKUP_KEEP 改保留数量。
  */
-import { chmod, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
 import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { dataDir } from './store.js'
 import { writeJsonAtomic } from './fsx.js'
 
-const FILES = ['db.json', 'master.key', 'benchmark.json', 'free.json', 'usage.json']
+const FILES = ['db.json', 'master.key', 'benchmark.json', 'free.json', 'usage.json', 'responses.json']
 const BACKUP_NAME = /^\d{4}-\d{2}-\d{2}_\d{6}(?:-\d+)?$/
+/** 过期备份先移到这个子目录，再按同样的保留策略清理；不会一上来就永久删除。 */
+const TRASH_NAME = '.trash'
 
 let inFlight = null
 
@@ -60,6 +62,13 @@ async function uniqueDir(root, date) {
   throw new Error(`备份目录重名过多：${base}`)
 }
 
+/**
+ * 过期备份先进回收目录，再从回收目录里按同样的保留份数清理。
+ *
+ * 为什么不直接 rm：用户备份是最后一道恢复手段，误判一次保留下限就可能
+ * 把唯一一份可恢复的数据永久删掉。移到同目录下的 .trash 是原子 rename，
+ * 不跨盘；失败（文件被占用 / 权限）时保留原处并打日志，绝不回退到永久删除。
+ */
 async function prune(root, keep) {
   let entries
   try {
@@ -71,8 +80,52 @@ async function prune(root, keep) {
     .filter((entry) => entry.isDirectory() && BACKUP_NAME.test(entry.name))
     .map((entry) => entry.name)
     .sort()
-  for (const name of dirs.slice(0, Math.max(0, dirs.length - keep))) {
-    await rm(join(root, name), { recursive: true, force: true }).catch(() => {})
+  const expired = dirs.slice(0, Math.max(0, dirs.length - keep))
+  if (!expired.length) return
+
+  const trashRoot = join(root, TRASH_NAME)
+  const batch = await uniqueDir(trashRoot, new Date())
+  await mkdir(batch, { recursive: true, mode: 0o700 })
+
+  let moved = 0
+  for (const name of expired) {
+    try {
+      await rename(join(root, name), join(batch, name))
+      moved += 1
+    } catch (error) {
+      // 跨盘（EXDEV）、被占用（EPERM/EBUSY）都降级为「保留不删」。
+      console.error(
+        `[backup] 旧备份无法移入回收目录，已保留在原处：${join(root, name)}（${error.code || error.message}）`,
+      )
+    }
+  }
+
+  if (!moved) {
+    // 一个都没移走，不留下空批次目录
+    await rmdir(batch).catch(() => {})
+    return
+  }
+
+  await pruneTrash(trashRoot, keep)
+}
+
+async function pruneTrash(trashRoot, keep) {
+  let entries
+  try {
+    entries = await readdir(trashRoot, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const batches = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+  for (const name of batches.slice(0, Math.max(0, batches.length - keep))) {
+    try {
+      await rm(join(trashRoot, name), { recursive: true, force: true })
+    } catch (error) {
+      console.error(`[backup] 回收目录清理失败，已保留：${join(trashRoot, name)}（${error.code || error.message}）`)
+    }
   }
 }
 

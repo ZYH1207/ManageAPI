@@ -227,6 +227,14 @@ export async function readDb() {
   } catch (error) {
     throw new StorageError(`数据文件解析失败：${p}（${error.message}）`)
   }
+  // 旧版程序读新版数据：字段可能已经有新语义，硬按老结构迁移会静默改写用户的库。
+  // 明确拒绝，让用户先升级，而不是「能跑就继续跑」。
+  const rawVersion = Number(raw.version)
+  if (Number.isFinite(rawVersion) && rawVersion > DB_VERSION) {
+    throw new StorageError(
+      `数据文件由更新版本的 ManageAPI 写入（version ${raw.version}，当前程序支持 ${DB_VERSION}），请升级后再试：${p}`,
+    )
+  }
   const base = emptyDb()
   const rawSettings = raw.settings || {}
   const settings = { ...base.settings, ...rawSettings }
