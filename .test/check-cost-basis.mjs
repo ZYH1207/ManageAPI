@@ -74,12 +74,21 @@ for (let i = 0; i < 160; i += 1) {
 let before = await (await fetch(`${base}/api/state`)).json()
 // 这个脚本照抄的是本机真实库，用户可能早就把口径切成过 measured。
 // 断言要验的是「保守口径下排序键与选站一致」，所以先把它拨回保守再读一次。
-if (before.settings?.costBasis !== 'conservative') {
+//
+// 同时把粘性和排序档位固定住：粘性会在价差 < stickinessPct 时优先留在上次成功的站，
+// 这是设计内的行为，但会让「排头 ≠ 选中」——本脚本要验的是 costBasis 是否同时作用于
+// 排序和选站，不是粘性。真实库的 decisionMode 若被改成 quality/price，这里的 keyOf
+// 也不适用（它复算的是 value 档），所以一并钉成 value。
+if (
+  before.settings?.costBasis !== 'conservative' ||
+  Number(before.settings?.stickinessPct) !== 0 ||
+  before.settings?.decisionMode !== 'value'
+) {
   before = await (
     await fetch(`${base}/api/settings`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ costBasis: 'conservative' }),
+      body: JSON.stringify({ costBasis: 'conservative', stickinessPct: 0, decisionMode: 'value' }),
     })
   ).json()
 }
