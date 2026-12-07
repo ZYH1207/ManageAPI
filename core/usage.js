@@ -217,7 +217,20 @@ export async function usageSummary({ days = 30, source = 'gateway', sinceDay = n
   }
 }
 
-/** 某一天某把 Key 已用 token（用于月度限额判断）。 */
+/**
+ * 某一天某把 Key 已用 token（用于月度限额判断）。
+ *
+ * 口径：**计费口径的总量**，不是「净值输入 + 输出」。
+ *   recordUsage 存的 row.input 是净值（已扣掉 cached / cacheCreation，见那里的注释），
+ *   只加 input + output 会让重度命中缓存的 Key 低报一个量级（实测 95% 命中的长前缀
+ *   能低报 90% 以上）——限额形同虚设，缓存用得越多越「白嫖」。
+ *   缓存读与缓存写同样是这次请求处理过的 token，限额必须一起算。
+ *
+ * 老数据兼容：老行 input 里**含**缓存（那时还没有 inputIncludesCached 字段），
+ *   再加一遍就是重复计数。判据与 core/monitor.js 的花费算法保持一致：
+ *   没有 inputIncludesCached 字段 = 老行。cacheCreation 字段老行也可能有，
+ *   它从来不在 input 里，一律另加。
+ */
 export async function tokensUsedByKey(keyId, sinceDay) {
   const data = await readUsage()
   let total = 0
@@ -225,7 +238,14 @@ export async function tokensUsedByKey(keyId, sinceDay) {
     if (day < sinceDay) continue
     for (const [composite, row] of Object.entries(bucket)) {
       if (!composite.startsWith(`${keyId}|`)) continue
-      total += row.input + row.output
+      const netInput = Number(row.input) || 0
+      const cached = Number(row.cached) || 0
+      const cacheCreation = Number(row.cacheCreation) || 0
+      // 老行（没有 inputIncludesCached）：input 已含缓存，再加一遍就是重复计数；
+      // cacheCreation 是后加的字段，老行里恒为空，这里照样加（为 0 不影响）
+      const legacyInput = row.inputIncludesCached === undefined
+      const grossInput = legacyInput ? netInput + cacheCreation : netInput + cached + cacheCreation
+      total += grossInput + (Number(row.output) || 0)
     }
   }
   return total

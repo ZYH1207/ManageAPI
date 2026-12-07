@@ -310,14 +310,46 @@ async function cacheLiveStats({ days = 1, limit = 0 } = {}) {
 }
 
 
+/**
+ * 探针记录平铺成「带 offerId 的行」数组，供 cacheHitRateOf 逐条比对。
+ *
+ * db.probes 是**数组**（store.js 的 emptyDb 写的是 `probes: []`，
+ * inventory.recordProbe 用 push 追加），每条记录自带 offerId。此前这里按 Map 遍历
+ * （`Object.entries(db.probes || {})`），数组的 entries 是 `["0", row]`，
+ * `Array.isArray(row)` 恒为 false——probeRows 永远是空数组，于是「探针口径的
+ * 缓存命中率」在成本画像与成本预览里全都不存在，一律退回先验值。
+ *
+ * 老库里若还留着 `{offerId: [row, …]}` 的字典形态，这里兼容一下（offerId 从键补）。
+ */
+function probeRowsOf(db) {
+  const probes = db?.probes
+  const rows = []
+  if (Array.isArray(probes)) {
+    for (const row of probes) {
+      if (!row || typeof row !== 'object') continue
+      // 数组形态下 offerId 是行自带的；缺了就无法归到某条供给，跳过
+      if (!row.offerId) continue
+      rows.push(row)
+    }
+    return rows
+  }
+  if (probes && typeof probes === 'object') {
+    for (const [offerId, list] of Object.entries(probes)) {
+      if (!Array.isArray(list)) continue
+      for (const row of list) {
+        if (!row || typeof row !== 'object') continue
+        rows.push(row.offerId ? row : { ...row, offerId })
+      }
+    }
+  }
+  return rows
+}
+
 function costProfilesFor(db) {
   if (Date.now() - profileCache.at < 30 * 1000) return profileCache.map
   const map = new Map()
   const billingSamples = Array.isArray(db.billingSamples) ? db.billingSamples : []
-  const probeRows = []
-  for (const [offerId, rows] of Object.entries(db.probes || {})) {
-    for (const row of Array.isArray(rows) ? rows : []) probeRows.push({ ...row, offerId })
-  }
+  const probeRows = probeRowsOf(db)
   const inputShare = usageShareCache.share
   const sampleRows = cacheSampleCache.rows
   const profileSettings = costProfileOf(db.settings)
@@ -630,6 +662,32 @@ function buildDecisions(
 }
 
 /**
+ * 免费池的供给来源：**不过滤忽略模型名单**。
+ *
+ * 口径写在 core/inventory.js#routeableOffers 的注释里：用户忽略某个模型通常是因为
+ * 它在付费比价里碍事，而免费额度是另一回事——一起藏会让免费池少掉本来能用的供给。
+ * 暂停站点 / 下线模型仍照滤（那两条表示「这条供给不存在」）。
+ * 唯一实现收在这里，避免每处调用各写一遍 `{ ignoreModels: false }` 又漏掉一处。
+ */
+function freePoolOffers(db) {
+  return inv.routeableOffers(db, { ignoreModels: false })
+}
+
+/**
+ * 网关热路径的供给拆分：付费池吃忽略名单（默认），免费池不吃（见上）。
+ *
+ * 之前 handleChatCompletions 与 gatewayModelRows 各自写了一遍
+ * `splitOffers(inv.routeableOffers(db), benchmarks)`——两处都用了默认的
+ * ignoreModels:true，于是「被忽略的模型」在免费池里也凭空消失：模型清单里
+ * 没有 `free/xxx`，`free/xxx` 请求直接报「免费池里没有这个模型」。
+ */
+function splitGatewayPools(db, benchmarks) {
+  const { paid } = splitOffers(inv.routeableOffers(db), benchmarks)
+  const { free } = splitOffers(freePoolOffers(db), benchmarks)
+  return { paid, free }
+}
+
+/**
  * 组装前端需要的全量视图。
  *
  * `panel: true` 是给 DSH 插件面板用的：那份面板有自己的「忽略模型」名单
@@ -673,32 +731,40 @@ export async function buildState({ light = false, panel = false } = {}) {
     ? new Set((Array.isArray(db.settings.panelIgnoredModels) ? db.settings.panelIgnoredModels : []).map(String))
     : null
   const routeable = inv.routeableOffers(db, { ignoreModels: !panel })
-  const liveOffers = panelIgnored && panelIgnored.size
+  const liveRouteable = panelIgnored && panelIgnored.size
     ? routeable.filter((offer) => !panelIgnored.has(inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '')))
     : routeable
   // 免费池不过滤「忽略模型」：忽略通常是为了在付费比价里藏掉碍事的模型，
   // 而免费额度是另一回事，一起藏会让免费池少掉本来能用的供给。
   // 暂停站点/下线模型仍照滤（见 routeableOffers 的注释）
-  const freePoolSource = inv.routeableOffers(db, { ignoreModels: false })
-  const { paid: paidOffers, free: freeOffers } = splitOffers(liveOffers, benchmarks)
-  const { free: freeOffersAll } = splitOffers(freePoolSource, benchmarks)
+  const freePoolSource = freePoolOffers(db)
 
   // 老数据兜底：ratioIn / ratioOut 是后加的字段，早期同步落下的行没有。
   // 站点卡的倍率胶囊、比价页的倍率列、决策页的分组徽章都读它，缺了就会出现
   // 「面板算出 ×0.0075、卡片还写 ×0.05」这种自相矛盾。这里只按「单价 ÷ 基准价」
   // 在内存里补一份视图，不写库、不改价格——不必为了显示让用户把所有站重新同步一遍。
+  //
+  // ⚠️ 必须写在**副本**上：`store.readDbCached()` 返回的是共享的 db 对象（约定只读）。
+  // 以前直接把 offer.ratioIn 写回原对象，等于把「本次算出来的显示值」塞进了进程级缓存：
+  // 之后基准价改了（benchmarks 是另一个文件，不会让 db 缓存失效），这一行因为有
+  // `Number.isFinite(offer.ratioIn)` 就不再重算，界面一直显示旧倍率。
+  // 只复制真正要改的那几行，其余行仍用原对象，保持住下游按引用比对的语义。
   const quoteFx = fxLib.ensureFx(db.settings || {}).rates.CNY
-  for (const offer of liveOffers) {
+  const ratioView = (offer) => {
     // 手填价的行必须重算：价格是人改的，倍率却是上一次同步按站点价算的，
     // 不改就会出现「卡片写 ×0.0075、实际单价 0.1」这种自相矛盾。
     const manualPrice = offer.priceSource === 'manual-list'
-    if (Number.isFinite(offer.ratioIn) && !manualPrice) continue
+    if (Number.isFinite(offer.ratioIn) && !manualPrice) return offer
     const benchRow = benchmarks[inv.normalizeModelKey(offer.modelKey || offer.upstreamName || '')] || null
     const derived = ratioFromOffer(offer, benchRow, quoteFx)
-    if (!derived) continue
-    offer.ratioIn = derived.ratioIn
-    if (Number.isFinite(derived.ratioOut)) offer.ratioOut = derived.ratioOut
+    if (!derived) return offer
+    const view = { ...offer, ratioIn: derived.ratioIn }
+    if (Number.isFinite(derived.ratioOut)) view.ratioOut = derived.ratioOut
+    return view
   }
+  const liveOffers = liveRouteable.map(ratioView)
+  const { paid: paidOffers, free: freeOffers } = splitOffers(liveOffers, benchmarks)
+  const { free: freeOffersAll } = splitOffers(freePoolSource, benchmarks)
 
   // 比价页的「标价折算」必须和决策页的保守价同一个数：都按实测输入占比、不看缓存。
   // 以前 rankByModel 不传画像，落回 0.9 的默认输入占比，于是同一个站在两页差一截。
@@ -4373,10 +4439,7 @@ route('POST', /^\/api\/cost\/preview$/, async (ctx) => {
     profile.inputShare === 'auto' ? (shareInfo.share ?? DEFAULT_INPUT_SHARE) : profile.inputShare
 
   const billingSamples = Array.isArray(db.billingSamples) ? db.billingSamples : []
-  const probeRows = []
-  for (const [offerId, rows] of Object.entries(db.probes || {})) {
-    for (const row of Array.isArray(rows) ? rows : []) probeRows.push({ ...row, offerId })
-  }
+  const probeRows = probeRowsOf(db)
 
   await refreshCacheSamples()
   const sampleRows = cacheSampleCache.rows
@@ -5238,6 +5301,7 @@ function queueRouting(entry) {
 }
 
 // 真实流量计数先攒内存，每 5 秒刷一次盘——每个请求都重写 db.json 太重
+const TRAFFIC_FLUSH_MS = 5000
 const trafficBuffer = new Map()
 let trafficTimer = null
 
@@ -5301,12 +5365,16 @@ function bufferTraffic(offerId, ok, error, quality, providerId = null, speed = n
     }
   }
   trafficBuffer.set(offerId, entry)
-  if (!trafficTimer) {
-    trafficTimer = setTimeout(() => {
-      trafficTimer = null
-      flushTraffic().catch(() => {})
-    }, 5000)
-  }
+  scheduleTrafficFlush()
+}
+
+/** 挂上（或复用）下一次流量落盘。触发时先把 handle 置 null，所以失败重试要重新调用它。 */
+function scheduleTrafficFlush() {
+  if (trafficTimer) return
+  trafficTimer = setTimeout(() => {
+    trafficTimer = null
+    flushTraffic().catch(() => {})
+  }, TRAFFIC_FLUSH_MS)
 }
 
 async function flushTraffic() {
@@ -5342,6 +5410,10 @@ async function flushTraffic() {
       }
       trafficBuffer.set(offerId, current)
     }
+    // 触发本次刷新的那个定时器在回调里已经把自己置 null 了：这里必须自己重挂，
+    // 否则「这之后没有新请求」时这批计数就永远躺在内存里（对比 flushRouting 的
+    // 重挂逻辑）。有请求时 scheduleTrafficFlush 会把这段等待重新利用起来。
+    scheduleTrafficFlush()
   }
 }
 
@@ -5654,10 +5726,31 @@ async function forwardToUpstream({
     ttftMs = Date.now() - startedAt
   }
 
+  /**
+   * 等一次 drain，但客户端断开时必须立刻返回。
+   *
+   * 之前是 `if (!res.write(chunk)) await once(res, 'drain')`：客户端在缓冲区满之后
+   * 直接关连接时，只有 'close' 会来，'drain' 永远不会来——协程连同上游 reader
+   * 一起永久挂住（这一单的路由日志/用量/流量计数全都不再写，socket 也一直占着）。
+   * 这里三方竞速：drain = 继续，close / error = 客户端已走，抛错交给上层收尾。
+   *
+   * 注意要主动 abort 掉「竞速里输掉的那两个 once」：否则每遇到一次背压就多留两个
+   * 监听器，长流会一路涨到 MaxListenersExceededWarning。
+   */
+  const waitDrainOrGone = () => {
+    const ac = new AbortController()
+    const waits = ['drain', 'close', 'error'].map((event) => once(res, event, { signal: ac.signal }))
+    // 输掉的那两个 once 会在 abort 时 reject（AbortError），先各自吞掉
+    for (const wait of waits) wait.catch(() => {})
+    return Promise.race(waits).finally(() => ac.abort())
+  }
+
   const push = async (chunk) => {
     // 客户端已经断开时 res.write 会静默失败，drain 也不会再来——直接抛，让上层收尾
     if (res.destroyed || res.writableEnded) throw new Error('客户端已断开')
-    if (!res.write(chunk)) await once(res, 'drain')
+    if (res.write(chunk)) return
+    await waitDrainOrGone()
+    if (res.destroyed || res.writableEnded) throw new Error('客户端已断开')
   }
 
   /**
@@ -5757,7 +5850,12 @@ async function forwardToUpstream({
         if (parsed?.error) {
           await reader.cancel().catch(() => {})
           cleanup()
-          if (writer) {
+          // 写出器必须**有** fail 才调用：这里原来是无条件 writer.fail(...)，
+          // 而 Anthropic / Gemini 的写出器当时并没有这个方法——一旦上游在提交后
+          // 带内报错，网关自己抛 TypeError，客户端拿不到任何失败事件。
+          // 现在三方（Anthropic / Gemini / Responses）都实现了 fail；这里仍用
+          // writer?.fail 守卫，缺实现的写出器退回「把原始错误帧照转」。
+          if (writer?.fail) {
             await startWriter()
             try {
               for (const frame of writer.fail(parsed.error.message || '上游返回 error')) await push(frame)
@@ -5904,6 +6002,8 @@ async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFr
 
   // 月度 token 上限（可选，Key 上配置）。「本月」按用户本地时区归属——
   // 用 UTC 月的话，东八区月底最后 8 小时的用量会算进下个月的额度
+  // used 是**计费口径的总量**（含缓存读/写，见 usage.tokensUsedByKey 的注释）：
+  // 拿净值比限额会让重度命中缓存的 Key 用不到上限的十分之一就被判够用。
   if (keyRecord?.monthlyTokenLimit) {
     const monthStart = localMonthStart()
     const used = await tokensUsedByKey(keyRecord.id, monthStart)
@@ -5924,7 +6024,8 @@ async function handleChatCompletions(req, res, db, keyRecord, options = {}, isFr
   // 免费池只在自己的供给里选；付费池永远看不到免费项。
   // 默认两边互不回落（免费用不了就明确报错，别偷偷扣钱），
   // 只有 settings.allowPaidFallback 显式打开时才允许「免费不够用 → 付费顶上」。
-  const split = splitOffers(inv.routeableOffers(db), benchmarks)
+  // 免费池不吃忽略模型名单——口径收在 splitGatewayPools 里（见其注释）。
+  const split = splitGatewayPools(db, benchmarks)
   const manualOrder = db.manualOrder?.[inv.normalizeModelKey(model)] || null
   const pick = (offers) =>
     selectCandidates({
@@ -6339,7 +6440,8 @@ async function handleCountTokens(req, res, protocol, route = {}) {
 async function gatewayModelRows(db, isFreeEntry) {
   const scores = scoresFor(db)
   const benchmarks = await bench.readBenchmarks()
-  const split = splitOffers(inv.routeableOffers(db), benchmarks)
+  // 与 chat 路径同一份拆分：免费池不过滤忽略模型（口径见 splitGatewayPools）
+  const split = splitGatewayPools(db, benchmarks)
   const shape = (m, ownedBy, prefix = '') => ({
     id: `${prefix}${m.id}`,
     object: 'model',

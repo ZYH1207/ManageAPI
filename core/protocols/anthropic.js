@@ -454,6 +454,31 @@ export function createWriter({ model, stream, inputTokensHint = 0 }) {
       return frames
     },
 
+    /**
+     * 已经提交响应头之后上游在带内报错 / 流被掐断：给客户端一个明确的 error 事件。
+     *
+     * Anthropic 的流式协议里错误就是在流中间发一条 `event: error`
+     * （`{type:"error", error:{type, message}}`），客户端据此判定这一轮失败；
+     * 什么都不发、让 SSE 静默结束，Claude Code 这类客户端会一直等 message_stop。
+     * 之前这里根本没有 fail()，网关在 5763 行无条件调用它，直接抛 TypeError。
+     */
+    fail(reason) {
+      const frames = []
+      // 还没发过 message_start 的话先补上：有些 SDK 只接受「message_start 之后」
+      // 的 error 事件，孤零零一条 error 会被当成协议错误
+      if (!started) frames.push(...startEvent())
+      frames.push(
+        sse('error', {
+          type: 'error',
+          error: {
+            type: 'api_error',
+            message: String(reason || '上游流中断'),
+          },
+        })
+      )
+      return frames
+    },
+
     /** 非流式：OpenAI 的完整响应 → Anthropic message。 */
     renderJson(payload) {
       const choice = payload?.choices?.[0] ?? {}

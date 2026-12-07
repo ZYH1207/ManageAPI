@@ -11,7 +11,7 @@
  * 文件存在 ~/.manage-api/benchmark.json，可手工编辑。
  */
 import { join } from 'node:path'
-import { readFile, mkdir } from 'node:fs/promises'
+import { readFile, mkdir, stat } from 'node:fs/promises'
 import { dataDir } from './store.js'
 import { writeJsonAtomic } from './fsx.js'
 import { resolveReference } from './model-prices.js'
@@ -32,19 +32,48 @@ const SEED = {
   'deepseek-chat': { display: 'DeepSeek Chat', in: 0.27, out: 1.1, currency: 'USD', source: 'seed' },
 }
 
+/**
+ * 基准价表的读缓存：{ key, table }。
+ *
+ * 为什么要有：网关每个请求都会调 readBenchmarks()（选站算价要用），而之前
+ * 每次都是 readFile + JSON.parse。基准价表随同步导入能涨到几百条，热路径上
+ * 白白多一次读盘 + 解析。用 mtime + size 判断文件有没有被换过——和我们自己的
+ * 写入（writeBenchmarks）以及用户手工编辑 benchmark.json 都能对上；
+ * 同进程内的写入另外显式失效一次，避免「同一毫秒内改价、长度还一样」这种
+ * mtime+size 看不出来的情况。
+ */
+let benchCache = { key: null, table: null }
+
 export async function readBenchmarks() {
   const p = filePath()
   try {
+    const info = await stat(p)
+    const key = `${p}:${info.mtimeMs}:${info.size}`
+    if (benchCache.table && benchCache.key === key) return benchCache.table
     const raw = JSON.parse(await readFile(p, 'utf8'))
-    return raw && typeof raw === 'object' ? raw : { ...SEED }
+    // 文件存在但不是对象（手改成数组/字符串）：保持原有行为，回退种子价
+    const table = raw && typeof raw === 'object' ? raw : { ...SEED }
+    benchCache = { key, table }
+    return table
   } catch {
+    // 文件不存在（新装）/ 解析失败：保持原有行为——回退内置种子价，不进缓存
+    benchCache = { key: null, table: null }
     return { ...SEED }
   }
 }
 
+/**
+ * 注意：readBenchmarks 返回的是**缓存对象本身**（与 store.readDbCached 同一约定），
+ * 调用方只读。要改基准价一律走 mutateBenchmarks / setBenchmark 等写接口，
+ * 它们会在写盘前后失效缓存，不会把「没落盘的表」留在内存里。
+ */
 export async function writeBenchmarks(table) {
   await mkdir(dataDir(), { recursive: true })
+  // 写入前先失效：写失败时也不能让旧缓存（或已被 mutate 改过的同一对象）继续当权威
+  benchCache = { key: null, table: null }
   await writeJsonAtomic(filePath(), table, 2)
+  // 写成功后同样失效：下一次读按新的 mtime+size 重新登记
+  benchCache = { key: null, table: null }
   return table
 }
 
