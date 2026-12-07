@@ -1878,6 +1878,10 @@ Object.assign(EN, {
   '应用中…': 'Applying…',
   '可用渠道': 'available channels',
   '模型广场': 'model plaza',
+  // 带书名号的写法（分组弹窗「数据来自「可用渠道」」）：t() 只做整串匹配，
+  // 带不带书名号是两个 key，不能指望 normalize 吃掉
+  '「可用渠道」': '“available channels”',
+  '「模型广场」': '“model plaza”',
 
   // 探针折叠详情
   '质量怎么算出来的': 'How quality is computed',
@@ -1927,7 +1931,7 @@ Object.assign(EN, {
   '没判出来': 'Not determined',
   '页面数字即人民币': 'page numbers are CNY',
   '中位误差': 'median error',
-  ' · {n} 个模型 · 中位误差 {err}': ' · {n} models · median error {err}',
+  '· {n} 个模型 · 中位误差 {err}': ' · {n} models · median error {err}',
   '{cny} 票 ¥ / {usd} 票 $ · 中位误差 {err}': '{cny} votes ¥ / {usd} votes $ · median error {err}',
   '复核偏差 {n}%（站点可能改了标价方式）':
     'Recheck drift {n}% (the site may have changed how it lists prices)',
@@ -2015,6 +2019,9 @@ Object.assign(EN, {
   '没有可匹配的新模型（可能都已存在或不在内置列表里）':
     'No new models to match (they may already exist or not be in the built-in list)',
   '内置': 'Built-in',
+  '还没有可探测的模型': 'No models to probe yet',
+  '先在「站点」里同步模型列表，并加一个 Key。':
+    'Sync the model list on the Sites page and add a key first.',
   '参考价 · {source}': 'Reference · {source}',
   '从站导入 · {name}': 'Imported from {name}',
 })

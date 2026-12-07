@@ -4689,16 +4689,24 @@ function probeDetailHtml(score) {
     </div>`
 }
 
+/**
+ * 探针页空态：没有任何「站点 + 模型」可探测时。
+ * 以前这里引用了只存在于比价/决策页的 filterText，且空态用的是 decision 的搜索空态；
+ * 探针页没有搜索框，空态应该是「没东西可测」而不是「搜不到」。
+ */
+function probesEmptyHtml() {
+  return `<div class="empty">
+    <h3>${t('还没有可探测的模型')}</h3>
+    <p>${t('先在「站点」里同步模型列表，并加一个 Key。')}</p>
+  </div>`
+}
+
 function renderProbes() {
   const view = $('#view-probes')
   const providersWithOffers = state.providers.filter((p) => state.offers.some((o) => o.providerId === p.id))
 
   if (providersWithOffers.length === 0) {
-    view.innerHTML = `
-      <div class="empty">
-        <h3>还没有可探测的模型</h3>
-        <p>先在「站点」里同步模型列表，并加一个 Key。</p>
-      </div>`
+    view.innerHTML = probesEmptyHtml()
     return
   }
 
@@ -4801,7 +4809,7 @@ function renderProbes() {
       指纹 100% 表示每次都精确返回了要求的内容，低于这个值说明上游可能把请求转给了别的模型。
       截断一栏是「没被截断」的比例，计费一栏是「用量正常」的比例。
     </p>
-    ${blocks || (filterText ? searchEmptyHtml('decision') : '')}`
+    ${blocks || probesEmptyHtml()}`
 }
 
 // --------------------------------------------------------------- 网关视图
@@ -6345,9 +6353,11 @@ document.addEventListener('click', (event) => {
     return
   }
   if (!bar.classList.contains('is-more-open')) return
-  // 菜单里的按钮点完就收起（语言子菜单自己管开关，不跟着收）
-  if (event.target.closest('#topbar-actions') && !event.target.closest('.lang-wrap')) closeTopbarMore()
-  else if (!event.target.closest('#topbar-actions')) closeTopbarMore()
+  // 语言子菜单和通知面板自己管开关，不能跟着菜单一起收：
+  // 通知面板（按钮 + 面板）在 #topbar-actions 里，菜单一收父容器就 display:none，
+  // 点了通知等于什么都没发生（面板虽然 hidden=false 但看不到）。
+  if (event.target.closest('.lang-wrap') || event.target.closest('.notify-wrap')) return
+  closeTopbarMore()
 })
 
 // ------------------------------------------------------------ 弹窗可访问性
@@ -8331,6 +8341,31 @@ function clearDecisionDropMarks() {
     .forEach((node) => node.classList.remove('dragging', 'drop-before', 'drop-after'))
 }
 
+/**
+ * 拖拽靠边自动滚。
+ *
+ * 表格现在有自己的纵向滚动（.table-wrap 加了 max-height，为了表头吸顶），
+ * 只滚 .content 的话，行拖到表格可视区边缘就停住，够不到表格下方那些行。
+ * 这里先滚「还能滚的内层容器」，内层到底了再滚页面。
+ */
+function autoScrollWhileDragging(event, container) {
+  const EDGE = 72
+  const STEP = 18
+  const scrollers = []
+  if (container && container.scrollHeight > container.clientHeight + 1) scrollers.push(container)
+  const page = $('.content')
+  if (page) scrollers.push(page)
+  for (const el of scrollers) {
+    const box = el.getBoundingClientRect()
+    const before = el.scrollTop
+    if (event.clientY < box.top + EDGE) el.scrollTop = Math.max(0, before - STEP)
+    else if (event.clientY > box.bottom - EDGE) {
+      el.scrollTop = Math.min(el.scrollHeight - el.clientHeight, before + STEP)
+    }
+    if (el.scrollTop !== before) return
+  }
+}
+
 document.addEventListener('dragstart', (event) => {
   const handle = event.target.closest?.('.dec-grip')
   if (!handle) return
@@ -8361,14 +8396,9 @@ document.addEventListener('dragover', (event) => {
   row.classList.add(after ? 'drop-after' : 'drop-before')
   // clear 连正在拖的那行一起擦了，补回来
   container.querySelector(`tr[data-offer="${CSS.escape(dragDecisionOffer)}"]`)?.classList.add('dragging')
-  // 靠上下边自动滚：这几张表常比一屏长，不自己滚就只能拖到相邻两行
-  const scroller = document.querySelector('.content')
-  if (scroller) {
-    const area = scroller.getBoundingClientRect()
-    const edge = 72
-    if (event.clientY < area.top + edge) scroller.scrollTop -= 18
-    else if (event.clientY > area.bottom - edge) scroller.scrollTop += 18
-  }
+  // 靠上下边自动滚：这几张表常比一屏长，而且表格自己有纵向滚动（表头吸顶），
+  // 不自己滚就只能拖到相邻两行
+  autoScrollWhileDragging(event, container)
 })
 
 document.addEventListener('drop', async (event) => {
