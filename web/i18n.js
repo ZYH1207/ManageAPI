@@ -1842,3 +1842,179 @@ Object.assign(EN, {
   '显示其余 {n} 条（未匹配本地供给）': 'Show {n} more (not referenced by local supplies)',
   '收起，只看与本地供给相关的 {n} 条': 'Collapse — show only the {n} referenced by local supplies',
 })
+
+// ---------------------------------------------------------------- L2 补漏
+// 弹窗、折叠详情、同步报告这些「要点开才看得见」的文案不会出现在
+// check-i18n-leaks 的可见页扫描里，但英文界面下点开就是中文，所以逐条补上。
+Object.assign(EN, {
+  // 页面标题（<head> 里的 <title>，translateDom 只走 body）
+  'ManageAPI · 个人专属API网关': 'ManageAPI · Personal API gateway',
+  '更多': 'More',
+  '人民币': 'Chinese yuan',
+  '美元': 'US dollar',
+
+  // 登录弹窗
+  '用站点后台的账号密码登录，工具会自动获取并续期令牌（Sub2API / OneAPI / NewAPI 自动识别）。凭据加密存在本机，不上传。':
+    'Sign in with the site account. The tool fetches and renews the token automatically (Sub2API / OneAPI / NewAPI are detected). Credentials are encrypted locally and never uploaded.',
+  '账号（邮箱或用户名）': 'Account (email or username)',
+  '密码': 'Password',
+  '登录': 'Sign in',
+
+  // 分组选择弹窗
+  '正在从站点读取分组和倍率…': 'Reading groups and ratios from the site…',
+  '这把 Key': 'this key',
+  '（该站共 {n} 把）': ' ({n} keys on this site)',
+  '共 {n} 个分组，数据来自{source}。': '{n} groups, from {source}.',
+  '下面选的分组只作用于 {keys}，不会动其它 Key。':
+    'The group you pick below only applies to {keys}; other keys are untouched.',
+  '选你实际买的那个，倍率会立刻填到这把 Key 对应的模型上，比价和决策页同步更新。':
+    'Pick the group you actually bought. Its ratio is applied to this key’s models right away and shows up in pricing and decisions.',
+  '这个站没公布倍率，只能填绝对价。选完会按原价填入。':
+    'This site publishes no ratios, so only absolute prices work. Your pick is filled in at list price.',
+  '这个站的「{source}」里没有分组信息，只能手动填倍率或单价。':
+    'This site’s {source} has no group info, so enter a ratio or unit price by hand.',
+  '读不到也不影响用：可以在下面手动填倍率，或者在「基准价」页直接填价格。':
+    'You can still use it: enter a ratio below by hand, or fill prices directly on the Benchmark page.',
+  '应用中…': 'Applying…',
+  '可用渠道': 'available channels',
+  '模型广场': 'model plaza',
+
+  // 探针折叠详情
+  '质量怎么算出来的': 'How quality is computed',
+  '还没探测过，点右侧「探测」跑一次。': 'Not probed yet — click “Probe” on the right to run one.',
+  '= 还没有完整性证据': '= no integrity evidence yet',
+  '（没测到的项不参与）': ' (untested items excluded)',
+  '指纹不符：要求精确输出固定内容，返回的不是——模型可能被掉包':
+    'Fingerprint mismatch: asked for an exact fixed output and got something else — the model may have been swapped',
+  '输出被截断：要求数到 120 没数完，上游压低了 max_tokens':
+    'Output truncated: asked to count to 120 and it stopped early — upstream capped max_tokens',
+  '计费异常：扣掉缓存命中后，上报的输入 token 仍远超实际请求规模':
+    'Billing anomaly: even after removing cache hits, reported input tokens far exceed the request size',
+  '固定开销约 {n} token：上报值含缓存部分，这段按缓存价计费，不算多收钱':
+    'Fixed overhead ~{n} tokens: the reported count includes the cached part, billed at the cache rate, so it is not overcharging',
+  '缓存数据可疑：命中量超过 prompt，或几乎全命中——可能被用来掩盖计费':
+    'Suspicious cache numbers: hits exceed the prompt or nearly everything hits — possibly used to hide billing',
+  '可用率过低（{pct}）': 'Uptime too low ({pct})',
+  '评分已过期：超过有效期没重新探测': 'Score expired: not re-probed within the TTL',
+  '= 探针 {probe} 次 + 真实流量 {traffic} 次的成功率':
+    '= success rate over {probe} probes + {traffic} real requests',
+  '通过率按 (通过+1)/(样本+1) 平滑：样本少时一次异常只轻微降权，判「结果可疑」另有更严的原始证据规则':
+    'Pass rate is smoothed as (pass+1)/(samples+1): with few samples one failure barely moves it; flagging “suspicious” uses stricter raw evidence rules',
+  '真实响应抽样 {n} 次': 'Real responses sampled: {n}',
+  '异常 {detail}': 'anomalies {detail}',
+  '样本不足，暂不判定': 'too few samples to judge',
+  '（空回答 / 计费虚报）': ' (empty replies / inflated billing)',
+  '= 可用率 × 完整性，低于 0.8 就不参与路由':
+    '= uptime × integrity; below 0.8 it is not routed',
+  '证据 {n} 个样本': 'Evidence: {n} samples',
+  '（探针 {probe} + 真实调用 {traffic}）· 最近一次 {at} · 置信度 {conf}':
+    '(probes {probe} + real calls {traffic}) · latest {at} · confidence {conf}',
+  '最近一次探测的证据': 'Evidence from the latest probe',
+  '模型自述：{claim}（仅供参考——模型经常认错自己，不能当作掉包证据）':
+    'Model self-identification: {claim} (for reference only — models often get this wrong, so it is not evidence of substitution)',
+  '缓存：{text}': 'Cache: {text}',
+  '错误：{msg}': 'Error: {msg}',
+
+  // 同步报告行标签与取值
+  '标价币种': 'List currency',
+  '按充值比例判的': 'From the top-up ratio',
+  '按「成交价 ÷ 基准价 = 站点倍率」反推的': 'Backed out from price ÷ benchmark = site ratio',
+  '站点自己在设置里声明的': 'Declared by the site in its settings',
+  '按价格页上的货币符号': 'From the currency symbol on the price page',
+  '按官方价比例（旁证）': 'From the official price ratio (corroborating)',
+  '你手动设置的': 'Set by you',
+  '沿用原值': 'Kept the previous value',
+  '没判出来': 'Not determined',
+  '页面数字即人民币': 'page numbers are CNY',
+  '中位误差': 'median error',
+  ' · {n} 个模型 · 中位误差 {err}': ' · {n} models · median error {err}',
+  '{cny} 票 ¥ / {usd} 票 $ · 中位误差 {err}': '{cny} votes ¥ / {usd} votes $ · median error {err}',
+  '复核偏差 {n}%（站点可能改了标价方式）':
+    'Recheck drift {n}% (the site may have changed how it lists prices)',
+  '本次由': 'changed from',
+  '改为': 'to',
+  '，价格已按新币种重算': ', prices recalculated in the new currency',
+  '提示': 'Notes',
+  '没读到的': 'Not read',
+  '未命名': 'Unnamed',
+  '还没跑过完整同步': 'No full sync yet',
+  '改过的分组': 'Renamed groups',
+  '没认领的分组': 'Unclaimed groups',
+  '合并重复行': 'Merged duplicates',
+  '空': 'empty',
+  '峰谷': 'Peak/off-peak',
+  '读价可疑': 'Suspicious prices',
+  '待补价': 'Missing prices',
+  '与基准价不一致': 'Differs from benchmark',
+
+  // 监控 / 用量 / 空态与 toast
+  '监控数据读取失败': 'Could not read monitoring data',
+  '站点卡片、余额与同步记录': 'Site cards, balances and sync history',
+  '监控会定时读每个站的余额、倍率与公告。先添加一个站点开始。':
+    'Monitoring reads each site’s balance, ratios and announcements on a schedule. Add a site to start.',
+  '连不上本地服务': 'Cannot reach the local service',
+  '请确认 daemon 还在运行：': 'Make sure the daemon is still running:',
+  '没有匹配的模型，清除搜索再看看': 'No matching models — clear the search to see them all',
+  '清除搜索': 'Clear search',
+  '最近 {n} 天 · {req} 次请求 · {tok} token': 'Last {n} days · {req} requests · {tok} tokens',
+
+  // 基准价页
+  '缺输出价，综合成本会偏低': 'No output price — blended cost will read low',
+  '入': 'in',
+  '出': 'out',
+  '空闲时段输入价（如 DeepSeek 半价时段），没有就留空':
+    'Off-peak input price (e.g. DeepSeek off-peak); leave empty if none',
+  '空闲时段输出价': 'Off-peak output price',
+  '{n} 条与本地供给相关 · 共 {total} 条': '{n} related to local supplies · {total} total',
+  '共 {n} 条': '{n} total',
+})
+
+// L2 补漏（二）：toast / confirm / 平台卡片与成本口径
+Object.assign(EN, {
+  '这个平台支持自动连接，额度等连上后从平台读':
+    'This platform supports automatic connection; quota is read from it once connected',
+  '已打开诊断信息，手动复制一下': 'Diagnostics opened — copy the text manually',
+  '已标为免费，去「免费」页看看': 'Marked as free — check the Free page',
+  '免费页还没有可探测的模型': 'No probeable models on the Free page yet',
+  '先把站点登录接口返回的内容贴进来': 'Paste the site login response first',
+  'API 端点已保存': 'API endpoint saved',
+  '已经是第一页了，没有上一页可以放': 'Already on the first page',
+  '已经是最后一页了，没有下一页可以放': 'Already on the last page',
+  '这个平台': 'this platform',
+  '主账号': 'Primary account',
+  '已启用': 'Enabled',
+  '已停用': 'Disabled',
+  '网关已开启': 'Gateway is on',
+  '未知系别': 'Unknown vendor type',
+  '刷新令牌': 'Refresh token',
+  '账号密码': 'Account password',
+  '实测中…': 'Measuring…',
+  '成本口径 = ×{u}：{why}': 'Billing unit = ×{u}: {why}',
+  '没测出来：{why}': 'Could not measure: {why}',
+  '未知原因': 'unknown reason',
+  '实测失败：{err}': 'Measurement failed: {err}',
+  '指纹异常': 'Fingerprint anomaly',
+  '输出被截断': 'Output truncated',
+  '探测完成：一切正常': 'Probe finished: all normal',
+  '「{group}」已应用{rate}，价格本来就是这个数，没有需要重算的行':
+    'Applied “{group}”{rate} — prices were already at that level, nothing to recalculate',
+  '「{group}」已应用{rate}，{n} 个模型重算了价{miss}':
+    'Applied “{group}”{rate} — recalculated {n} models{miss}',
+  '在基准价页把缺的谷价补上': 'Fill the missing off-peak prices on the Benchmark page',
+  '在站点卡上点「分组与价格」即可看单价、改价':
+    'Open “Groups & prices” on the site card to see and edit unit prices',
+  '已清除手填价：{model}': 'Cleared the manual price for {model}',
+  '删除这个 Key？': 'Delete this key?',
+  '删除这个账号？它的额度流水会一起删掉。': 'Delete this account? Its quota history is deleted too.',
+  '导出内容会包含完整 API Key，确认？ 取消则导出脱敏版本。':
+    'The export will contain full API keys. Continue? Cancel exports a redacted version instead.',
+  '自动探测已关闭': 'Auto-probing is off',
+  '已取消这个模型的配额': 'Quota cleared for this model',
+  '站点单价已清空（按默认汇率折算）': 'Site unit price cleared (converted at the default rate)',
+  '站点单价已保存': 'Site unit price saved',
+  '没有可匹配的新模型（可能都已存在或不在内置列表里）':
+    'No new models to match (they may already exist or not be in the built-in list)',
+  '内置': 'Built-in',
+  '参考价 · {source}': 'Reference · {source}',
+  '从站导入 · {name}': 'Imported from {name}',
+})
