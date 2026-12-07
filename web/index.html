@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ManageAPI · 个人专属API网关</title>
+  <!-- 内联 favicon：否则浏览器会请求 /favicon.ico，控制台每页一条 404 -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230f766e'/%3E%3Cpath d='M12 5l7 3.5v7L12 19l-7-3.5v-7L12 5z' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -22,39 +24,39 @@
       </div>
 
       <nav class="nav" id="nav">
-        <button data-tab="overview" class="active">
+        <button data-tab="overview" class="active" title="概览" aria-label="概览">
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="概览">概览</span><span class="nav-desc" data-i18n="状态与排名">状态与排名</span></span>
         </button>
-        <button data-tab="monitor">
+        <button data-tab="monitor" title="站点" aria-label="站点">
           <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><polyline points="7 14 11 8 15 12 20 4"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="站点">站点</span><span class="nav-desc" data-i18n="余额与分组">余额与分组</span></span>
         </button>
-        <button data-tab="free">
+        <button data-tab="free" title="免费" aria-label="免费">
           <svg viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="免费">免费</span><span class="nav-desc" data-i18n="额度与积分">额度与积分</span></span>
         </button>
-        <button data-tab="pricing">
+        <button data-tab="pricing" title="比价" aria-label="比价">
           <svg viewBox="0 0 24 24"><line x1="6" y1="20" x2="6" y2="13"/><line x1="12" y1="20" x2="12" y2="6"/><line x1="18" y1="20" x2="18" y2="10"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="比价">比价</span><span class="nav-desc" data-i18n="同一模型对比">同一模型对比</span></span>
         </button>
-        <button data-tab="decision">
+        <button data-tab="decision" title="智能决策" aria-label="智能决策">
           <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="智能决策">智能决策</span><span class="nav-desc" data-i18n="选站与手动调整">选站与手动调整</span></span>
         </button>
-        <button data-tab="probes">
+        <button data-tab="probes" title="探针" aria-label="探针">
           <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="探针">探针</span><span class="nav-desc" data-i18n="检测是否偷工">检测是否偷工</span></span>
         </button>
-        <button data-tab="gateway">
+        <button data-tab="gateway" title="网关" aria-label="网关">
           <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="网关">网关</span><span class="nav-desc" data-i18n="一个入口接管">一个入口接管</span></span>
         </button>
-        <button data-tab="usage">
+        <button data-tab="usage" title="用量" aria-label="用量">
           <svg viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="用量">用量</span><span class="nav-desc" data-i18n="消耗统计">消耗统计</span></span>
         </button>
-        <button data-tab="benchmark">
+        <button data-tab="benchmark" title="基准价" aria-label="基准价">
           <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
           <span class="nav-text"><span class="nav-title" data-i18n="基准价">基准价</span><span class="nav-desc" data-i18n="官方价参照">官方价参照</span></span>
         </button>
@@ -83,18 +85,20 @@
           <span id="page-sub" class="topbar-sub"></span>
         </div>
         <div class="topbar-right">
-          <button id="ignore-btn" class="top-btn ignore-btn" type="button" data-act="ignored-models" title="忽略模型：全局生效，不参与比价、决策、路由和探针" data-i18n-title="忽略模型：全局生效，不参与比价、决策、路由和探针">
+          <div class="topbar-actions" id="topbar-actions">
+          <button id="ignore-btn" class="top-btn ignore-btn" type="button" data-act="ignored-models" title="忽略模型：全局生效，不参与比价、决策、路由和探针" aria-label="忽略模型" data-i18n-title="忽略模型：全局生效，不参与比价、决策、路由和探针" data-i18n-aria-label="忽略模型">
             <span class="ignore-icon" id="ignore-icon"></span>
             <span data-i18n="忽略模型">忽略模型</span>
             <span id="ignore-count" class="ignore-count" hidden></span>
           </button>
-          <button class="top-btn" type="button" data-act="show-help">
+          <button class="top-btn" type="button" data-act="show-help" title="文档" aria-label="文档" data-i18n-title="文档" data-i18n-aria-label="文档">
             <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 18.5V5.5"/><path d="M8 7h8"/></svg>
             <span data-i18n="文档">文档</span>
           </button>
           <div class="notify-wrap">
             <button id="notify-btn" class="notify-btn" type="button" aria-label="通知" data-i18n-title="通知">
               <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="notify-label" data-i18n="通知">通知</span>
               <span id="notify-dot" class="notify-dot" hidden></span>
             </button>
             <div id="notify-panel" class="notify-panel" hidden>
@@ -114,8 +118,8 @@
             <span data-i18n="自动刷新">自动刷新</span>
           </button>
           <div class="cur-switch" id="cur-switch" role="group" aria-label="显示币种">
-            <button type="button" data-act="set-currency" data-cur="CNY" aria-pressed="false">¥ CNY</button>
-            <button type="button" data-act="set-currency" data-cur="USD" aria-pressed="true">$ USD</button>
+            <button type="button" data-act="set-currency" data-cur="CNY" aria-pressed="false" title="人民币" aria-label="人民币">¥ CNY</button>
+            <button type="button" data-act="set-currency" data-cur="USD" aria-pressed="true" title="美元" aria-label="美元">$ USD</button>
           </div>
           <div class="lang-wrap">
             <button id="lang-btn" class="lang-btn" type="button" title="切换语言" aria-label="切换语言" data-i18n-title="切换语言">
@@ -135,6 +139,12 @@
             </div>
           </div>
           <div id="topbar-badges" style="display:flex;gap:8px"></div>
+          </div>
+          <button id="topbar-more-btn" class="topbar-more-btn" type="button" data-act="toggle-topbar-more"
+            aria-expanded="false" aria-controls="topbar-actions" title="更多" aria-label="更多" data-i18n-title="更多" data-i18n-aria-label="更多">
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+            <span data-i18n="更多">更多</span>
+          </button>
         </div>
       </header>
 
@@ -1211,13 +1221,13 @@
     </main>
   </div>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <div id="help-modal" class="modal" hidden>
+  <div id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-help"></div>
-    <div class="modal-panel help-panel">
+    <div class="modal-panel help-panel" tabindex="-1">
       <div class="modal-head">
-        <h3>使用说明</h3>
+        <h3 id="help-modal-title">使用说明</h3>
         <div style="display:flex;gap:8px;align-items:center">
           <a class="ghost-btn" href="/#help" target="_blank" rel="noopener" data-i18n="在新页面打开">在新页面打开</a>
           <button class="ghost" data-act="close-help">关闭</button>
@@ -1230,11 +1240,11 @@
     </div>
   </div>
 
-  <div id="contact-modal" class="modal" hidden>
+  <div id="contact-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="contact-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-contact"></div>
-    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(560px,calc(100vw - 40px))">
       <div class="modal-head">
-        <h3>联系我们</h3>
+        <h3 id="contact-modal-title">联系我们</h3>
         <button class="ghost" data-act="close-contact">关闭</button>
       </div>
       <div class="modal-body">
@@ -1257,31 +1267,31 @@
     </div>
   </div>
 
-  <div id="group-modal" class="modal" hidden>
+  <div id="group-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-group-modal"></div>
-    <div class="modal-panel" style="width:min(620px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(620px,calc(100vw - 40px))">
       <div class="modal-head">
-        <h3>选择分组</h3>
+        <h3 id="group-modal-title">选择分组</h3>
         <button class="ghost" data-act="close-group-modal">关闭</button>
       </div>
       <div class="modal-body" id="group-modal-body"></div>
     </div>
   </div>
 
-  <div id="pf-accounts-modal" class="modal" hidden>
+  <div id="pf-accounts-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pf-accounts-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-pf-accounts"></div>
-    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(560px,calc(100vw - 40px))">
       <div class="modal-head">
-        <h3>账号</h3>
+        <h3 id="pf-accounts-modal-title">账号</h3>
         <button class="ghost" data-act="close-pf-accounts">关闭</button>
       </div>
       <div class="modal-body" id="pf-accounts-body"></div>
     </div>
   </div>
 
-  <div id="prov-modal" class="modal" hidden>
+  <div id="prov-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="prov-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-prov-panel"></div>
-    <div class="modal-panel" style="width:min(760px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(760px,calc(100vw - 40px))">
       <div class="modal-head">
         <h3 id="prov-modal-title">站点</h3>
         <button class="ghost" data-act="close-prov-panel">关闭</button>
@@ -1290,9 +1300,9 @@
     </div>
   </div>
 
-  <div id="login-modal" class="modal" hidden>
+  <div id="login-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-login"></div>
-    <div class="modal-panel" style="width:min(420px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(420px,calc(100vw - 40px))">
       <div class="modal-head">
         <h3 id="login-modal-title">账号登录</h3>
         <button class="ghost" data-act="close-login">关闭</button>
@@ -1335,11 +1345,11 @@
     </div>
   </div>
 
-  <div id="add-provider-modal" class="modal" hidden>
+  <div id="add-provider-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="add-provider-modal-title" hidden>
     <div class="modal-backdrop" data-act="close-add-provider"></div>
-    <div class="modal-panel" style="width:min(680px,calc(100vw - 40px))">
+    <div class="modal-panel" tabindex="-1" style="width:min(680px,calc(100vw - 40px))">
       <div class="modal-head">
-        <h3>新增站点</h3>
+        <h3 id="add-provider-modal-title">新增站点</h3>
         <button class="ghost" data-act="close-add-provider">关闭</button>
       </div>
       <div class="modal-body" id="add-provider-body"></div>

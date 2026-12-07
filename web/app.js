@@ -9,7 +9,11 @@ const $ = (sel, root = document) => root.querySelector(sel)
 document.documentElement.dataset.lang = getLang()
 
 let state = null
-let activeTab = 'providers'
+// 首屏默认页必须和 index.html 的初始状态一致（概览可见、导航高亮概览）：
+// 以前这里写 providers、启动时又 setTab('monitor')，HTML 先显示概览再被切走，会闪一下。
+let activeTab = 'overview'
+/** 非当前页的视图已经过期，切过去时再重画（render 不再一次画九页） */
+const dirtyTabs = new Set()
 // 自动刷新：默认开，本地记住开关。轮询间隔 15s，页面在后台时暂停
 const AUTOREFRESH_MS = 15000
 const AUTOREFRESH_KEY = 'manageapi.autorefresh'
@@ -508,16 +512,72 @@ function openHelpModal() {
   if (modal) modal.hidden = false
 }
 
+const RENDERERS = {
+  overview: renderOverview,
+  monitor: renderMonitor,
+  free: renderFree,
+  pricing: renderPricing,
+  decision: renderDecision,
+  probes: renderProbes,
+  gateway: renderGateway,
+  usage: renderUsage,
+  benchmark: renderBenchmark,
+}
+
+/**
+ * 焦点恢复用的稳定标识。
+ *
+ * render() 会重建整块 innerHTML，被点的按钮/链接随之从 DOM 里消失，焦点掉回 body，
+ * 键盘用户（和刚点完自动刷新的人）就得重新 Tab 一遍。这里只认「重绘后还能找到同一个节点」
+ * 的属性；同一个属性值有多个节点时记下序号。找不到就不恢复——不强行把焦点塞回 body。
+ */
+const FOCUS_ATTRS = [
+  'id', 'data-act', 'data-tab', 'data-chart-site', 'data-monitor-provider', 'data-provider',
+  'data-overview-spend', 'data-overview-token', 'data-overview-days', 'data-monitor-days',
+  'data-cur', 'data-lang', 'data-site', 'data-page', 'data-pane', 'data-panel', 'data-pick-group',
+  'data-board', 'data-window', 'data-pick',
+]
+
+function focusSignature(el) {
+  if (!el || el === document.body || !el.isConnected) return null
+  if (typeof el.getAttribute !== 'function') return null
+  for (const attr of FOCUS_ATTRS) {
+    const value = el.getAttribute(attr)
+    if (!value) continue
+    const sel = `[${attr}="${String(value).replace(/["\\]/g, '\\$&')}"]`
+    const all = [...document.querySelectorAll(sel)]
+    if (!all.length) continue
+    return { sel, index: Math.max(0, all.indexOf(el)) }
+  }
+  return null
+}
+
+function restoreFocus(signature) {
+  if (!signature) return
+  const all = document.querySelectorAll(signature.sel)
+  const target = all[signature.index] || all[0]
+  // 节点不存在、或所在页已经切走（不可见）时不抢焦点
+  if (!target || !target.isConnected || !target.getClientRects().length) return
+  if (typeof target.focus !== 'function') return
+  target.focus({ preventScroll: true })
+}
+
+/** 只渲染一个页签；渲染完补一次翻译（英文界面下新画的 DOM 还是中文） */
+function renderTab(name) {
+  const fn = RENDERERS[name]
+  if (!fn) return
+  fn()
+  dirtyTabs.delete(name)
+  const view = $(`#view-${name}`)
+  if (view) translateDom(view)
+}
+
 function render() {
-  renderOverview()
-  renderMonitor()
-  renderFree()
-  renderPricing()
-  renderDecision()
-  renderProbes()
-  renderGateway()
-  renderUsage()
-  renderBenchmark()
+  const focus = focusSignature(document.activeElement)
+  // 只画当前页：其它页标脏，setTab 时再画。九页全画一次要几万行 innerHTML，
+  // 自动刷新每 15 秒来一遍，浏览器光排版就忙不过来。
+  renderTab(activeTab)
+  for (const tab of TABS) if (tab !== activeTab) dirtyTabs.add(tab)
   refreshIgnoreBadge()
 
   const badges = $('#topbar-badges')
@@ -527,8 +587,9 @@ function render() {
       <span class="badge ${gw?.enabled ? 'ok' : ''}">网关${gw?.enabled ? '运行中' : '已关闭'}</span>`
   }
   renderNotifications()
-  // 所有页面都渲染完之后统一过一遍文案，把中文换成英文（中文模式下是空操作）
+  // 顶栏、徽标、通知这些外壳和所有页面都共用一套文案翻译
   translateDom(document.body)
+  restoreFocus(focus)
 }
 
 // --------------------------------------------------------------- 概览视图
@@ -657,6 +718,9 @@ function loadOverviewMonitor(force = false) {
       if (activeTab === 'overview') {
         renderOverview()
         translateDom($('#view-overview') || document.body)
+      } else {
+        // 不在概览页：只标脏，切回去时再画（轮询不该在后台重建 DOM）
+        dirtyTabs.add('overview')
       }
     })
     // 监控接口挂了不该让概览白屏：卡片退化成「未采集 / 还没有余额快照」
@@ -1397,7 +1461,7 @@ function renderGroupModal() {
 
 function paintGroupModal(body) {
   if (groupPicker.loading) {
-    body.innerHTML = '<p class="hint" style="margin:6px 0">正在从站点读取分组和倍率…</p>'
+    body.innerHTML = `<p class="hint" style="margin:6px 0">${t('正在从站点读取分组和倍率…')}</p>`
     return
   }
   if (groupPicker.error) {
@@ -1408,10 +1472,10 @@ function paintGroupModal(body) {
           <div class="desc">${esc(groupPicker.error)}</div>
         </div>
       </div>
-      <p class="hint" style="margin:0">读不到也不影响用：可以在下面手动填倍率，或者在「基准价」页直接填价格。</p>
+      <p class="hint" style="margin:0">${t('读不到也不影响用：可以在下面手动填倍率，或者在「基准价」页直接填价格。')}</p>
       <div class="group-pick-foot"><span class="grow"></span>
-        <button class="ghost" data-act="retry-groups">重试</button>
-        <button class="ghost" data-act="close-group-modal">知道了</button>
+        <button class="ghost" data-act="retry-groups">${t('重试')}</button>
+        <button class="ghost" data-act="close-group-modal">${t('知道了')}</button>
       </div>`
     return
   }
@@ -1424,11 +1488,13 @@ function paintGroupModal(body) {
       <div class="alert" style="margin:0 0 12px">
         <div>
           <div class="name">站点没有返回分组</div>
-          <div class="desc">这个站的「${d.source === 'channels' ? '可用渠道' : '模型广场'}」里没有分组信息，只能手动填倍率或单价。</div>
+          <div class="desc">${t('这个站的「{source}」里没有分组信息，只能手动填倍率或单价。', {
+            source: d.source === 'channels' ? t('可用渠道') : t('模型广场'),
+          })}</div>
         </div>
       </div>
       <div class="group-pick-foot"><span class="grow"></span>
-        <button class="ghost" data-act="close-group-modal">知道了</button>
+        <button class="ghost" data-act="close-group-modal">${t('知道了')}</button>
       </div>`
     return
   }
@@ -1441,9 +1507,9 @@ function paintGroupModal(body) {
       return `
         <label class="${on ? 'on' : ''}" data-act="pick-group" data-pick-group="${esc(g.name)}">
           <input type="radio" name="pick-group" value="${esc(g.name)}" ${on ? 'checked' : ''} />
-          <span class="gname">${esc(g.name)}${g.isCurrent ? ' <span class="badge">当前</span>' : ''}</span>
+          <span class="gname">${esc(g.name)}${g.isCurrent ? ` <span class="badge">${t('当前')}</span>` : ''}</span>
           <span class="grate">${g.rate === null ? '—' : `×${g.rate}`}</span>
-          <span class="gcount">${covered} 个模型</span>
+          <span class="gcount">${t('{n} 个模型', { n: covered })}</span>
         </label>`
     })
     .join('')
@@ -1451,23 +1517,25 @@ function paintGroupModal(body) {
   const noRate = d.groups.every((g) => g.rate === null)
   // 多 Key 时一定要写清「这次改的是哪一把」，否则用户会以为改错了 Key
   const keyLine = d.credentialLabel
-    ? `<b>${esc(d.credentialLabel)}</b> 这把 Key${d.keyCount > 1 ? `（该站共 ${d.keyCount} 把）` : ''}`
+    ? `<b>${esc(d.credentialLabel)}</b> ${t('这把 Key')}${d.keyCount > 1 ? t('（该站共 {n} 把）', { n: d.keyCount }) : ''}`
     : ''
   body.innerHTML = `
     <p class="hint" style="margin:0 0 4px">
-      <b>${esc(provider?.name || '')}</b> 共 ${d.groups.length} 个分组，数据来自
-      ${d.source === 'channels' ? '「可用渠道」' : '「模型广场」'}。
-      ${keyLine ? `下面选的分组只作用于 ${keyLine}，不会动其它 Key。<br />` : ''}
-      选你实际买的那个，倍率会立刻填到这把 Key 对应的模型上，比价和决策页同步更新。
+      <b>${esc(provider?.name || '')}</b> ${t('共 {n} 个分组，数据来自{source}。', {
+        n: d.groups.length,
+        source: d.source === 'channels' ? t('「可用渠道」') : t('「模型广场」'),
+      })}
+      ${keyLine ? `${t('下面选的分组只作用于 {keys}，不会动其它 Key。', { keys: keyLine })}<br />` : ''}
+      ${t('选你实际买的那个，倍率会立刻填到这把 Key 对应的模型上，比价和决策页同步更新。')}
     </p>
-    ${noRate ? '<p class="hint" style="color:var(--warn);margin:6px 0 0">这个站没公布倍率，只能填绝对价。选完会按原价填入。</p>' : ''}
+    ${noRate ? `<p class="hint" style="color:var(--warn);margin:6px 0 0">${t('这个站没公布倍率，只能填绝对价。选完会按原价填入。')}</p>` : ''}
     <div class="group-pick">${rows}</div>
     <div class="group-pick-foot">
-      <span class="hint" style="margin:0">选中的分组会记在这把 Key 上，下次不用再选</span>
+      <span class="hint" style="margin:0">${t('选中的分组会记在这把 Key 上，下次不用再选')}</span>
       <span class="grow"></span>
-      <button class="ghost" data-act="close-group-modal">取消</button>
+      <button class="ghost" data-act="close-group-modal">${t('取消')}</button>
       <button class="primary" data-act="apply-group" ${groupPicker.busy ? 'disabled' : ''}>
-        ${groupPicker.busy ? '应用中…' : '应用倍率'}
+        ${groupPicker.busy ? t('应用中…') : t('应用倍率')}
       </button>
     </div>`
 }
@@ -2128,10 +2196,14 @@ function renderSyncReport(p) {
         }</span>`
       } else if (BY_LABEL[by]) {
         text = `<b>${esc(eff)}</b> <span class="pending-sub">${t(BY_LABEL[by])}${
-          cur.samples ? ` · ${cur.samples} 个模型 · 中位误差 ${bestErr}` : ''
+          cur.samples ? t(' · {n} 个模型 · 中位误差 {err}', { n: cur.samples, err: bestErr }) : ''
         }</span>`
       } else {
-        text = `<b>${esc(eff)}</b> <span class="pending-sub">${cur.votes?.CNY ?? 0} 票 ¥ / ${cur.votes?.USD ?? 0} 票 $ · 中位误差 ${bestErr}</span>`
+        text = `<b>${esc(eff)}</b> <span class="pending-sub">${t('{cny} 票 ¥ / {usd} 票 $ · 中位误差 {err}', {
+          cny: cur.votes?.CNY ?? 0,
+          usd: cur.votes?.USD ?? 0,
+          err: bestErr,
+        })}</span>`
       }
       if (cur.applied && cur.previous && cur.applied !== cur.previous) {
         text += ` <span class="pending-sub">${t('本次由')} ${esc(cur.previous)} ${t('改为')} ${esc(cur.applied)}${t('，价格已按新币种重算')}</span>`
@@ -3245,6 +3317,18 @@ function renderFree() {
 
 // --------------------------------------------------------------- 比价视图
 
+/**
+ * 搜索无结果的空态。
+ * 和「还没有数据」必须分开：搜不到时写「没有匹配」+ 一个清除搜索的出口，
+ * 否则用户会以为工具坏了或者数据没了。
+ */
+function searchEmptyHtml(scope) {
+  return `<div class="empty small">
+    <p>${t('没有匹配的模型，清除搜索再看看')}</p>
+    <button class="ghost tiny" data-act="clear-search" data-scope="${esc(scope)}">${t('清除搜索')}</button>
+  </div>`
+}
+
 function renderPricing() {
   const view = $('#view-pricing')
 
@@ -3481,7 +3565,7 @@ function renderPricing() {
     </div>
     <p class="hint">已定价的供给是只读的：输入/输出价 = 站点广场单价（手填价的行显示手填值），倍率是「单价 ÷ 基准价」算出来的、不在这里改，币种跟随右上角开关。要改价或换分组去「站点」页的「分组与价格」，还没定价的在下面的表格里填。</p>
     ${ignoredCount ? `<p class="hint">已忽略 ${ignoredCount} 个模型：它们不出现在比价、智能决策、探针和网关里。<button class="ghost tiny" data-act="ignored-models">管理</button></p>` : ''}
-    ${groups}${unpricedBlock}`
+    ${groups || (filterText ? searchEmptyHtml('pricing') : '')}${unpricedBlock}`
 }
 
 
@@ -3519,6 +3603,33 @@ async function refreshState({ silent = false, force = false } = {}) {
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false
   // 拖拽排序进行中不要重画：整表重建会把正在拖的行从 DOM 里摘掉，拖到一半就断了
   if (dragProviderId || dragDecisionOffer || decisionOrderSaving > 0) return false
+  // 已经在拉：不并发、不排队。把「更强的请求」记下来，等这次结束后最多补一次，
+  // 保证手动刷新与 15 秒定时刷新撞车时只落地一次有效更新。
+  if (refreshInFlight) {
+    // 合并成「最强的那一次」：只要有一次非静默或 force，就在当前请求结束后补跑一次
+    refreshQueued = {
+      silent: (refreshQueued?.silent ?? true) && silent,
+      force: force || Boolean(refreshQueued?.force),
+    }
+    return refreshInFlight
+  }
+  refreshInFlight = runRefresh({ silent, force }).finally(() => {
+    refreshInFlight = null
+    const queued = refreshQueued
+    refreshQueued = null
+    if (queued) void refreshState(queued)
+  })
+  return refreshInFlight
+}
+
+/** 序号：即使将来允许并发，后发起的请求也不能被先发起的旧响应盖掉 */
+let refreshSeq = 0
+let refreshAppliedSeq = 0
+let refreshInFlight = null
+let refreshQueued = null
+
+async function runRefresh({ silent = false, force = false } = {}) {
+  const seq = ++refreshSeq
   const scroller = $('.content')
   const scrollTop = scroller ? scroller.scrollTop : 0
   const light = !HEAVY_TABS.has(activeTab)
@@ -3538,8 +3649,11 @@ async function refreshState({ silent = false, force = false } = {}) {
         api('GET', `/api/monitor?days=${monitorDays}`)
           .then((data) => {
             monitorData = data
+            monitorError = null
           })
-          .catch(() => {}),
+          .catch((error) => {
+            monitorError = error?.message || String(error)
+          }),
         api('GET', `/api/usage?days=${usageRange}`)
           .then((data) => {
             usageData = data?.usage ?? data
@@ -3548,6 +3662,9 @@ async function refreshState({ silent = false, force = false } = {}) {
       ])
     }
     const next = await api('GET', `/api/state${light ? '?light=1' : ''}`)
+    // 后到的旧响应直接丢弃
+    if (seq < refreshAppliedSeq) return false
+    refreshAppliedSeq = seq
     state = light && state ? { ...state, ...next } : next
     // 用量页默认 30 天与 state.usage 同口径：清掉旧快照轮询才能生效
     // （此前点过范围按钮后快照永不清空，用量页一直渲染旧数据）
@@ -3573,7 +3690,12 @@ function scheduleRefresh() {
 
 function setAutoRefresh(next) {
   autoRefresh = Boolean(next)
-  localStorage.setItem(AUTOREFRESH_KEY, autoRefresh ? '1' : '0')
+  // 和其余写入一致：隐私模式下 localStorage 会抛，开关本身仍要生效
+  try {
+    localStorage.setItem(AUTOREFRESH_KEY, autoRefresh ? '1' : '0')
+  } catch {
+    /* 忽略 */
+  }
   paintAutoRefresh()
   scheduleRefresh()
 }
@@ -4449,7 +4571,7 @@ function renderDecision() {
         <p class="hint">${t('注意：<b>同一个模型在不同站的状态是各自独立的</b>（A 站健康、B 站掉包很正常），所以这里按「站 × 模型」逐条评估，状态下方会写明具体原因。')}</p>
       </div>
     </div>
-    ${blocks}`
+    ${blocks || (filterText ? searchEmptyHtml('decision') : '')}`
 }
 
 // --------------------------------------------------------------- 探针视图
@@ -4478,16 +4600,16 @@ function pct(value) {
 function relTime(iso) {
   if (!iso) return '—'
   const diff = Date.now() - new Date(iso).getTime()
-  if (diff < 60000) return '刚刚'
-  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
-  return `${Math.floor(diff / 86400000)} 天前`
+  if (diff < 60000) return t('刚刚')
+  if (diff < 3600000) return t('{n} 分钟前', { n: Math.floor(diff / 60000) })
+  if (diff < 86400000) return t('{n} 小时前', { n: Math.floor(diff / 3600000) })
+  return t('{n} 天前', { n: Math.floor(diff / 86400000) })
 }
 
 /** 展开行：把「质量怎么算的」和「为什么判它可疑」摊开给人看。 */
 function probeDetailHtml(score) {
   if (!score || score.samples === 0) {
-    return '<div class="detail-grid"><div class="detail-line dim">还没探测过，点右侧「探测」跑一次。</div></div>'
+    return `<div class="detail-grid"><div class="detail-line dim">${t('还没探测过，点右侧「探测」跑一次。')}</div></div>`
   }
   const p = score.lastProbe || {}
   const fmt = (v) => (v === null || v === undefined ? '—' : v.toFixed(2))
@@ -4495,61 +4617,88 @@ function probeDetailHtml(score) {
   // 完整性公式：只有测过的项参与，权重按剩余项归一（没测出来不惩罚）
   const integrityFormula = (sc) => {
     const parts = [
-      { label: '指纹', rate: sc.fingerprintRate, weight: 0.5 },
-      { label: '未截断', rate: sc.truncationRate, weight: 0.3 },
-      { label: '计费正常', rate: sc.billingRate, weight: 0.2 },
+      { label: t('指纹'), rate: sc.fingerprintRate, weight: 0.5 },
+      { label: t('未截断'), rate: sc.truncationRate, weight: 0.3 },
+      { label: t('计费正常'), rate: sc.billingRate, weight: 0.2 },
     ].filter((part) => part.rate !== null && part.rate !== undefined)
-    if (!parts.length) return '= 还没有完整性证据'
+    if (!parts.length) return t('= 还没有完整性证据')
     const total = parts.reduce((sum, part) => sum + part.weight, 0)
     const text = parts
       .map((part) => `${part.label} ${pctv(part.rate)}×${(part.weight / total).toFixed(2)}`)
       .join(' + ')
-    return `= ${text}${parts.length < 3 ? '（没测到的项不参与）' : ''}`
+    return `= ${text}${parts.length < 3 ? t('（没测到的项不参与）') : ''}`
   }
 
   const reasons = []
-  if (p.fingerprintOk === false) reasons.push('指纹不符：要求精确输出固定内容，返回的不是——模型可能被掉包')
-  if (p.truncated === true) reasons.push('输出被截断：要求数到 120 没数完，上游压低了 max_tokens')
-  if (p.billedInputInflated === true) reasons.push('计费异常：扣掉缓存命中后，上报的输入 token 仍远超实际请求规模')
+  if (p.fingerprintOk === false) reasons.push(t('指纹不符：要求精确输出固定内容，返回的不是——模型可能被掉包'))
+  if (p.truncated === true) reasons.push(t('输出被截断：要求数到 120 没数完，上游压低了 max_tokens'))
+  if (p.billedInputInflated === true) reasons.push(t('计费异常：扣掉缓存命中后，上报的输入 token 仍远超实际请求规模'))
   else if (p.billingInflated === true && p.fixedOverheadTokens > 0)
     reasons.push(
-      `固定开销约 ${Math.round(p.fixedOverheadTokens)} token：上报值含缓存部分，这段按缓存价计费，不算多收钱`,
+      t('固定开销约 {n} token：上报值含缓存部分，这段按缓存价计费，不算多收钱', {
+        n: Math.round(p.fixedOverheadTokens),
+      }),
     )
-  if (p.cacheSuspect === true) reasons.push('缓存数据可疑：命中量超过 prompt，或几乎全命中——可能被用来掩盖计费')
-  if (score.availability !== null && score.availability < 0.8) reasons.push(`可用率过低（${pctv(score.availability)}）`)
-  if (score.stale) reasons.push('评分已过期：超过有效期没重新探测')
+  if (p.cacheSuspect === true) reasons.push(t('缓存数据可疑：命中量超过 prompt，或几乎全命中——可能被用来掩盖计费'))
+  if (score.availability !== null && score.availability < 0.8)
+    reasons.push(t('可用率过低（{pct}）', { pct: pctv(score.availability) }))
+  if (score.stale) reasons.push(t('评分已过期：超过有效期没重新探测'))
 
   return `
     <div class="detail-grid">
       <div>
-        <div class="detail-title">质量怎么算出来的</div>
-        <div class="detail-line">可用率 <b>${pctv(score.availability)}</b>
-          <span class="dim">= 探针 ${score.samples} 次 + 真实流量 ${score.trafficSamples} 次的成功率</span></div>
-        <div class="detail-line">完整性 <b>${fmt(score.integrity)}</b>
+        <div class="detail-title">${t('质量怎么算出来的')}</div>
+        <div class="detail-line">${t('可用率')} <b>${pctv(score.availability)}</b>
+          <span class="dim">${t('= 探针 {probe} 次 + 真实流量 {traffic} 次的成功率', {
+            probe: score.samples,
+            traffic: score.trafficSamples,
+          })}</span></div>
+        <div class="detail-line">${t('完整性')} <b>${fmt(score.integrity)}</b>
           <span class="dim">${integrityFormula(score)}</span></div>
-        <div class="detail-line dim">通过率按 (通过+1)/(样本+1) 平滑：样本少时一次异常只轻微降权，判「结果可疑」另有更严的原始证据规则</div>
+        <div class="detail-line dim">${t('通过率按 (通过+1)/(样本+1) 平滑：样本少时一次异常只轻微降权，判「结果可疑」另有更严的原始证据规则')}</div>
         ${score.realQualitySamples
-          ? `<div class="detail-line">真实响应抽样 <b>${score.realQualitySamples}</b> 次
-              <span class="dim">异常 ${score.realBadRate === null ? '样本不足，暂不判定' : `${pctv(score.realBadRate)}（空回答 / 计费虚报）`}</span></div>`
+          ? `<div class="detail-line">${t('真实响应抽样 {n} 次', { n: score.realQualitySamples })}
+              <span class="dim">${t('异常 {detail}', {
+                detail:
+                  score.realBadRate === null
+                    ? t('样本不足，暂不判定')
+                    : `${pctv(score.realBadRate)}${t('（空回答 / 计费虚报）')}`,
+              })}</span></div>`
           : ''}
-        <div class="detail-line">质量 <b>${fmt(score.quality)}</b>
-          <span class="dim">= 可用率 × 完整性，低于 0.8 就不参与路由</span></div>
-        <div class="detail-line">证据 <b>${(score.samples || 0) + (score.trafficSamples || 0)}</b> 个样本
-          <span class="dim">（探针 ${score.samples || 0} + 真实调用 ${score.trafficSamples || 0}）·
-          最近一次 ${relTime(score.evidenceAt)} · 置信度 ${confidenceLabel(score.confidence)}</span></div>
+        <div class="detail-line">${t('质量')} <b>${fmt(score.quality)}</b>
+          <span class="dim">${t('= 可用率 × 完整性，低于 0.8 就不参与路由')}</span></div>
+        <div class="detail-line">${t('证据 {n} 个样本', { n: (score.samples || 0) + (score.trafficSamples || 0) })}
+          <span class="dim">${t('（探针 {probe} + 真实调用 {traffic}）· 最近一次 {at} · 置信度 {conf}', {
+            probe: score.samples || 0,
+            traffic: score.trafficSamples || 0,
+            at: relTime(score.evidenceAt),
+            conf: confidenceLabel(score.confidence),
+          })}</span></div>
       </div>
       <div>
-        <div class="detail-title">最近一次探测的证据</div>
+        <div class="detail-title">${t('最近一次探测的证据')}</div>
         ${reasons.length
           ? reasons.map((r) => `<div class="detail-line danger">· ${esc(r)}</div>`).join('')
-          : '<div class="detail-line dim">各项正常</div>'}
-        ${p.fingerprintRaw ? `<div class="detail-line mono dim">实际返回：${esc(p.fingerprintRaw)}</div>` : ''}
+          : `<div class="detail-line dim">${t('各项正常')}</div>`}
+        ${p.fingerprintRaw ? `<div class="detail-line mono dim">${esc(t('实际返回：{text}', { text: p.fingerprintRaw }))}</div>` : ''}
         ${p.truncationDetail ? `<div class="detail-line mono dim">${esc(p.truncationDetail)}</div>` : ''}
-        ${p.cacheDetail ? `<div class="detail-line mono dim">缓存：${esc(p.cacheDetail)}</div>` : ''}
-        ${p.identityClaim ? `<div class="detail-line dim">模型自述：<b>${esc(p.identityClaim)}</b>（仅供参考——模型经常认错自己，不能当作掉包证据）</div>` : ''}
-        ${p.error ? `<div class="detail-line danger">错误：${esc(p.error)}</div>` : ''}
+        ${p.cacheDetail ? `<div class="detail-line mono dim">${esc(t('缓存：{text}', { text: p.cacheDetail }))}</div>` : ''}
+        ${p.identityClaim ? `<div class="detail-line dim">${t('模型自述：{claim}（仅供参考——模型经常认错自己，不能当作掉包证据）', { claim: `<b>${esc(p.identityClaim)}</b>` })}</div>` : ''}
+        ${p.error ? `<div class="detail-line danger">${esc(t('错误：{msg}', { msg: p.error }))}</div>` : ''}
       </div>
     </div>`
+}
+
+/**
+ * 探针页空态：没有任何「站点 + 模型」可探测时。
+ * 以前这里引用了只存在于比价/决策页的 filterText，且空态用的是 decision 的搜索空态；
+ * 探针页没有搜索框，空态应该是「没东西可测」而不是「搜不到」。
+ */
+function probesEmptyHtml() {
+  return `<div class="empty">
+    <h3>${t('还没有可探测的模型')}</h3>
+    <p>${t('先在「站点」里同步模型列表，并加一个 Key。')}</p>
+  </div>`
 }
 
 function renderProbes() {
@@ -4557,11 +4706,7 @@ function renderProbes() {
   const providersWithOffers = state.providers.filter((p) => state.offers.some((o) => o.providerId === p.id))
 
   if (providersWithOffers.length === 0) {
-    view.innerHTML = `
-      <div class="empty">
-        <h3>还没有可探测的模型</h3>
-        <p>先在「站点」里同步模型列表，并加一个 Key。</p>
-      </div>`
+    view.innerHTML = probesEmptyHtml()
     return
   }
 
@@ -4664,7 +4809,7 @@ function renderProbes() {
       指纹 100% 表示每次都精确返回了要求的内容，低于这个值说明上游可能把请求转给了别的模型。
       截断一栏是「没被截断」的比例，计费一栏是「用量正常」的比例。
     </p>
-    ${blocks}`
+    ${blocks || probesEmptyHtml()}`
 }
 
 // --------------------------------------------------------------- 网关视图
@@ -4912,7 +5057,11 @@ function renderUsage() {
 
   setPageSubFor(
     'usage',
-    `最近 ${usageRange} 天 · ${totals.requests} 次请求 · ${formatTokens(tokenTotal(totals))} token`,
+    t('最近 {n} 天 · {req} 次请求 · {tok} token', {
+      n: usageRange,
+      req: totals.requests,
+      tok: formatTokens(tokenTotal(totals)),
+    }),
   )
 
   view.innerHTML = `
@@ -5095,11 +5244,11 @@ function renderBenchmark() {
   const sourceLabel = (source) => {
     const s = String(source || 'manual')
     if (s === 'manual') return ''
-    if (s === 'seed') return '内置'
-    if (s.startsWith('reference:')) return `参考价 · ${s.slice('reference:'.length)}`
+    if (s === 'seed') return t('内置')
+    if (s.startsWith('reference:')) return t('参考价 · {source}', { source: s.slice('reference:'.length) })
     if (s.startsWith('imported:')) {
       const pid = s.slice('imported:'.length)
-      return `从站导入 · ${state.providers.find((p) => p.id === pid)?.name || pid}`
+      return t('从站导入 · {name}', { name: state.providers.find((p) => p.id === pid)?.name || pid })
     }
     return s
   }
@@ -5190,7 +5339,7 @@ function renderBenchmark() {
     </div>
     <div class="toolbar" style="margin:18px 0 10px">
       <input id="benchmark-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.benchmark)}" />
-      <span class="hint" style="margin:0">${layering ? `${matching.length} 条与本地供给相关 · 共 ${entries.length} 条` : `共 ${entries.length} 条`}</span>
+      <span class="hint" style="margin:0">${layering ? t('{n} 条与本地供给相关 · 共 {total} 条', { n: matching.length, total: entries.length }) : t('共 {n} 条', { n: entries.length })}</span>
       <span style="flex:1"></span>
       <label class="field-inline" title="${t('手改这个数字会切成手动汇率，自动任务不再覆盖')}">
         <span data-i18n="汇率 USD→CNY">汇率 USD→CNY</span>
@@ -5210,7 +5359,7 @@ function renderBenchmark() {
           <th class="num">谷价（入 / 出）</th>
           <th>币种</th><th class="num">引用</th><th></th>
         </tr></thead>
-        <tbody>${rows || '<tr><td colspan="7" style="color:var(--faint);text-align:center;padding:24px">还没有基准价</td></tr>'}</tbody>
+        <tbody>${rows || `<tr><td colspan="7" style="color:var(--faint);text-align:center;padding:24px">${filterText ? `${t('没有匹配的模型，清除搜索再看看')} <button class="ghost tiny" data-act="clear-search" data-scope="benchmark">${t('清除搜索')}</button>` : t('还没有基准价')}</td></tr>`}</tbody>
         ${
           layering && restCount > 0
             ? `<tr><td colspan="7" style="text-align:center;padding:10px;border-top:1px dashed var(--border)">
@@ -5230,6 +5379,8 @@ function renderBenchmark() {
 
 let monitorData = null
 let monitorDays = 7
+/** 上一次拉 /api/monitor 的错误。有值且没数据时页面显示内联错误 + 重试，不再自动重试。 */
+let monitorError = null
 /** 分组胶囊被展开的站点 id；默认只露 6 个胶囊，点「还有 N 个」展开 */
 const expandedGroups = new Set()
 /** 花费卡时间段：today / week / month */
@@ -5388,13 +5539,21 @@ function monitorChartSvg(balanceSeries = [], spendSeries = [], options = {}) {
     .map(([px, py]) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" />`)
     .join('')
 
-  // 逐日命中区：悬停看当天明细（余额 + 各站花费）
+  // 逐日命中区：悬停看当天明细（余额 + 各站花费）。
+  // 同时做成可聚焦：键盘 Tab 到某一天也能看到同一份提示（焦点事件在上面的全局监听里）
   const hits = balanceSeries
     .map((d, i) => {
       const w = innerW / Math.max(n, 1)
+      const spendValue = spendVals[i] || 0
+      const balValue = balVals[i]
+      const label = `${d.day}：${t('花费')} ${priceSym()}${money(spendValue)}${
+        balValue === null || balValue === undefined
+          ? ''
+          : `，${t('余额')} ${priceSym()}${money(dispPrice(balValue) ?? 0)}`
+      }`
       // pointer-events="all" 必须显式写：fill="transparent" 的 rect 在 SVG 里
       // 默认不接收指针事件（透明填充被当成不可见），悬停会直接穿透到 svg
-      return `<rect x="${(x(i) - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${innerH}" fill="transparent" pointer-events="all" data-chart-day="${i}" />`
+      return `<rect x="${(x(i) - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${innerH}" fill="transparent" pointer-events="all" tabindex="0" role="img" aria-label="${esc(label)}" data-chart-day="${i}" />`
     })
     .join('')
 
@@ -5562,6 +5721,17 @@ function renderMonitor() {
   if (!view) return
 
   if (!monitorData) {
+    // 失败后不再自动重试：render() 会被自动刷新、切页、改设置反复调到，
+    // 以前这里每调一次就发一次请求，接口挂了就是「请求 → 失败 toast → 再请求」的死循环。
+    // 现在只有用户点「重试」或显式刷新才会再发。
+    if (monitorError) {
+      view.innerHTML = `<div class="empty">
+        <h3>${t('监控数据读取失败')}</h3>
+        <p>${esc(monitorError)}</p>
+        <button class="primary" data-act="retry-monitor">${icon('refresh')}${t('重试')}</button>
+      </div>`
+      return
+    }
     if (!monitorLoading) void loadMonitor()
     view.innerHTML = `<div class="empty"><h3>正在读取监控数据…</h3><p>第一次打开会现采一轮，稍等一下。</p></div>`
     return
@@ -5783,7 +5953,7 @@ function renderMonitor() {
             <h3>同步记录</h3>
             <p class="runs-sub">只读站点公开 / 后台数据，不打真实对话请求</p>
           </div>
-          <span class="hint">最近 ${data.runs.length} 次</span>
+          <span class="hint">${t('最近 {n} 次', { n: data.runs.length })}</span>
         </div>
         <div class="runs-table">
           <div class="runs-row runs-row--head">
@@ -5814,16 +5984,23 @@ function renderMonitor() {
 async function loadMonitor(days = monitorDays) {
   if (monitorLoading) return
   monitorLoading = true
+  monitorError = null
   try {
     monitorData = await api('GET', `/api/monitor?days=${days}`)
     monitorDays = Number(days) || 7
   } catch (error) {
-    toast(error.message, true)
+    // 只记一次错误：页面据此显示内联错误与「重试」，不再自动重发请求
+    monitorError = error?.message || String(error)
+    toast(monitorError, true)
   } finally {
     monitorLoading = false
   }
-  renderMonitor()
-  translateDom($('#view-monitor') || document.body)
+  if (activeTab === 'monitor') {
+    renderMonitor()
+    translateDom($('#view-monitor') || document.body)
+  } else {
+    dirtyTabs.add('monitor')
+  }
 }
 
 // ------------------------------------------------------------------ 事件
@@ -6022,36 +6199,54 @@ function setTab(name) {
   translateDom($('.topbar-left') || document.body)
   const nextHash = name === 'free' ? `#free/${freePane}` : `#${name}`
   if (location.hash !== nextHash) history.replaceState(null, '', nextHash)
-  // 初始化时 render() 早于 setTab()，那时 freePane 还是默认值；
-  // 从 URL 直接打开 #free/platform 需要在这里补一次重绘。
-  if (name === 'free') {
-    renderFree()
-    // 重绘发生在 render() 的 translateDom 之后，得自己补一次翻译
-    translateDom($('#view-free') || document.body)
-  }
-  // 监控数据比 state 重，按需拉：第一次进这个页才请求
-  if (name === 'monitor' && !monitorData) void loadMonitor(monitorDays)
+  // 免费页有两栏，pane 由 hash / 按钮切换；切过来时按当前 pane 重画
+  // （初始化时 render() 早于 setTab，那时 freePane 还是默认值）
+  if (name === 'free') renderTab('free')
+  // 其它页在后台被标脏了，切过来时才画
+  else if (dirtyTabs.has(name)) renderTab(name)
+  // 监控数据比 state 重，按需拉：第一次进这个页才请求；上次失败时不自动重试。
+  // 先画再拉：renderMonitor 在没数据时自己会显示「正在读取…」占位。
+  if (name === 'monitor' && !monitorData && !monitorError) void loadMonitor(monitorDays)
 }
 
 // 浏览器前进/后退只改 hash，不会触发任何渲染——没有这条监听，地址变了页面不动
 window.addEventListener('hashchange', () => {
-  const next = location.hash.replace('#', '') || 'providers'
+  const next = location.hash.replace('#', '') || 'overview'
   if (next !== activeTab && next !== `free/${freePane}`) setTab(next)
 })
 
 // 概览图悬停：移入命中区显示当天明细，移出隐藏。
-// 用 mousemove 而不是 click —— 图表信息是「扫过去看」的，不该要求点击
-document.addEventListener('mousemove', (event) => {
-  const hit = event.target.closest?.('[data-chart-day]')
+// 用 mousemove 而不是 click —— 图表信息是「扫过去看」的，不该要求点击。
+// 高频鼠标事件只记最新目标，实际渲染放到 requestAnimationFrame 里做（一帧最多一次）。
+let chartHoverFrame = 0
+const chartHover = { hit: null, inChart: false }
+function applyChartHover() {
+  chartHoverFrame = 0
   const tip = document.getElementById('chart-tip')
-  if (hit) {
-    showChartTip(hit)
+  if (chartHover.hit) {
+    showChartTip(chartHover.hit)
     return
   }
-  if (tip?.classList.contains('is-on')) {
-    // 移出图表范围才隐藏；在卡片内移动（比如滑到图例上）保持显示
-    if (!event.target.closest?.('.chart-wrap')) tip.classList.remove('is-on')
-  }
+  // 移出图表范围才隐藏；在卡片内移动（比如滑到图例上）保持显示
+  if (tip?.classList.contains('is-on') && !chartHover.inChart) tip.classList.remove('is-on')
+}
+document.addEventListener('mousemove', (event) => {
+  chartHover.hit = event.target.closest?.('[data-chart-day]') || null
+  chartHover.inChart = Boolean(event.target.closest?.('.chart-wrap'))
+  if (chartHoverFrame) return
+  chartHoverFrame = requestAnimationFrame(applyChartHover)
+})
+
+// 键盘也能看图表：每个命中区可 Tab 聚焦，focus 时显示同一份明细
+document.addEventListener('focusin', (event) => {
+  const hit = event.target.closest?.('[data-chart-day]')
+  if (hit) showChartTip(hit)
+})
+document.addEventListener('focusout', (event) => {
+  if (!event.target.closest?.('[data-chart-day]')) return
+  // 焦点在命中区之间移动时不闪
+  if (event.relatedTarget?.closest?.('[data-chart-day]')) return
+  document.getElementById('chart-tip')?.classList.remove('is-on')
 })
 
 // 通用悬停说明：任何带 data-hint 的元素，鼠标进入时在其下方浮出一段解释。
@@ -6141,6 +6336,105 @@ document.addEventListener('click', (event) => {
   panel.hidden = true
 })
 
+// ------------------------------------------------------- 窄屏顶栏「更多」
+function closeTopbarMore() {
+  const bar = document.querySelector('.topbar')
+  if (!bar) return
+  bar.classList.remove('is-more-open')
+  $('#topbar-more-btn')?.setAttribute('aria-expanded', 'false')
+}
+
+document.addEventListener('click', (event) => {
+  const bar = document.querySelector('.topbar')
+  if (!bar) return
+  if (event.target.closest('#topbar-more-btn')) {
+    const open = bar.classList.toggle('is-more-open')
+    $('#topbar-more-btn')?.setAttribute('aria-expanded', open ? 'true' : 'false')
+    return
+  }
+  if (!bar.classList.contains('is-more-open')) return
+  // 语言子菜单和通知面板自己管开关，不能跟着菜单一起收：
+  // 通知面板（按钮 + 面板）在 #topbar-actions 里，菜单一收父容器就 display:none，
+  // 点了通知等于什么都没发生（面板虽然 hidden=false 但看不到）。
+  if (event.target.closest('.lang-wrap') || event.target.closest('.notify-wrap')) return
+  closeTopbarMore()
+})
+
+// ------------------------------------------------------------ 弹窗可访问性
+// 打开时把焦点移进弹窗、关闭时归还给触发元素；Tab 只在弹窗里循环。
+// 用 MutationObserver 盯 hidden：打开/关闭的地方有二十多处，逐处插钩子必漏。
+const MODAL_IDS = [
+  'help-modal', 'contact-modal', 'group-modal', 'pf-accounts-modal',
+  'add-provider-modal', 'prov-modal', 'login-modal',
+]
+const modalRestore = new Map()
+
+function topOpenModal() {
+  for (const id of MODAL_IDS) {
+    const el = document.getElementById(id)
+    if (el && !el.hidden) return el
+  }
+  return null
+}
+
+function focusablesIn(root) {
+  return [...root.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )].filter((el) => el.getClientRects().length)
+}
+
+function focusIntoModal(modal) {
+  if (modalRestore.has(modal)) return
+  modalRestore.set(modal, document.activeElement)
+  const list = focusablesIn(modal)
+  const target = list.find((el) => el.matches('[autofocus]')) || list[0] || modal.querySelector('.modal-panel')
+  target?.focus?.({ preventScroll: true })
+}
+
+function restoreModalFocus(modal) {
+  const back = modalRestore.get(modal)
+  modalRestore.delete(modal)
+  // 触发元素已经被重绘掉了就不抢焦点
+  if (back && back.isConnected && back.getClientRects().length) back.focus({ preventScroll: true })
+}
+
+const modalObserver = new MutationObserver((records) => {
+  for (const record of records) {
+    const modal = record.target
+    if (!modal?.classList?.contains('modal')) continue
+    if (!modal.hidden) focusIntoModal(modal)
+    else restoreModalFocus(modal)
+  }
+})
+modalObserver.observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true })
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return
+  const modal = topOpenModal()
+  if (!modal) return
+  const list = focusablesIn(modal)
+  if (!list.length) {
+    event.preventDefault()
+    modal.querySelector('.modal-panel')?.focus?.()
+    return
+  }
+  const first = list[0]
+  const last = list[list.length - 1]
+  const active = document.activeElement
+  if (!modal.contains(active)) {
+    event.preventDefault()
+    first.focus()
+    return
+  }
+  if (event.shiftKey && active === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault()
+    first.focus()
+  }
+})
+
 document.addEventListener('keydown', (event) => {
   // 探针行与联系卡是 div/tr 挂 data-act，键盘进不去——Tab 聚焦后 Enter/空格等效点击
   if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLElement) {
@@ -6152,6 +6446,7 @@ document.addEventListener('keydown', (event) => {
     }
   }
   if (event.key !== 'Escape') return
+  closeTopbarMore()
   closeLangMenu()
   for (const id of ['help-modal', 'contact-modal', 'group-modal', 'pf-accounts-modal', 'add-provider-modal', 'prov-modal', 'login-modal']) {
     const modal = document.getElementById(id)
@@ -6501,6 +6796,29 @@ document.addEventListener('click', async (event) => {
       render()
       toast(t('切换排序口径失败：{msg}', { msg: error?.message || error }))
     }
+    return
+  }
+
+  if (action === 'clear-search') {
+    // 空态里的「清除搜索」：清掉关键词、重画当前页，把焦点送回搜索框
+    const scope = actionButton.dataset.scope
+    if (scope && scope in filters) filters[scope] = ''
+    const rerender = { pricing: renderPricing, decision: renderDecision, benchmark: renderBenchmark }[scope]
+    if (rerender) {
+      rerender()
+      const input = document.getElementById(`${scope}-search`)
+      input?.focus()
+      translateDom($(`#view-${scope}`) || document.body)
+    }
+    return
+  }
+
+  if (action === 'retry-monitor') {
+    // 唯一的重试入口：清掉错误标记，再发一次请求（失败会重新写回 monitorError）
+    monitorError = null
+    await withBusy(actionButton, async () => {
+      await loadMonitor(monitorDays)
+    })
     return
   }
 
@@ -8023,6 +8341,31 @@ function clearDecisionDropMarks() {
     .forEach((node) => node.classList.remove('dragging', 'drop-before', 'drop-after'))
 }
 
+/**
+ * 拖拽靠边自动滚。
+ *
+ * 表格现在有自己的纵向滚动（.table-wrap 加了 max-height，为了表头吸顶），
+ * 只滚 .content 的话，行拖到表格可视区边缘就停住，够不到表格下方那些行。
+ * 这里先滚「还能滚的内层容器」，内层到底了再滚页面。
+ */
+function autoScrollWhileDragging(event, container) {
+  const EDGE = 72
+  const STEP = 18
+  const scrollers = []
+  if (container && container.scrollHeight > container.clientHeight + 1) scrollers.push(container)
+  const page = $('.content')
+  if (page) scrollers.push(page)
+  for (const el of scrollers) {
+    const box = el.getBoundingClientRect()
+    const before = el.scrollTop
+    if (event.clientY < box.top + EDGE) el.scrollTop = Math.max(0, before - STEP)
+    else if (event.clientY > box.bottom - EDGE) {
+      el.scrollTop = Math.min(el.scrollHeight - el.clientHeight, before + STEP)
+    }
+    if (el.scrollTop !== before) return
+  }
+}
+
 document.addEventListener('dragstart', (event) => {
   const handle = event.target.closest?.('.dec-grip')
   if (!handle) return
@@ -8053,14 +8396,9 @@ document.addEventListener('dragover', (event) => {
   row.classList.add(after ? 'drop-after' : 'drop-before')
   // clear 连正在拖的那行一起擦了，补回来
   container.querySelector(`tr[data-offer="${CSS.escape(dragDecisionOffer)}"]`)?.classList.add('dragging')
-  // 靠上下边自动滚：这几张表常比一屏长，不自己滚就只能拖到相邻两行
-  const scroller = document.querySelector('.content')
-  if (scroller) {
-    const area = scroller.getBoundingClientRect()
-    const edge = 72
-    if (event.clientY < area.top + edge) scroller.scrollTop -= 18
-    else if (event.clientY > area.bottom - edge) scroller.scrollTop += 18
-  }
+  // 靠上下边自动滚：这几张表常比一屏长，而且表格自己有纵向滚动（表头吸顶），
+  // 不自己滚就只能拖到相邻两行
+  autoScrollWhileDragging(event, container)
 })
 
 document.addEventListener('drop', async (event) => {
@@ -8540,6 +8878,11 @@ document.addEventListener('click', async (event) => {
 
 // ------------------------------------------------------------------ 启动
 
+/** 页面标题：translateDom 只走 document.body，<head> 里的 <title> 得自己翻 */
+function paintTitle() {
+  document.title = t('ManageAPI · 个人专属API网关')
+}
+
 /** 语言按钮上的小字：显示「切过去之后」的语言 */
 function paintLangButton() {
   const lang = getLang()
@@ -8581,6 +8924,7 @@ function paintSidebarButton() {
 }
 
 onLangChange((lang) => {
+  paintTitle()
   paintLangButton()
   // 静态外壳（侧边栏副标题、弹窗标题这些）不会重渲染，切回中文时靠还原
   if (lang === 'zh') restoreDom(document.body)
@@ -8605,10 +8949,14 @@ function applyShellText() {
   for (const el of document.querySelectorAll('[data-i18n-title]')) {
     el.setAttribute('title', t(el.getAttribute('data-i18n-title')))
   }
+  for (const el of document.querySelectorAll('[data-i18n-aria-label]')) {
+    el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria-label')))
+  }
 }
 
 try {
   state = await api('GET', '/api/state')
+  paintTitle()
   paintLangButton()
   applyShellText()
   paintThemeButton()
@@ -8617,7 +8965,7 @@ try {
   paintCurrencySwitch()
   scheduleRefresh()
   render()
-  setTab(location.hash.replace('#', '') || 'monitor')
+  setTab(location.hash.replace('#', '') || 'overview')
   // ?help=1 / ?contact=1 直接打开对应面板（方便分享链接）
   const params = new URLSearchParams(location.search)
   if (params.has('contact')) {
