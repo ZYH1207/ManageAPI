@@ -6368,11 +6368,15 @@ const MODAL_IDS = [
   'add-provider-modal', 'prov-modal', 'login-modal',
 ]
 const modalRestore = new Map()
+// 弹窗栈：后打开的画在上面。
+// 所有 .modal 共用 z-index:100，两个弹窗同时可见时只能靠 DOM 顺序决定谁在上——
+// 从「站点」面板里点开「选择分组」时，prov-modal 在 DOM 里更靠后，会把分组弹窗盖住。
+// 这里在打开时按栈深给内联 z-index，关闭时还原，焦点陷阱也取栈顶。
+const modalStack = []
 
 function topOpenModal() {
-  for (const id of MODAL_IDS) {
-    const el = document.getElementById(id)
-    if (el && !el.hidden) return el
+  for (let i = modalStack.length - 1; i >= 0; i -= 1) {
+    if (!modalStack[i].hidden) return modalStack[i]
   }
   return null
 }
@@ -6402,8 +6406,19 @@ const modalObserver = new MutationObserver((records) => {
   for (const record of records) {
     const modal = record.target
     if (!modal?.classList?.contains('modal')) continue
-    if (!modal.hidden) focusIntoModal(modal)
-    else restoreModalFocus(modal)
+    if (!modal.hidden) {
+      if (!modalStack.includes(modal)) modalStack.push(modal)
+      // 关掉中间某个再打开新的时，栈深会重复；每次打开都按栈序重排一遍
+      modalStack.forEach((item, index) => {
+        item.style.zIndex = String(100 + index + 1)
+      })
+      focusIntoModal(modal)
+    } else {
+      const index = modalStack.indexOf(modal)
+      if (index >= 0) modalStack.splice(index, 1)
+      modal.style.zIndex = ''
+      restoreModalFocus(modal)
+    }
   }
 })
 modalObserver.observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true })
