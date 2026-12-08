@@ -18,8 +18,15 @@ const mk = () => ({ id: 'x', modelKey: 'm', priceUnit: 'per_mtok' })
   assert.equal(via, 'site-base')
   assert.equal(offer.peakBasis, 'offpeak')
   assert.equal(offer.peakFactor, 2)
-  assert.equal(offer.peakBasisEvidence, 'site-offpeak')
-  assert.equal(offer.inPrice, 0.09)
+  // 推断出「标价是谷价」但没有站点声明的峰倍率时，会用基准价的谷/峰比补一个
+  // bench-split 后缀，说明峰价是从基准价折回来的（2x 来自 bench 1/2）
+  assert.equal(offer.peakBasisEvidence, 'site-offpeak+bench-split:2x')
+  // 库里统一存峰价：站点挂的 0.09 是谷价，峰价按 bench 的 2x 折回来存 0.18，
+  // 谷价单独留在 offPeakIn/offPeakOut（页面显示谷价时读它）
+  assert.equal(offer.inPrice, 0.18)
+  assert.equal(offer.outPrice, 0.72)
+  assert.equal(offer.offPeakIn, 0.09)
+  assert.equal(offer.offPeakOut, 0.36)
 }
 
 // B. 站点按官方峰价卖（2/8）→ peak，系数 1

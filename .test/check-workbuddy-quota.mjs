@@ -27,6 +27,15 @@ const reply = (body, status = 200) => ({
   json: async () => body,
 })
 
+// CycleEndTime 必须是「未来」才会被当成刷新时间；写死日期会随时间推移变成过期，
+// 让这条测试在某一天突然失败。按运行时刻往后推，并保持原来的本地时间格式。
+const pad2 = (n) => String(n).padStart(2, '0')
+const localStamp = (ms) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} 23:59:59`
+}
+const cycleEndText = localStamp(Date.now() + 7 * 86400000)
+
 /** 真实结构：一个还在生效的免费订阅 + 一堆已过期的礼包 */
 const billingBody = {
   Response: {
@@ -43,7 +52,7 @@ const billingBody = {
           CycleCapacitySize: 100,
           CycleCapacityRemain: 0,
           CycleCapacityUsed: 100,
-          CycleEndTime: '2026-10-31 23:59:59',
+          CycleEndTime: cycleEndText,
           ExpiredTime: '2027-10-31 23:59:59',
         },
         { Name: 'Bonus Pack', Status: 3, CapacityRemain: 0, ExpiredTime: '2026-10-22 23:59:59' },
@@ -83,7 +92,7 @@ try {
   assert.equal(quota.cycleRemaining, 0, '本周期剩余应来自 CycleCapacityRemain（已用满）')
   assert.equal(quota.cycleSize, 100, '本周期总量应来自 CycleCapacitySize')
   assert.equal(quota.tenantKey, '1511803817', '租户 id 用来识别同一账号的两张卡')
-  assert.equal(quota.refreshAt, '2026-10-31T15:59:59.000Z', '刷新时间取 CycleEndTime')
+  assert.equal(quota.refreshAt, new Date(cycleEndText.replace(' ', 'T')).toISOString(), '刷新时间取 CycleEndTime')
   assert.equal(quota.unit, 'credit')
 
   step(2, '已过期的包不参与求和')
@@ -94,7 +103,7 @@ try {
         TotalDosage: 0,
         Accounts: [
           { Status: 3, CapacityRemain: 500, CycleCapacityRemain: 500 },
-          { Status: 0, CapacityRemain: 20, CycleCapacityRemain: 20, CycleEndTime: '2026-11-30 23:59:59' },
+          { Status: 0, CapacityRemain: 20, CycleCapacityRemain: 20, CycleEndTime: localStamp(Date.now() + 30 * 86400000) },
         ],
       },
     },
@@ -114,7 +123,7 @@ try {
     product: 'workbuddy',
     fetch: async (url) =>
       String(url).includes('get-user-resource')
-        ? reply({ data: { remaining: 42, refreshAt: '2026-11-01 00:00:00' } })
+        ? reply({ data: { remaining: 42, refreshAt: localStamp(Date.now() + 3 * 86400000) } })
         : reply({ code: 0, data: {} }),
     store,
   })

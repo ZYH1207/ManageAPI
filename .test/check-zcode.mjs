@@ -48,7 +48,9 @@ const plans = [
     plan_id: 'zcode-v3-start-plan-1024',
     name: 'ZCode 1024 Dev Day',
     status: 'active',
-    ends_at: Math.floor(new Date('2026-10-26T01:00:00Z').getTime() / 1000),
+    // 必须相对运行时刻是未来：连接器用例走 summarizeQuota 的默认 now=Date.now()，
+    // 写死日期会让套餐在真实时间越过它之后被判过期（remaining 变 null 直接抛错）。
+    ends_at: Math.floor((Date.now() + 365 * 86400000) / 1000),
     entitlements: [
       { entitlement_id: 'ent_bonus_flash', show_name: 'GLM-5.3-Flash', period: 'one_time', grant_units: 300000000 },
       { entitlement_id: 'ent_bonus_53', show_name: 'GLM-5.3', period: 'one_time', grant_units: 200000000 },
@@ -59,7 +61,7 @@ const plans = [
     plan_id: 'zcode-v3-start-plan-0817',
     name: 'ZCode Start Plan',
     status: 'active',
-    ends_at: Math.floor(new Date('2026-10-27T15:59:59Z').getTime() / 1000),
+    ends_at: Math.floor((Date.now() + 400 * 86400000) / 1000),
     entitlements: [
       { entitlement_id: 'ent_daily_53', show_name: 'GLM-5.3', period: 'daily', grant_units: 3000000 },
       { entitlement_id: 'ent_daily_flash', show_name: 'GLM-5.3-Flash', period: 'daily', grant_units: 5000000 },

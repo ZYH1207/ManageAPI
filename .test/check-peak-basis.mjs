@@ -57,9 +57,21 @@ ok('无原价 → unknown', peakBasisOf(ratioOnly, base).evidence === 'unknown')
 // 6. 按次计费没有峰谷
 ok('按次计费 → none', peakBasisOf({ priceUnit: 'per_call', siteBaseIn: 1, siteBaseOut: 4 }, base).basis === 'none')
 
-// 7. 人工断言优先于自动识别
-ok('人工声明 none 优先', peakBasisOf({ ...inai, peakBasis: 'none' }, base).basis === 'none')
-ok('人工声明 peak 优先', peakBasisOf({ ...inai, peakBasis: 'peak' }, base).basis === 'peak')
+// 7. 人工断言优先于自动识别（只认 peakBasisSource='manual' 的断言）
+ok(
+  '人工声明 none 优先',
+  peakBasisOf({ ...inai, peakBasis: 'none', peakBasisSource: 'manual' }, base).basis === 'none',
+)
+ok(
+  '人工声明 peak 优先',
+  peakBasisOf({ ...inai, peakBasis: 'peak', peakBasisSource: 'manual' }, base).basis === 'peak',
+)
+// 同步自己写回的结论（source=auto / 旧数据没有 source）必须每轮重算，
+// 否则第一次同步写完后站点改价再也带不动它（库里 34 条 none 曾这样冻死）
+ok(
+  '自动写回的 peakBasis 不被当成人工断言',
+  peakBasisOf({ ...inai, peakBasis: 'none', peakBasisSource: 'auto' }, base).basis === 'offpeak',
+)
 
 // 8. 落价：库里存峰价，谷价按基准价的谷/峰比自动算
 const resolved = resolveOfferPrice(
