@@ -4,8 +4,9 @@
  *   node .test/check-protocols.mjs
  */
 import { spawn } from 'node:child_process'
-import { mkdir } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 const DAEMON_PORT = 4400
 const MOCK_A = 5201
@@ -14,6 +15,7 @@ const BASE = `http://127.0.0.1:${DAEMON_PORT}`
 const KEY = 'test-gateway-key'
 
 const children = []
+let home = null
 let failures = 0
 let passes = 0
 
@@ -119,9 +121,8 @@ const GEMINI_TOOL = {
 }
 
 async function main() {
-  // 数据目录必须落在工作区内：沙箱外的临时目录写不进去
-  const home = join(process.cwd(), '.tmp-home', `proto-${Date.now().toString(36)}`)
-  await mkdir(home, { recursive: true })
+  // 临时数据目录放系统 temp，不往仓库里丢（AGENTS.md：仓库不留一次性文件）
+  home = await mkdtemp(join(tmpdir(), 'manageapi-proto-'))
   console.log('临时数据目录:', home)
 
   boot('.test/mock-upstream.mjs', { MODE: 'good', PORT: String(MOCK_A) }, `mock-${MOCK_A}`)
@@ -371,5 +372,6 @@ try {
   console.error('\n测试中断:', error)
 } finally {
   for (const child of children) child.kill()
+  if (home) await rm(home, { recursive: true, force: true }).catch(() => {})
   process.exit(failures ? 1 : 0)
 }

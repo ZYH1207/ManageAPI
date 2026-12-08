@@ -6,14 +6,14 @@
 import { spawn } from 'node:child_process'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { mkdirSync, openSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { openSync } from 'node:fs'
 
 const SRC = 'C:/Users/ZYH/.manage-api'
 const PORT = 4465
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const TMPROOT = join(process.cwd(), '.test', '_tmp')
-mkdirSync(TMPROOT, { recursive: true })
-const home = await mkdtemp(join(TMPROOT, 'home-'))
+// 临时目录放系统 temp，不往仓库里丢（AGENTS.md：仓库不留一次性文件）
+const home = await mkdtemp(join(tmpdir(), 'mapi-offpeak-'))
 await cp(SRC, home, { recursive: true })
 await rm(join(home, 'daemon.lock'), { force: true })
 const logFd = openSync(join(home, 'daemon.log'), 'a')
