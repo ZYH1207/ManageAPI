@@ -913,6 +913,13 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
       source: 'plaza',
     }
   } catch (error) {
+    // 两条路都是 404：这个站既没有可用渠道接口、也没开模型广场——它只是不提供
+    // 价目来源，不是故障。打上 code 让「可选」调用方（如免费模型认领）能跳过，
+    // 而显式点「同步价格」的地方仍然把消息展示给用户。
+    const missingBoth =
+      channelError &&
+      /404/.test(String(channelError.message || '')) &&
+      /404/.test(String(error.message || ''))
     if (channelError) {
       // 令牌失效（401/403，Sub2API 的 TOKEN_EXPIRED 属于这类）是最常见的失败原因，
       // 给出可执行的指引而不是把两个技术错误串在一起——用户该知道下一步去哪
@@ -923,9 +930,20 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
             `模型广场也未开启（${error.message}）。`,
         )
       }
-      throw new Error(
-        `可用渠道读取失败（${channelError.message}），模型广场也不可用（${error.message}）`,
+      const combined = `可用渠道读取失败（${channelError.message}），模型广场也不可用（${error.message}）`
+      if (missingBoth) {
+        const notSupported = new Error(combined)
+        notSupported.code = 'NO_PRICING_SOURCE'
+        throw notSupported
+      }
+      throw new Error(combined)
+    }
+    if (/404/.test(String(error.message || ''))) {
+      const notSupported = new Error(
+        '该站没有开启模型广场。填一个「令牌」就能读「可用渠道」，那里数据更全。',
       )
+      notSupported.code = 'NO_PRICING_SOURCE'
+      throw notSupported
     }
     throw new Error('该站没有开启模型广场。填一个「令牌」就能读「可用渠道」，那里数据更全。')
   }

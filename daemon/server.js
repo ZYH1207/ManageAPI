@@ -1502,6 +1502,11 @@ async function adoptFreeOffersFromPricing(provider, credentials = []) {
     }
     return summary
   } catch (error) {
+    // 站点既没开可用渠道、也没开模型广场：这不是同步失败，只是没有免费模型可认领。
+    // 报成 error 会让每次完整同步都顶一条红字，用户以为同步坏了。
+    if (error?.code === 'NO_PRICING_SOURCE') {
+      return { added: 0, revived: 0, repriced: 0, delisted: 0, groups: [], skipped: 'no-pricing-source' }
+    }
     return { error: error.message || String(error) }
   }
 }
@@ -2445,6 +2450,9 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     )
   }
   if (freeAdopted?.error) report.errors.push(`免费模型：${freeAdopted.error}`)
+  else if (freeAdopted?.skipped === 'no-pricing-source') {
+    report.notes.push('免费模型：站点未提供可用渠道/模型广场，跳过认领（不影响付费模型同步）')
+  }
   // 免费分组不给 /v1/models 是常态：这些 Key 的「没返回模型」不是失败而是说明
   const adoptedGroups = new Map(
     (freeAdopted?.groups || []).map((entry) => [inv.normalizeGroup(entry.group), entry]),
@@ -3066,7 +3074,11 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
   if (!fresh && cached) {
     const ttl = cached.error ? PRICING_FAIL_TTL_MS : PRICING_TTL_MS
     if (Date.now() - cached.at < ttl) {
-      if (cached.error) throw new HttpError(502, cached.error)
+      if (cached.error) {
+        const cachedError = new HttpError(502, cached.error)
+        if (cached.code) cachedError.code = cached.code
+        throw cachedError
+      }
     }
   }
 
@@ -3083,7 +3095,7 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
       pricingCache.set(providerId, { at: Date.now(), data: pricing })
     } catch (error) {
       const message = error.message || String(error)
-      pricingCache.set(providerId, { at: Date.now(), error: message })
+      pricingCache.set(providerId, { at: Date.now(), error: message, code: error.code || null })
       // 令牌失效：登录过的站先自动重登一次（冷却 10 分钟），成功就用新令牌
       // 重取一次；手动令牌/重登失败才标红到站点卡
       if (/HTTP (401|403)/.test(message)) {
@@ -3101,7 +3113,11 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
           throw new HttpError(502, `${message}（${relogin.reason}）`)
         }
       } else {
-        throw new HttpError(502, message)
+        const wrapped = new HttpError(502, message)
+        // 保留 fetchProviderPricing 打的机器可读标记（如 NO_PRICING_SOURCE），
+        // 否则「可选」调用方只能靠中文文案判断，文案一改就失效
+        if (error.code) wrapped.code = error.code
+        throw wrapped
       }
     }
   }
