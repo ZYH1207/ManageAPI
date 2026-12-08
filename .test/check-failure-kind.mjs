@@ -92,15 +92,14 @@ console.log('[3] 冷却会自动过期，或被之后的成功调用解除')
   ok(recovered.blocked === null, '之后探测成功 → 解除冷却')
   ok(recovered.status === 'healthy', '并且判健康')
 
-  // 单次预算超限只冷却 5 分钟：那一次请求太大，不代表供给不能用
+  // 单次预算超限是 request 级失败：换站也解决不了，不冷却站点、也不拉低可用率。
+  // 以前这里期望冷却 10 分钟，但 score.js 已按作用域跳过 request 级冷却，
+  // 且 failure.js 里那个 10 分钟常量再没有任何调用点（留着只会误导）。
   const budget = score([
     probe('b1', false, 'HTTP 403：{"error":{"code":"REQUEST_BUDGET_EXCEEDED"}}', 0.02),
   ]).get('b1')
-  ok(budget.blocked?.kind === 'budget', '单次预算超限单独归类')
-  const budgetExpired = score([
-    probe('b2', false, 'HTTP 403：{"error":{"code":"REQUEST_BUDGET_EXCEEDED"}}', 0.2),
-  ]).get('b2')
-  ok(budgetExpired.blocked === null, '12 分钟后已不在冷却（不是额度不足的 30 分钟）')
+  ok(budget.blocked === null, '单次预算超限不冷却站点')
+  ok(budget.availability === null, '也不拉低可用率')
 }
 
 console.log('[4] 真实流量里的额度失败同样不进可用率')

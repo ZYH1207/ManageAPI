@@ -46,8 +46,8 @@ export function failureScope(kind) {
 export const UNAVAILABLE_COOLDOWN_MS = {
   // 余额/额度类不是「等一会儿就好」，要人去充值或换 Key：给足半天再探。
   quota: 6 * 60 * 60 * 1000,
-  // 单次预算超限只说明这一单太大，10 分钟后照常参与竞争
-  budget: 10 * 60 * 1000,
+  // 注意：budget 是 request 级失败（这一单太大），score.js 按作用域直接跳过冷却，
+  // 这里不再保留时长——留着会被误读成「预算超限会冷却 10 分钟」。
   // 限流至少半小时：之前 5 分钟的冷却比重试节奏（20 分钟）还短，
   // 等于没有冷却，同一条供给一天被探 60 多次，还越探越限流。
   'rate-limit': 30 * 60 * 1000,
@@ -64,7 +64,8 @@ export const UNAVAILABLE_COOLDOWN_MS = {
 const RULES = [
   {
     // 单次请求的预算/上限被拒（REQUEST_BUDGET_EXCEEDED）：这一次请求太大，
-    // 不代表这条供给不能用——换个小的就过了。给个短冷却，别把它晾半小时
+    // 不代表这条供给不能用——换个小的就过了。request 级失败不冷却站点
+    // （见 score.js：换站也解决不了，冷却只会让好站白闲置）。
     kind: 'budget',
     scope: 'request',
     test: /request[_\s-]?budget[_\s-]?exceeded|本次预计需要|单次.{0,4}(预算|上限)/i,
