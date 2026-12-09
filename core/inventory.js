@@ -1795,14 +1795,20 @@ async function renewProviderSession(providerId, { force = false, ignoreCooldown 
         })
         method = 'refresh'
       } catch (error) {
-        // 只有站方明确拒绝（4xx）才判定刷新凭据失效；超时/5xx 是站点抽风，不逼迫用户重登
-        const denied = [400, 401, 403, 404, 405].includes(error.status)
+        // 只有站方明确拒绝（4xx）才判定刷新凭据失效；超时/5xx 是站点抽风，不逼迫用户重登。
+        // 401 基本就是会话到期/被撤销；403/404 也可能是 Cloudflare 拦截或发版时端点
+        // 暂时不存在——仍然进熔断，但调度器每 6h 会强制重试一次，误判能自己恢复。
+        const status = Number(error.status)
+        const denied = [400, 401, 403, 404, 405].includes(status)
+        const detail = String(error.message || error).slice(0, 120)
         if (imported) {
           deadSession = denied
           throw new Error(
             denied
-              ? '站点的刷新会话已失效，请在浏览器重新登录后导入新的登录响应'
-              : `刷新会话暂时失败（${String(error.message || error).slice(0, 120)}），稍后会重试`,
+              ? status === 401
+                ? '站点的刷新会话已失效（登录会话到期或被撤销，刷新令牌救不回来），请在浏览器重新登录后导入新的登录响应'
+                : `站点拒绝了刷新请求（HTTP ${status}，可能是临时风控或接口异常），已暂停自动续期并会在稍后重试；若持续失败请重新登录后导入登录响应`
+              : `刷新会话暂时失败（${detail}），稍后会重试`,
           )
         }
         if (!denied || !provider.loginCred) throw error
@@ -1864,9 +1870,28 @@ async function renewProviderSession(providerId, { force = false, ignoreCooldown 
   }
 }
 
-/** 到期前主动续期的提前量：令牌寿命的 20%，夹在 10 分钟 ~ 2 小时之间（24h 令牌=提前 2h） */
+/**
+ * 到期前主动续期的提前量：令牌寿命的一半（短寿令牌最多提前一半寿命）。
+ *
+ * 以前是「寿命的 20%，最多提前 2 小时」：24h 令牌只在到期前 2h 才续。很多
+ * Sub2API 站的刷新令牌和访问令牌是同一档寿命（实测 X-AI / HiKaRi 在刷新后
+ * 约 26h 就会被站方拒绝），本机凌晨休眠 6 小时就能把整个续期窗口睡过去，
+ * 醒来时刷新令牌已经一起过期，只能重新导入。提前到寿命一半（24h 令牌=12h、
+ * 72h 令牌=36h）后，刷新令牌在任意时刻都还剩至少一半寿命，过夜/短时断网
+ * 不会再把它熬死。多出来的刷新都很便宜（一两天一次），比重新导入划算。
+ */
 const RENEW_LEAD_MIN_MS = 10 * 60 * 1000
-const RENEW_LEAD_MAX_MS = 2 * 60 * 60 * 1000
+const RENEW_LEAD_RATIO = 0.5
+
+/**
+ * 被判死的会话多久强制重试一次。
+ *
+ * 站方对刷新接口回 403/404 不一定是「真的死了」：Cloudflare 拦截、发版时
+ * 端点暂时 404 都会走到这里。以前一旦标记 sessionDead 就永久熔断，用户只能
+ * 手动重新导入；现在每隔一段时间放行一次，临时故障能自己恢复，真死了的站
+ * 也只多打几次（每天最多 4 次），不会撞风控。
+ */
+const DEAD_RETRY_MS = 6 * 60 * 60 * 1000
 
 /**
  * 到期前主动续期。
@@ -1875,8 +1900,9 @@ const RENEW_LEAD_MAX_MS = 2 * 60 * 60 * 1000
  * 已经过期、还没被采集碰到的——那段时间网关调它必然失败。现在按 expiresAt
  * 提前续，失败也不改令牌状态（自动续期本身有冷却，失败原因落在 tokenRenewError）。
  *
- * 已判定失效（sessionDead / tokenStatus='invalid'）的站直接跳过：那种站再打一万次
- * 也不会好，只会撞风控，等用户重新导入后 sessionDead 会被清掉。
+ * 已判定失效（sessionDead / tokenStatus='invalid'）的站不会按到期时间反复打，
+ * 但每 DEAD_RETRY_MS 强制试一次：站方临时 403/404 造成的误判能自己恢复，
+ * 真死了的站也只多打几次，等用户重新导入后 sessionDead 会被清掉。
  *
  * @returns {Promise<Array<{providerId:string, name:string, ok:boolean, method?:string, reason?:string}>>}
  */
@@ -1887,25 +1913,33 @@ export async function renewExpiringSessions({ db: knownDb = null, logger = conso
   for (const p of db.providers) {
     if (p.paused || !p.adminToken) continue
     if (!renewModeOf(p)) continue
-    if (p.sessionDead || p.tokenStatus === 'invalid') continue
+    if (p.sessionDead || p.tokenStatus === 'invalid') {
+      // 熔断中的站：只在过了重试间隔后强制试一次，避免每分钟空打
+      const lastTry = Date.parse(p.tokenRenewAttemptAt || '')
+      if (Number.isFinite(lastTry) && now - lastTry < DEAD_RETRY_MS) continue
+      due.push({ provider: p, force: true })
+      continue
+    }
     const expiresAt = Date.parse(p.adminTokenExpiresAt || '')
     if (!Number.isFinite(expiresAt)) continue
     const issuedAt = Date.parse(p.tokenRenewedAt || '')
     const lifetime = Number.isFinite(issuedAt) && expiresAt > issuedAt ? expiresAt - issuedAt : 0
-    // 提前量按寿命算，但不许超过寿命的一半：短寿令牌（测试站 60 秒）若按 10 分钟
-    // 下限提前，就会「刚续完立刻又到期」，每分钟续一次把旋转令牌耗光、还撞风控
-    const base = Math.min(RENEW_LEAD_MAX_MS, Math.max(RENEW_LEAD_MIN_MS, lifetime * 0.2))
+    // 提前量按寿命一半算，但不许超过寿命本身的一半（短寿测试令牌 60 秒时
+    // 就是提前 30 秒；按 10 分钟下限提前会「刚续完立刻又到期」，把旋转令牌耗光）
+    const base = Math.max(RENEW_LEAD_MIN_MS, lifetime * RENEW_LEAD_RATIO)
     const lead = lifetime > 0 ? Math.min(base, lifetime / 2) : base
     if (expiresAt - now > lead) continue
-    due.push(p)
+    due.push({ provider: p, force: false })
   }
   const results = []
-  for (const p of due) {
-    const result = await autoRelogin(p.id).catch((error) => ({ ok: false, reason: error.message }))
+  for (const { provider: p, force } of due) {
+    const result = await autoRelogin(p.id, { force }).catch((error) => ({ ok: false, reason: error.message }))
     results.push({ providerId: p.id, name: p.name, ...result })
     if (result.ok) {
-      logger.info?.(`[续期] ${p.name}：到期前主动续期成功（${result.method === 'refresh' ? '刷新令牌' : '账号密码'}）`)
-    } else {
+      logger.info?.(
+        `[续期] ${p.name}：${force ? '失效会话重试' : '到期前主动续期'}成功（${result.method === 'refresh' ? '刷新令牌' : '账号密码'}）`,
+      )
+    } else if (!force) {
       logger.warn?.(`[续期] ${p.name}：到期前续期失败——${result.reason}`)
     }
   }
@@ -1930,7 +1964,8 @@ export function parseProviderSession(input) {
     if (!text) throw new Error('登录响应是空的')
     // 允许直接贴裸令牌（有的站只在控制台给一串 access_token）
     if (!text.startsWith('{') && !text.startsWith('"')) {
-      return { token: text.replace(/^Bearer\s+/i, ''), refreshToken: null, expiresAt: null }
+      const token = text.replace(/^Bearer\s+/i, '')
+      return { token, refreshToken: null, expiresAt: providers.jwtExpiresAt(token) }
     }
     try {
       raw = JSON.parse(text)
@@ -1971,6 +2006,9 @@ export function parseProviderSession(input) {
   } else if (Number.isFinite(expiresIn) && expiresIn > 0) {
     expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString()
   }
+  // 最后兜底：sub2api 的 access token 是 JWT，payload 里的 exp 一样可信。
+  // 用户只贴令牌、或站点没回 expires_in 时，没有这一步就不会有「到期前主动续期」。
+  if (!expiresAt) expiresAt = providers.jwtExpiresAt(token)
   return { token: token.replace(/^Bearer\s+/i, ''), refreshToken, expiresAt }
 }
 

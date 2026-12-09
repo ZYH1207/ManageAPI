@@ -543,10 +543,10 @@ const EN = {
   '站点开了人机验证？手动导入登录响应': 'Site uses a captcha? Import the login response manually',
   '账号密码登录被站点的人机验证拦住了，改走这条：':
     'Password sign-in was blocked by the site’s captcha — use this instead:',
-  '这个站的刷新令牌已被站方拒绝，自动续期已暂停，需要重新导入登录响应：':
-    'This site rejected the refresh token, so auto-renew is paused — import the login response again:',
-  '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能一直自动续期）：':
-    'Paste the login response you captured in the browser here (a refresh_token keeps it renewing by itself):',
+  '这个站拒绝了刷新令牌（可能是会话到期，也可能是临时拦截；网关会隔几小时重试）。一直失败就重新登录并导入新的登录响应：':
+    'This site rejected the refresh token (the session may have expired, or it may be a temporary block; the gateway retries every few hours). If it keeps failing, sign in again and import a new login response:',
+  '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能自动续期；站点自己的登录会话寿命到期后仍需重新导入）：':
+    'Paste the login response you captured in the browser here (a refresh_token renews it automatically; once the site’s own login session expires you still need to import again):',
   '怎么拿：正常登录站点后台 → 打开开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。 本工具不做验证码绕过。':
     'How to get it: sign in to the site normally → open DevTools → Network → find the login request → paste the whole response JSON. This tool does not bypass captchas.',
   '立即续期': 'Renew now',
@@ -558,8 +558,8 @@ const EN = {
   '不续期': 'No auto-renew',
   '到期': 'expires',
   '重新读取': 'Reload',
-  '会自动续期：快到期时用刷新令牌换新的，不用你管':
-    'Renews itself: a refresh token takes over before expiry — nothing for you to do',
+  '会自动续期：快到期时用刷新令牌换新的；站点自己的登录会话寿命到期后仍需重新导入':
+    'Renews itself with the refresh token before expiry; once the site’s own login session expires you still need to import again',
   '会自动续期：过期时用账号密码重新登录': 'Renews itself: it signs in again with the saved account when it expires',
   '这个站没法自动续期，过期后重新账号登录一次': 'This site cannot auto-renew; sign in again once it expires',
   '用站点后台账号登录一次，之后自动续期': 'Sign in once with the site account; it renews itself afterwards',
@@ -575,8 +575,8 @@ const EN = {
     'Session dead: the site rejected the refresh token, so auto-renew is paused — sign in again and paste the login response',
   '需重新导入': 'Needs re-import',
   '重新导入': 'Re-import',
-  '站点已拒绝刷新令牌，自动续期已暂停：重新登录一次并把登录响应导入即可恢复':
-    'The site rejected the refresh token, so auto-renew is paused: sign in once and import the login response to recover',
+  '站点已拒绝刷新令牌（站点自己的登录会话可能有固定寿命，刷新不一定能延长）：重新登录一次并导入新的登录响应即可恢复':
+    'The site rejected the refresh token (the site’s own login session may have a fixed lifetime that refreshing cannot extend): sign in once and import a new login response to recover',
   '重新登录一次：把浏览器里的登录响应导入后，自动续期恢复':
     'Sign in again: after importing the browser login response, auto-renew resumes',
   '登录态可用，但不会自动续期': 'Session works but does not renew itself',

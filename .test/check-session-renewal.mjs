@@ -1,12 +1,16 @@
 /**
  * 持久化登录 / 令牌自动续期自检（假站点 + 临时数据目录，不联网）。
  *
- * 钉死五件事：
+ * 钉死这些事：
  *   1. 账号密码登录要把 refresh_token、userId、到期时间都存下来
  *   2. 401 后优先用刷新令牌静默续期，不重复打密码登录
  *   3. 刷新令牌是旋转式的：旧的再用必须被站点拒绝，本地不能拿旧值硬刷
  *   4. 同站并发 401 只触发一次续期（renewals Map），否则第二次会拿作废的 refresh
  *   5. 人机验证站不硬闯：登录明确报 BROWSER_LOGIN_REQUIRED，改走「导入登录响应」
+ *   6. 响应没给 expires_in 时，从 access token 的 JWT exp 推断到期时间
+ *   7. 到期前主动续期按寿命一半提前（24h 令牌剩 12h 就续），给休眠留缓冲
+ *   8. 刷新响应里的 refreshToken（驼峰）也要认，不能丢掉旋转后的新令牌
+ *   9. 403/404 这类临时拒绝熔断后每 6h 强制重试一次，站点恢复能自愈
  *
  * 用法：node .test/check-session-renewal.mjs
  */
@@ -38,8 +42,12 @@ const check = (name, ok, extra = '') => {
 const stats = { login: 0, refresh: 0, profile: 0 }
 let currentRefresh = 'refresh-1'
 let seq = 1
-// 模拟「站方拒绝刷新令牌」：打开后所有 refresh 都回 401（用来验失败留痕与熔断）
+// 模拟「站方拒绝刷新令牌」：打开后所有 refresh 都回 rejectRefreshStatus
+// （用来验失败留痕与熔断；403/404 用来验临时拦截不会永久焊死）
 let rejectRefresh = false
+let rejectRefreshStatus = 401
+// 刷新响应里新 refresh_token 的字段名：有些部署用驼峰，漏读会把旋转后的新令牌丢掉
+let refreshTokenField = 'refresh_token'
 const validAccess = new Set(['access-1'])
 const validRefresh = new Set(['refresh-1'])
 
@@ -62,7 +70,7 @@ const server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/api/v1/auth/refresh') {
       stats.refresh += 1
       if (rejectRefresh) {
-        json(401, { message: 'refresh token revoked' })
+        json(rejectRefreshStatus, { message: rejectRefreshStatus === 401 ? 'refresh token revoked' : 'temporary blocked' })
         return
       }
       let parsed = {}
@@ -81,7 +89,9 @@ const server = createServer((req, res) => {
       const access = `access-${seq}`
       validAccess.add(access)
       validRefresh.add(currentRefresh)
-      json(200, { data: { access_token: access, refresh_token: currentRefresh, expires_in: 3600 } })
+      const payload = { access_token: access, expires_in: 3600 }
+      payload[refreshTokenField] = currentRefresh
+      json(200, { data: payload })
       return
     }
     if (req.method === 'GET' && (req.url === '/api/v1/user/profile' || req.url === '/api/user/self')) {
@@ -276,6 +286,87 @@ try {
   const c = inv.parseProviderSession('{"data":{"token":"t-1","refreshToken":"r-2"}}')
   check('data 包裹的 token', c.token === 't-1')
   check('驼峰 refreshToken', c.refreshToken === 'r-2')
+  // sub2api 的 access token 是 JWT；只贴令牌时也要能推出到期时间，否则永远不会提前续期
+  const jwtExp = Math.floor((Date.now() + 6 * 3600 * 1000) / 1000)
+  const jwt = [
+    Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url'),
+    Buffer.from(JSON.stringify({ exp: jwtExp, iat: Math.floor(Date.now() / 1000) })).toString('base64url'),
+    'sig',
+  ].join('.')
+  const d = inv.parseProviderSession(jwt)
+  check('裸 JWT 推出 exp', Math.abs(Date.parse(d.expiresAt) - jwtExp * 1000) < 1000, String(d.expiresAt))
+
+  console.log('12) 响应没给 expires_in：导入后从 JWT exp 落到库里，后续能提前续期')
+  validAccess.add(jwt)
+  validRefresh.add('refresh-jwt')
+  const importedJwt = await inv.importProviderSession(created.id, {
+    access_token: jwt,
+    refresh_token: 'refresh-jwt',
+  })
+  check('导入成功', importedJwt.ok === true, String(importedJwt.reason || ''))
+  p = await readProvider(created.id)
+  check('到期时间来自 JWT', Math.abs(Date.parse(p.adminTokenExpiresAt) - jwtExp * 1000) < 1000, String(p.adminTokenExpiresAt))
+
+  console.log('13) 到期前主动续期：24h 令牌在剩 12h 时就该续（给休眠留出缓冲）')
+  const H = 3600 * 1000
+  await inv.updateProvider(created.id, {
+    adminTokenExpiresAt: new Date(Date.now() + 13 * H).toISOString(),
+    tokenRenewedAt: new Date(Date.now() - 11 * H).toISOString(),
+  })
+  inv.clearReloginCooldown(created.id)
+  const quiet2 = { info() {}, warn() {} }
+  let beforeLead = stats.refresh
+  const notYet = await inv.renewExpiringSessions({ logger: quiet2 })
+  check('还剩 13h 不打扰', !notYet.some((row) => row.providerId === created.id) && stats.refresh === beforeLead, String(stats.refresh - beforeLead))
+  await inv.updateProvider(created.id, {
+    adminTokenExpiresAt: new Date(Date.now() + 10 * H).toISOString(),
+  })
+  inv.clearReloginCooldown(created.id)
+  const early = await inv.renewExpiringSessions({ logger: quiet2 })
+  check('还剩 10h 就续上', early.some((row) => row.providerId === created.id && row.ok) && stats.refresh === beforeLead + 1, JSON.stringify(early))
+
+  console.log('14) 刷新响应用驼峰 refreshToken 时不能丢掉旋转后的新令牌')
+  refreshTokenField = 'refreshToken'
+  inv.clearReloginCooldown(created.id)
+  const camel = await inv.autoRelogin(created.id)
+  check('驼峰字段刷新成功', camel.ok === true && camel.method === 'refresh', String(camel.reason || ''))
+  refreshTokenField = 'refresh_token'
+  inv.clearReloginCooldown(created.id)
+  const nextRound = await inv.autoRelogin(created.id)
+  check('下一轮用的是新令牌', nextRound.ok === true && nextRound.method === 'refresh', String(nextRound.reason || ''))
+
+  console.log('15) 403/404 类临时拒绝：熔断后每 6h 强制重试，站点恢复后能自愈')
+  rejectRefresh = true
+  rejectRefreshStatus = 403
+  inv.clearReloginCooldown(created.id)
+  const blocked = await inv.autoRelogin(created.id, { force: true, ignoreCooldown: true })
+  p = await readProvider(created.id)
+  check('403 进入熔断', blocked.ok === false && p.sessionDead === true, String(blocked.reason))
+  // tokenRenewAttemptAt 是内部簿记，updateProvider 不开放这个字段；测试直接写库
+  const setAttemptAt = (msAgo) =>
+    store.mutate((db) => {
+      const target = db.providers.find((x) => x.id === created.id)
+      target.tokenRenewAttemptAt = new Date(Date.now() - msAgo).toISOString()
+    })
+  await setAttemptAt(1 * H)
+  let beforeRetry = stats.refresh
+  await inv.renewExpiringSessions({ logger: quiet2 })
+  check('6h 内不空打', stats.refresh === beforeRetry, String(stats.refresh - beforeRetry))
+  await setAttemptAt(7 * H)
+  inv.clearReloginCooldown(created.id)
+  beforeRetry = stats.refresh
+  await inv.renewExpiringSessions({ logger: quiet2 })
+  check('6h 后强制重试一次', stats.refresh === beforeRetry + 1, String(stats.refresh - beforeRetry))
+  rejectRefresh = false
+  inv.clearReloginCooldown(created.id)
+  await setAttemptAt(7 * H)
+  const healed = await inv.renewExpiringSessions({ logger: quiet2 })
+  p = await readProvider(created.id)
+  check(
+    '临时故障恢复后解熔断',
+    healed.some((row) => row.providerId === created.id && row.ok) && p.sessionDead === false && p.tokenStatus === 'ok',
+    `${JSON.stringify(healed)} / ${p.sessionDead} / ${p.tokenStatus}`,
+  )
 } finally {
   await new Promise((resolve) => server.close(resolve))
   await rm(home, { recursive: true, force: true }).catch(() => {})

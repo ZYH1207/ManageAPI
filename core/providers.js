@@ -983,6 +983,30 @@ export function tokenExpiresAt(data, now = Date.now()) {
 }
 
 /**
+ * 从访问令牌 JWT 的 exp 声明推断到期时间（只读，不验签）。
+ *
+ * Sub2API 发的是 JWT（payload 带 exp/iat），但登录/刷新响应不一定再带
+ * expires_in / expires_at；用户手动导入时更常见的是只贴令牌本体。没有到期
+ * 时间，「到期前主动续期」就完全不会跑，只能等采集撞 401——机器休眠或断网
+ * 错过刷新窗口时，整段登录会话就一起过期了。这里只把 exp 当作最后兜底，
+ * 响应里显式给的字段仍然优先。
+ */
+export function jwtExpiresAt(token) {
+  const parts = String(token || '').split('.')
+  if (parts.length !== 3) return null
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+    const exp = Number(payload?.exp)
+    if (!Number.isFinite(exp) || exp <= 0) return null
+    const ms = exp * 1000
+    if (ms > 8.64e15) return null
+    return new Date(ms).toISOString()
+  } catch {
+    return null
+  }
+}
+
+/**
  * Sub2API 的旋转式刷新令牌接口。刷新成功后旧的 refresh_token 立即作废，
  * 所以同一站的并发续期必须串行（inventory 里用 renewals Map 保证）。
  *
@@ -1002,8 +1026,10 @@ export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 
   if (!d?.access_token) throw new Error('站点刷新响应里没有 access_token，请重新登录并导入登录响应')
   return {
     token: d.access_token,
-    refreshToken: d.refresh_token || null,
-    expiresAt: tokenExpiresAt(d),
+    // 字段名各站不统一：下划线（sub2api）和驼峰都认，否则旋转后新令牌会被丢掉，
+    // 下一次拿着已作废的旧 refresh 去打站，直接把整段会话打死
+    refreshToken: d.refresh_token || d.refreshToken || null,
+    expiresAt: tokenExpiresAt(d) || jwtExpiresAt(d.access_token),
     kind: 'sub2api',
   }
 }
@@ -1070,8 +1096,8 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
             const raw = d?.user_id ?? d?.user?.id ?? d?.id
             return raw === null || raw === undefined ? null : String(raw)
           })(),
-          refreshToken: d?.refresh_token || null,
-          expiresAt: tokenExpiresAt(d),
+          refreshToken: d?.refresh_token || d?.refreshToken || null,
+          expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
           kind: 'sub2api',
         }
       }
@@ -1094,8 +1120,9 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
       return {
         token,
         userId: uid === null || uid === undefined ? null : String(uid),
+        // new-api/one-api 没有 sub2api 的刷新端点，别把响应里的字段当成可续期凭据
         refreshToken: null,
-        expiresAt: tokenExpiresAt(d),
+        expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
         kind: kind === 'one-api' ? 'one-api' : 'new-api',
       }
     } catch (error) {

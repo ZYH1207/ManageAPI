@@ -348,7 +348,7 @@ ZCode（智谱）走另一条路：它的授权是桌面协议 `zcode://…`，�
 
 ## 已知限制
 
-- **余额和账单都要站点登录态。** one-api 的 `/api/user/self`、sub2api 的 `/api/v1/usage` 要的都是登录态，不是 `sk-` key，而不少站直接关了这类接口。在站点卡片「账号登录」（或「导入登录态」）一次即可，之后过期会**自动续期**（刷新令牌优先，其次用账号密码重新登录），续不上的站会在卡片上写明原因。读不到就显示「无数据 / 未采集」，工具不猜数字。
+- **余额和账单都要站点登录态。** one-api 的 `/api/user/self`、sub2api 的 `/api/v1/usage` 要的都是登录态，不是 `sk-` key，而不少站直接关了这类接口。在站点卡片「账号登录」（或「导入登录态」）一次即可，之后过期会**自动续期**（刷新令牌优先，其次用账号密码重新登录），续不上的站会在卡片上写明原因。注意：导入型会话受**站点自己的登录会话寿命**限制，刷新令牌不能无限延长，到期后仍需重新导入一次；用账号密码登录的站才能靠密码自动重登。读不到就显示「无数据 / 未采集」，工具不猜数字。
 - **成本口径要靠实测或手填，否则按 ×1 算。** 没测也没填的站，它的标价会按「一个数字=一元钱」折算；如果是美元标价、人民币扣费的站，这一行会显得比实际便宜约 7 倍。界面上这种行会标「未实测」，点「重测成本口径」就能拉回真实值。粒度目前是**站点级（按分组）**，同一站不同分组口径不同时要靠手填覆盖。
 - **只代理对话类接口**：OpenAI 的 `/v1/chat/completions`、`/v1/models`，OpenAI Responses 的 `/v1/responses`（含 `previous_response_id` 续接与 GET/DELETE 已保存响应），Anthropic 的 `/v1/messages`（含 `count_tokens`），Gemini 的 `/v1beta/models/*:generateContent|streamGenerateContent|countTokens`；embeddings / images 没做。
 - **Responses 方言只保证共同子集无损。** 文本、流式、函数调用、usage、错误形状是完整的；`custom` 工具会近似成 function；`reasoning` 正文能透传但签名、加密推理、服务端托管工具（`web_search` / `file_search` / `computer_use` 等）无法映射，遇到时会降级并打日志，不会静默假装支持。`previous_response_id` 的上下文由网关自己保存（默认 24 小时 / 200 轮），不是 OpenAI 的服务端状态。

@@ -205,9 +205,9 @@ function renewalTile(p) {
   // 这时「立即续期」按钮按下去必然失败（除非站点恢复），换成直接引导重新导入。
   const dead = Boolean(p.sessionDead)
   const hint = dead
-    ? t('站点已拒绝刷新令牌，自动续期已暂停：重新登录一次并把登录响应导入即可恢复')
+    ? t('站点已拒绝刷新令牌（站点自己的登录会话可能有固定寿命，刷新不一定能延长）：重新登录一次并导入新的登录响应即可恢复')
     : p.renewable === 'refresh'
-      ? t('会自动续期：快到期时用刷新令牌换新的，不用你管')
+      ? t('会自动续期：快到期时用刷新令牌换新的；站点自己的登录会话寿命到期后仍需重新导入')
       : p.renewable === 'login'
         ? t('会自动续期：过期时用账号密码重新登录')
         : p.hasAdminToken
@@ -2948,8 +2948,8 @@ function setSessionImportVisible(visible, { reason = 'manual' } = {}) {
       reason === 'captcha'
         ? '账号密码登录被站点的人机验证拦住了，改走这条：'
         : reason === 'dead'
-          ? '这个站的刷新令牌已被站方拒绝，自动续期已暂停，需要重新导入登录响应：'
-          : '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能一直自动续期）：'
+          ? '这个站拒绝了刷新令牌（可能是会话到期，也可能是临时拦截；网关会隔几小时重试）。一直失败就重新登录并导入新的登录响应：'
+          : '在浏览器里拿到登录响应后贴到这里（里面有 refresh_token 就能自动续期；站点自己的登录会话寿命到期后仍需重新导入）：'
     // 验证码是被动失败后展开的，用警示色把原因说清楚；其余两种是用户主动选的路
     lead.classList.toggle('captcha', reason === 'captcha')
     translateDom(block)
@@ -8024,7 +8024,7 @@ document.addEventListener('submit', async (event) => {
       render()
       toast(
         info.renewable
-          ? `登录态已导入（${info.kind || '已识别'}），之后靠刷新令牌自动续期`
+          ? `登录态已导入（${info.kind || '已识别'}），之后靠刷新令牌自动续期；站点自己的会话寿命到期后仍需重新导入`
           : '登录态已导入，但站点没给刷新令牌——过期后需要重新导入一次',
       )
       await runFullSync(providerId)
