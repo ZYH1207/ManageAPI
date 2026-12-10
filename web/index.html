@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ManageAPI · 个人专属API网关</title>
-  <!-- 内联 favicon：否则浏览器会请求 /favicon.ico，控制台每页一条 404 -->
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230f766e'/%3E%3Cpath d='M12 5l7 3.5v7L12 19l-7-3.5v-7L12 5z' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E" />
+  <!-- 内联 favicon：01 汇流（三路汇入一个网关，再统一出口）；16px 用无输入圆点的微缩版 -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%230f766e'/%3E%3Cg fill='none' stroke='white' stroke-width='5.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 18 C16 18 19 32 25 32'/%3E%3Cpath d='M10 32 H25'/%3E%3Cpath d='M10 46 C16 46 19 32 25 32'/%3E%3Cpath d='M37 32 H50'/%3E%3Cpath d='M45 26.5 L51 32 L45 37.5'/%3E%3C/g%3E%3Ccircle cx='31' cy='32' r='6' fill='white'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -13,8 +13,11 @@
     <aside class="sidebar">
       <div class="brand">
         <span class="logo">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 17 10 5 10-5" /><path d="m2 12 10 5 10-5" />
+          <!-- 01 汇流：三条上游线汇入网关节点，再从同一个出口出去 -->
+          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 18 C16 18 19 32 25 32" /><path d="M10 32 H25" /><path d="M10 46 C16 46 19 32 25 32" />
+            <path d="M37 32 H50" /><path d="M45 26.5 L51 32 L45 37.5" />
+            <circle cx="31" cy="32" r="6" fill="currentColor" stroke="none" />
           </svg>
         </span>
         <div class="brand-text">
@@ -1250,8 +1253,10 @@
       <div class="modal-body">
         <div class="contact-intro">
           <span class="contact-logo">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 17 10 5 10-5" /><path d="m2 12 10 5 10-5" />
+            <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 18 C16 18 19 32 25 32" /><path d="M10 32 H25" /><path d="M10 46 C16 46 19 32 25 32" />
+              <path d="M37 32 H50" /><path d="M45 26.5 L51 32 L45 37.5" />
+              <circle cx="31" cy="32" r="6" fill="currentColor" stroke="none" />
             </svg>
           </span>
           <div>
