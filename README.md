@@ -1,24 +1,53 @@
-# ManageAPI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-lockup-dark.svg">
+    <img src="docs/logo-lockup.svg" width="320" alt="ManageAPI：AI 中转站管理与统一 API 网关">
+  </picture>
+</p>
 
-**管好你买的多个 AI 中转站：算清哪家最便宜、盯住哪家在偷工、用一个 Key 走全部站点。**
+<p align="center">
+  <b>管理并监控你的 AI 中转站：跨站比价、降智检测、统一 API 网关，一个 Key 走全部站点。</b>
+</p>
 
-零依赖、零构建、纯本地。一个 Node 进程 + 一个网页，数据不出本机。
+<p align="center">
+  本地运行的 AI 中转站管理与监控工具：零依赖、零构建，数据不出本机。
+</p>
 
-**中文** · [English](README.en.md)
+<p align="center">
+  <a href="https://github.com/ZYH1207/ManageAPI/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/ZYH1207/ManageAPI?style=flat-square&logo=github&logoColor=white&color=0f766e"></a>
+  <a href="https://github.com/ZYH1207/ManageAPI/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/ZYH1207/ManageAPI/total?style=flat-square&label=downloads&color=0f766e"></a>
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/ZYH1207/ManageAPI?style=flat-square&color=0f766e"></a>
+  <img alt="QQ group" src="https://img.shields.io/badge/QQ_group-361801207-12b7f5?style=flat-square&logo=tencentqq&logoColor=white">
+  <a href="https://github.com/ZYH1207/ManageAPI/blob/main/package.json"><img alt="version" src="https://img.shields.io/github/package-json/v/ZYH1207/ManageAPI?style=flat-square&label=version&color=0f766e"></a>
+  <a href="https://nodejs.org/"><img alt="node" src="https://img.shields.io/badge/node-%E2%89%A520-339933?style=flat-square&logo=node.js&logoColor=white"></a>
+  <a href="https://github.com/ZYH1207/ManageAPI/blob/main/package.json"><img alt="zero dependencies" src="https://img.shields.io/badge/dependencies-0-0f766e?style=flat-square"></a>
+</p>
 
-![概览页](docs/screenshot-overview.png)
+<p align="center">
+  <b>简体中文</b> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="#快速开始"><img alt="get started" src="https://img.shields.io/badge/GET_STARTED-0f766e?style=for-the-badge"></a>
+  <a href="docs/"><img alt="docs" src="https://img.shields.io/badge/DOCS-115e59?style=for-the-badge&logo=readthedocs&logoColor=white"></a>
+  <a href="https://github.com/ZYH1207/ManageAPI/issues"><img alt="issues" src="https://img.shields.io/badge/ISSUES-b42318?style=for-the-badge&logo=github&logoColor=white"></a>
+</p>
 
 ---
 
-## 它解决什么问题
+[快速开始](#快速开始) · [界面](#界面) · [核心设计](#核心设计) · [数据与安全](#数据与安全) · [已知限制](#已知限制) · [开发](#开发)
 
-同时买了几个中转站的人都会撞上这三件事：
+## 它解决什么
 
-1. **算不清哪个划算。** 有的标 `$2.5/M`，有的标「0.4 倍」，有的按千 token，还有按次、按分组打折的。得先把计价口径统一才能比。
-2. **不知道有没有降智。** 站还活着，但悄悄换成便宜模型，或者压低 `max_tokens` 只吐一半。探活接口查不出来。
-3. **切换很烦。** 每个客户端都要配一份 base_url 和 Key，哪家便宜就挨个改。
+ManageAPI 把多站价格换算到同一口径、用探针检查是否降智，再用统一网关接管全部客户端。
 
-ManageAPI 针对这三点分别做了 **比价**、**探针**、**网关**。
+同时买几个中转站的人都会撞上这三件事：
+
+1. **算不清哪家划算。** 标价有 `$2.5/M`、有「0.4 倍」、有按千 token、有按次，不统一口径就没法比。
+2. **不知道有没有降智。** 站还活着，但悄悄换成便宜模型，或压低 `max_tokens` 只吐一半；探活查不出来。
+3. **切换很烦。** 每个客户端一份 base_url + Key，哪家便宜就挨个改。
+
+对应三个能力：**比价**、**探针**、**网关**。
 
 ## 快速开始
 
@@ -39,366 +68,151 @@ node daemon/index.js --open        # 启动后自动开浏览器
 
 **五步上手**
 
-1. **站点**页添加中转站（地址结尾带 `/v1`），粘贴它的 Key
-2. 点 **一键同步**：拉模型、读余额、识别分组一次跑完
-3. 没认出分组就到卡片上的**分组倍率**面板点 **重新读取**，选你实际买的那一档
+1. **站点**页添加中转站（地址以 `/v1` 结尾），粘贴 Key
+2. 点 **一键同步**：拉模型、读余额、识别分组
+3. 分组没认出来，就在卡片上的**分组倍率**面板点 **重新读取**，选实际买的档位
 4. 缺官方价的模型去 **基准价**页补上，或载入内置参考价
 5. 去 **探针**页跑一次检测，让程序知道哪些站可信
 
-之后网关就会自动选站，也可以在 **智能决策**页手动调序。
-
----
+之后就交给网关自动选站；也可以在 **智能决策**页手动调序。
 
 ## 界面
 
-左侧九页，每页一件事。
+AI 中转站管理面板：左侧九页，每页一件事。深色模式、中英双语（跟随浏览器语言，偏好存 `localStorage`），顶栏「文档」打开内置说明。
 
-| 页面 | 用途 |
-|---|---|
-| **概览** | 一句话结论、关键指标（Token 用量 / 平均响应 / 真实花费；Token 与花费可切今天 / 近 7 天 / 近 30 天）、余额趋势、站点榜 |
-| **站点** | 余额曲线、倍率变动、上游公告；站点与 Key 管理（版式参考 [bejix/upstream-ops](https://github.com/bejix/upstream-ops)） |
-| **免费** | 中转站免费模型与平台积分，独立成页、不参与付费比价 |
+| 页面 | 用途 ||---|---|
+| **概览** | 一句话结论、关键指标、余额趋势、站点榜 |
+| **站点** | 余额曲线、倍率变动、上游公告；站点与 Key 管理 |
+| **免费** | 免费模型与平台积分，独立成页、不参与付费比价 |
 | **比价** | 同一模型跨站对比，行内改价 |
-| **智能决策** | 路由候选排序，可手动上下调整 |
+| **智能决策** | 路由候选排序，可手动调整 |
 | **探针** | 指纹 / 截断 / 计费 / 缓存四项检测 |
 | **网关** | 一个入口接管全部流量，含决策日志 |
 | **用量** | 按天 / Key / 模型 / 站点统计 token |
 | **基准价** | 倍率换算的参照表 |
 
-![比价页](docs/screenshot-pricing.png)
+![ManageAPI 概览页：AI 中转站余额与用量监控](docs/screenshot-overview.png)
+![ManageAPI 比价页：跨站模型价格对比](docs/screenshot-pricing.png)
 
-深色模式、中英双语（默认跟随浏览器语言，偏好存 `localStorage`）：
+## 核心设计
 
-![深色模式](docs/screenshot-dark.png)
-
-顶栏「文档」打开内置使用说明，中英各一份、带目录。完整英文界面见 [`screenshot-overview-en.png`](docs/screenshot-overview-en.png)。
-
----
-
-## 核心概念：分组 + 倍率
-
-中转站的计费公式是 `实际价格 = 模型原价 × 分组倍率`。倍率 `0.1` 就是打一折。
-
-**「分组」就是你买的那一档套餐。** 一个站常有十几个分组——特惠池、Pro 号池、企业通道、按次计费。同一个模型在不同分组里原价和倍率都可能不同，**价格能差好几倍**。
-
-「你在哪个分组」必须由你告诉工具：API 只能说「这把 Key 能调哪些模型」，不会说「它属于哪一档套餐」——那是商务事实，不是技术信息。
-
-站点卡片上的**分组倍率**面板点 **重新读取**，会列出所有分组、倍率和覆盖模型数：
-
-![选择分组](docs/screenshot-groups.png)
-
-> 分组胶囊按**厂商品牌色**着色：国产统一蓝，OpenAI 绿、Claude 橙、Gemini 黄，**免费分组紫**（跨页面认「免费」）；混合厂商或识别不出的保持中性灰、不猜。胶囊内倍率数字与分组文字同色仅加粗，只有**加价档位**才示警：>1.2 橙、>2 红。
-
-数据来源：有站点登录态时读 `/api/v1/channels/available`（数据最全，**不要求站点开启模型广场**）；没有登录态回落 `/api/v1/model-plaza`。
-
-**比价表每条供给可二选一：倍率 或 价格。** 倍率模式 = 基准价 × 倍率（单价框禁用）；价格模式 = 直接填输入/输出单价（倍率框禁用）。从倍率切到价格时会把当前折算价写进单价框，不会变成「未定价」从表里消失。
-
-![站点页](docs/screenshot-providers.png)
-
-倍率状态有三种：**站点值**（没动过）、**自定义**（你手改过，旁边写出站点原值）、**混合**（该分组下个别模型单独改过）。出现「恢复」按钮时点一下回到站点值。
-
----
-
-## 价格换算：标价、币种与成本口径
-
-「`$2.5/M` 和「0.4 倍」能不能直接比」，取决于三个藏在页面背后的数字。
-
-**一、两个币种不是一回事。** 钱包币种（`provider.currency`）是余额和账单的币种，价目表币种（`provider.priceCurrency`）是那串标价数字的币种。大多数站两者都是人民币，但「美元标价、人民币扣费」的站很常见——不分开就会把 7 倍差价当成真实价差。
-
-**二、同一个数字可能扣的不是一块钱。** 这是「0.4 倍」之外最容易被忽略的一层：**一个标价数字实际扣多少钱**（成本口径 `billingUnitCny`）。有的站 1 元当 $1 用（口径 ×1），有的站按 7.2 折算（口径 ×7.2）。
-
-三种来源，优先级从高到低：
-
-| 来源 | 怎么来 | 界面写法 |
-|---|---|---|
-| **实测** | 花约 ¥0.00002 发一次最小请求，用「余额差 ÷ 页面数字推算成本」倒推 | 成本口径 ×7.2（实测） |
-| **手填** | 填充值汇率——「你充 100 块，账户里显示多少额度」：显示 100 就是 ×1，显示 13.9（美元）就是 ×7.2 | 成本口径 ×1（手填） |
-| **未实测** | 没测也没填，按 ×1 算，**页面会写明是猜的** | 成本口径 ×1（未实测） |
-
-实测放在优先位置，是因为手填容易被站点的「充值赠送」和四舍五入带偏；测一次只花两分钱里的一点点，站点换价目表后点「重测成本口径」再测一次即可。**×1 是默认值，不是汇率**——把汇率当成成本口径，等于把「站点的标价数字」和「人民币」混成同一件事。
-
-**三、倍率是算出来的，不是信出来的。** 你填的实际单价 ÷ 同档基准价 = 算出倍率。站点自称的倍率只做对照：差 8% 以内当一致，差 20% 以上标「自述与实付不符」，那大概率是分组选错了或者它在玩「按倍率收、按美元标」。
-
-于是所有价格都落在同一个坐标系里：**人民币 / 百万 token / 峰价**。
+### 1. 跨站比价：所有价格换到同一把尺子
 
 ```
 折算价（元/Mtok） = 标价 × 分组倍率 × 成本口径 ÷ 汇率
 ```
 
-比价表、智能决策、网关选站全部读这个数。几条硬规矩：
+三个容易混的东西：
 
-- **峰谷只认站点声明**（行级标签或模型级时段表）；站点没声明就不许拿基准价反推峰谷价，最多借基准价的 0.5 峰谷比并标「假设」。
-- **量纲不同的不混排**：`per 1K` ×1000 与成本口径是两件事；按次计费不跟按 token 比。
-- **算出来明显不可能的行直接禁排**：倍率小于站点自述的一半（比如号称 ×0.4 却算出 ×0.05），标 `unit-implausible` 并不参与排序——宁可不排，也不给一个假便宜占榜首。
-- **官方价只当旁证**：落在合理区间但差得离谱时提示一句，不改排序。
+- **两个币种**：钱包币种（余额/账单）和标价币种（价目表数字）不是一回事。「美元标价、人民币扣费」很常见，不分开就会把 7 倍差价当成真实价差。
+- **成本口径**：一个标价数字实际扣多少钱。1 元当 $1 用就是 ×1，按 7.2 折算就是 ×7.2。实测优先，其次手填；没测没填按 ×1 算，并在界面标「未实测」。
+- **倍率是算出来的**：实际单价 ÷ 同档基准价。「分组」就是你买的那一档套餐，价格能差好几倍；站点自述的倍率只做对照，差 20% 以上标「自述与实付不符」。
 
-完整规则（R1~R12、四类诊断码、分步落地状态）在 [`docs/price-normalization-spec.md`](docs/price-normalization-spec.md)。
+硬规矩：峰谷只认站点声明；`per 1K` 和按次计费不跟按 token 混排；算出来明显不可能的行直接禁排——宁可不排，也不给假便宜占榜首。完整规则见 [`docs/price-normalization-spec.md`](docs/price-normalization-spec.md)。
 
----
+### 2. 降智检测：查出「还能用，但不是原来那个模型」
 
-## 降智检测
+每个模型发 3~5 个流式请求，各对一种偷工方式：
 
-中转站最常见的问题不是挂掉，是「还能用，但已经不是原来那个模型了」。
-
-每个模型发 **3~5 个请求**（缓存那一对 6 小时才发一次、身份自述只在该供给第一次探或单条深探时发），
-各对应一种偷工方式：
-
-| 偷工方式 | 检测手段 | 判定 |
+| 偷工 | 怎么查 | 判定 |
 |---|---|---|
-| **掉包**：转给便宜模型 | 要求精确输出 `{"fp":"7Q2K","calc":391}` | JSON 是否精确匹配 |
-| **砍额度**：压低 `max_tokens` | 要求「数到 120」，同时请求 `max_tokens: 1500` | 最高数字 < 120，或 `finish_reason=length` 却 token 数远低于请求 |
-| **虚报**：用量远大于实际 | 对比 `usage.prompt_tokens` 与提示词实际规模 | 超过预期 3 倍即标记 |
-| **缓存**：连发两次相同长前缀 | 看第二次的 `cached_tokens` | 只展示，不参与排序 |
-| **身份自述** | 问它「你是什么模型」 | **只记录不评分**——自述本来就不可信 |
+| **掉包** | 要求精确输出 `{"fp":"7Q2K","calc":391}` | JSON 是否精确匹配 |
+| **砍额度** | 要求数到 120，同时请求 `max_tokens: 1500` | 最高数字 < 120，或 `finish_reason=length` 却 token 数远低 |
+| **虚报** | 对比 `usage.prompt_tokens` 与提示词实际规模 | 超过预期 3 倍即标记 |
+| **缓存** | 连发两次相同长前缀 | 只看第二次的 `cached_tokens`，不参与排序 |
 
-全部走流式请求，顺带拿到 TTFT。
+两个维度分开算，不揉成一个加权和：
+
+```
+可用率 = (探针成功 + 真实流量成功) / (成功 + 真正的故障)
+完整性 = 指纹通过率 × 0.5 + 未截断率 × 0.3 + 计费正常率 × 0.2
+探测质量 = 可用率 × 完整性
+```
+
+失败先归因：5xx / 超时 / 连不上算故障；余额不足、限流、模型不在分组只算冷却。任一维度低于 0.8 标记不可用、默认兜底。评分默认 6 小时过期——过期数据比没有数据更危险。页面上有「放行可疑供给」开关，打开后可疑供给按有效成本正常竞争。
 
 ![探针页](docs/screenshot-probes.png)
 
-点任意一行展开，能看到分数怎么算出来、以及原始证据（掉包站会显示实际返回的 JSON）。
-
-### 评分
-
-两个维度**分开算**，不揉成一个加权和：
-
-```
-可用率 availability = (探针成功 + 真实流量成功) / (成功 + 真正的故障)
-完整性 integrity    = 指纹通过率 × 0.5 + 未截断率 × 0.3 + 计费正常率 × 0.2
-质量     quality    = availability × integrity
-```
-
-**失败要先归因，再决定算不算账**：5xx / 超时 / 连不上算故障；余额不足、限流、模型不在分组**不算**，改成冷却（30 / 5 / 60 分钟）——这些不是站不稳，而是这条供给此刻拿不到，算成故障会让一堆只是没额度的站长期挂红，真故障反而被淹掉。
-
-任一维度低于 0.8 标记为不可用，默认排到最后只做兜底。
-
-**完整性只看原始证据，不看平均分**：指纹不符单次即判（掉包是确定性的）；截断/虚报要 2 个样本；真实响应的空回答/计费虚报要 5 个样本、异常率 >20%。显示用的通过率按 `(通过+1)/(样本+1)` 平滑——**惩罚力度必须和证据强度匹配**。
-
-> 探针页有 **「放行可疑供给」** 开关：打开后可疑供给不再被压到后面，而是按有效成本正常竞争（质量差一半成本就翻倍）。代价是它确实可能返回掉包结果，由你权衡。
-
-状态：`healthy` 可路由 / `degraded` 结果不可信 / `unstable` 真故障率 >20% / `inconclusive` 证据不足 / `stale` 评分过期 / `unknown` 没探过。
-
-**评分会过期**（默认 6 小时）——过期数据比没有数据更危险，会让你误以为检查过了。「过期」看的是最后一次有效证据（探针或真实调用，取最近的），不是最后一次探针。
-
-自动探测默认 1 小时一轮，且是**自适应**的：健康的站按设定间隔，其它站按 1/3 间隔补测（最少 10 分钟）。探针和采集都靠这个。
-
----
-
-## 有效成本：为什么用除法
+### 3. 统一网关：一个 Key 走全部站点
 
 ```
 有效成本 = 期望价格 ÷ 质量
-期望价格 = 输入价 × (1 − 实测命中率 × 0.9) × 输入占比 + 输出价 × (1 − 输入占比)
-质量 = (可用率 × 完整性) × 快慢
+质量 = 探测质量 × 快慢
 ```
 
-直观含义是「为一份可信输出实际付了多少钱」。不用加权求和，是因为「便宜 10% 但降智 30%」的站加权后可能仍然胜出；除以质量后，质量掉一半成本就翻倍，再便宜也压不住。
+直观含义是「为一份可信输出实际付了多少钱」。质量掉一半，成本就翻倍；便宜 10% 但降智 30% 的站压不住。快慢也折进质量，按短 / 中 / 长三档对话长度同档比较，不拿小请求给大请求定价。
 
-![智能决策页](docs/screenshot-decision.png)
-
-每行前面有 ⠿ 把手，**拖它就改顺序**，松手立刻落库、下一次选站就按新顺序来；任意一行点「置顶」就把这一条挪到第一位，第一行会变成「取消置顶」，点一下清空手动顺序、回到自动排序。**可用性是硬判断、不能被手动覆盖**——不可信/过期的供给没有把手、也拖不动（想让它们参与竞争就开「放行可疑供给」）。
-
-快慢不设上限，而是折进质量：**快慢 = 首字分^0.6 × 速度分^0.4**，两个分都拿「同类站在同一个对话长度档上的通常水平」当尺子（1.00 = 通常水平）。
-
-尺子**必须同档**：真实首字随请求大小明显恶化——同一家站，50–120k 的 prompt 是 5 秒级，200k 以上能到 30 秒级（缓存都自报 99% 也一样），拿短请求的样本给长请求定价，必然选错站。所以样本按 **短对话 < 60k、中等对话 60k–180k、长对话 ≥ 180k** 三档分开统计，比价时用「本次请求自己的档」取数；这一档没有样本就标「未同档」，不给超额（上限 1.00）。样本少于 3 条时偏差按比例向 1.00 收缩——一条 200 token 的短回答不该把一家站判慢 60%。
-
-有真实流量样本的站按实测折算，只有探针数据的站上限同样压到 1.00（探针是 45 token 和 14.5k 缓存探测，只能证明「不慢」）。**客户端提前断流、但上游已经把整轮交付完的请求也算样本**（收到 `finish_reason` 和 `usage` 就说明内容是完整的；长对话几乎全是这种收尾方式，扔掉它们等于长对话这一档永远没有数据）。
-
-决策页把首字与出字速度拆成 **首字 TTFS** / **输出速度 TPS** 两列，表头上方还有「按对话长度看」开关——它**只换你看到的数，不换选站口径**（真实选站由后端按每个请求自己的 prompt 大小取档）。
-
-缓存命中率**按你自己的实测折价**：网关逐单记账（缓存读 ÷ (净值 + 缓存读 + 缓存写)），剔掉冷启动那几单，样本不足时向整体水平收缩。前缀都不重复时命中率就是 0，折扣自动消失；想回到「只看标价」的老口径，把 `settings.costProfile.mode` 切回 `legacy`。
-
-决策侧重有三档（价格 / 性价比 / 质量），只改排序键不改准入；价格差 5% 以内会粘住上次成功的站，避免为了几厘钱把上游前缀缓存换掉。
-
----
-
-## 免费额度：另一个池子
-
-中转站的免费模型和 Agent 平台的免费积分收在独立页面，**不参与付费比价，也不参与自动选站**。
-
-![免费页 · 中转站侧](docs/screenshot-free-relay.png)
-
-| 栏 | 看什么 | 闸门 |
-|---|---|---|
-| **中转站免费模型** | 实际价为 0 的模型，含配额进度条 | 指纹 / 未截断 / 额度耗尽 / 评分过期 |
-| **平台积分** | WorkBuddy / CodeBuddy / ZCode 等平台的账号与剩余积分 | 额度耗尽 / 会话失效 |
-
-**为什么必须分开**：付费侧能混排是因为有共同可比指标——有效成本；免费侧价格恒为 0，`0 ÷ 质量` 永远是 0，加权排序直接失效。所以免费侧用「闸门 + 单指标排序」：质量不达标整个排除，不给「便宜但烂」留位置。
-
-```bash
-base_url = http://127.0.0.1:4319/free/v1      # 整个客户端只用免费
-
-model = deepseek-v4.1-flash                   # 付费池（同一个入口混着用）
-model = free/deepseek-v4.1-flash              # 免费池
-```
-
-前缀只能把请求**升级**到免费池，不能降级回付费。免费池用尽时返回 `402 free_pool_exhausted` 并列出各来源重置时间，**不会静默回落到付费**——那等于背着你花钱。
-
-![免费页 · 平台侧](docs/screenshot-free-platform.png)
-
-平台侧支持多账号、每日签到（幂等）和额度倒计时。**只有实现了自动签到的平台才显示「签到」按钮**，省得点了报错。WorkBuddy / CodeBuddy 支持点「连接」自动读积分，标了**实验性**——走的是平台给自家 IDE 用的未公开接口，平台升级可能失效，失效时只是读不到数据。
-
-ZCode（智谱）走另一条路：它的授权是桌面协议 `zcode://…`，所以不模拟登录，而是**直接读本机 ZCode 客户端的登录态**拿 JWT 再调套餐接口。真凭据始终留在客户端。额度分「本周期」和「一次性赠量」两种口径，卡片分别写清楚。
-
----
-
-## 网关：一个 Key 用全部站点
-
-客户端里这样填：
-
-| 项 | 值 |
-|---|---|
-| Base URL | `http://127.0.0.1:4319/v1` |
-| API Key | 「网关」页显示的 `sk-mapi-...` |
-
-`model` 填归一化后的名字（`GET /v1/models` 能列出来）。换上游 Key 时客户端不用改。
-
-同一个网关也认 **Anthropic Messages**、**Gemini v1beta** 和 **OpenAI Responses** 三种入站方言：网关内部把它们翻译成 OpenAI `chat/completions` 再发给上游，所以上游依旧只需要那批 OpenAI 兼容中转站，不用另外接原生 Anthropic / Gemini / Responses 站点。
-
-| 客户端方言 | Base URL | 鉴权头 |
-|---|---|---|
-| OpenAI 兼容 | `http://127.0.0.1:4319/v1` | `Authorization: Bearer sk-mapi-...` |
-| OpenAI Responses（Codex） | `http://127.0.0.1:4319/v1`（SDK 自己拼 `/responses`） | `Authorization: Bearer sk-mapi-...` |
-| Anthropic Messages | `http://127.0.0.1:4319`（SDK 自己拼 `/v1/messages`） | `x-api-key: sk-mapi-...` |
-| Gemini | `http://127.0.0.1:4319`（SDK 自己拼 `/v1beta`） | `x-goog-api-key: sk-mapi-...`，也认 `?key=` |
-
-四种方言共用同一套 Key、选站、记账与月度限额。已覆盖：文本与图片输入、流式、工具调用（Anthropic `tool_use` ⇄ OpenAI `tool_calls` ⇄ Gemini `functionCall` ⇄ Responses `function_call`）、`count_tokens` / `countTokens`（本地估算，不花上游 token）、模型列表。
-
-各自的口径差异：Anthropic 的 `max_tokens` 缺省 4096；`thinking` 块按普通推理内容透传，不回传签名；Gemini 的 `responseMimeType: application/json` 映射成 `response_format`，`responseSchema` 映射成 `json_schema`；`candidateCount > 1`、`safetySettings` 这类上游没有的能力会被忽略。Responses 的 `previous_response_id` 由网关自己保存上下文来模拟（默认 24 小时、最多 200 轮）；`custom` 自由格式工具会近似映射成带 `input` 字符串参数的 function；服务端托管工具（`web_search` 等）、加密推理这类上游没有的能力会明确降级并留日志。完整映射见 [`docs/protocols-responses.md`](docs/protocols-responses.md)。
+选站顺序：排除不可信 / 过期 → 按有效成本升序 → 第一个失败就在响应给客户端**之前**换下一个。流式的关键边界是：必须读到第一个 chunk 并确认不是错误，才提交响应头。
 
 ![网关页](docs/screenshot-gateway.png)
 
-**选站顺序**：排除不可信 / 评分过期的 → 剩下按「有效成本」升序 → 第一个失败就在响应给客户端**之前**自动换下一个。
+客户端这样填：
 
-流式的关键边界：**必须读到第一个 chunk 并确认它不是错误，才向客户端提交响应头**。在这之前失败都能静默换站；一旦提交就只能收尾。
+| 客户端方言 | Base URL | 鉴权 |
+|---|---|---|
+| OpenAI 兼容 | `http://127.0.0.1:4319/v1` | `Authorization: Bearer sk-mapi-...` |
+| OpenAI Responses（Codex） | `http://127.0.0.1:4319/v1` | `Authorization: Bearer sk-mapi-...` |
+| Anthropic Messages | `http://127.0.0.1:4319` | `x-api-key: sk-mapi-...` |
+| Gemini | `http://127.0.0.1:4319` | `x-goog-api-key: sk-mapi-...`，也认 `?key=` |
 
-响应头带 `X-ManageAPI-Provider` / `X-ManageAPI-Attempts` / `X-ManageAPI-Quality`。网关页有决策日志：每次请求选了谁、候选怎么排的、失败原因。
+四种方言共用一套 Key、选站、记账和月度限额；上游只要 OpenAI 兼容中转站。完整映射见 [`docs/protocols-responses.md`](docs/protocols-responses.md)。
 
-「最近请求」的结果列有三种：`成功`、`已交付 · 客户端先关`、以及具体的失败原因。中间那种**也属于成功**——上游已经把整轮发完（收到了 `finish_reason` 和 `usage`，内容是完整的、token 账也是全的），只是客户端（比如 DSH）拿到工具调用就主动断了、没等最后的 `[DONE]`。它不拉低可用率，只是把「谁先挂断」如实记下来。
+### 免费额度、用量与监控
 
-**usage 怎么拿到**：客户端通常不传 `stream_options.include_usage`，网关**自动注入**这个参数，然后把那个「只含 usage、choices 为空」的收尾 chunk **过滤掉**再转发。客户端收到的流完全一样，但网关拿到了准确数据。
-
-每个客户端建议单独建一把 Key，用量才能归因；可设月度 token 上限，超了返回 429。
-
----
-
-## 用量
-
-![用量页](docs/screenshot-usage.png)
-
-按「天 × Key × 站点 × 模型」聚合，独立存 `usage.json`（唯一会持续增长的数据，混进配置文件会让每次写配置都变慢）。四个切面：按天柱图、按 Key、按模型、按站点，可切 7 / 30 / 90 天。
-
-**只有经过网关的请求才计入。**
-
-顶栏那个刷新按钮是**全站刷新**：除了状态，还会重拉概览的余额与真实花费（绕过 60 秒缓存）、监控数据和用量页当前所选区间。15 秒自动轮询仍是轻量的，只拉状态。
-
----
-
-## 监控
-
-比价和探针回答「现在哪家划算」，监控回答「这几天发生了什么」。
-
-默认每 30 分钟采一轮（可关）。采集只读站点接口、不花 token，所以能比探针勤：
-
-- **余额** —— 走站点后台接口，需要先有**站点登录态**（站点卡片「账号登录」，或「导入登录态」粘贴登录响应 JSON）。读不到就显示「无数据」，不猜数字。
-- **实际消费** —— **直接读站点自己的账单**（`/api/v1/usage` 逐条 `actual_cost` 汇总）。为什么不用网关估算：实测上游约 **26% 的 token 没进账**（不返回 `usage` 的请求只能记 0），且 `cached_tokens` 不稳定（同一站同一天有时报 553216、有时报 128），叠加后能把估算和真实账单差出 7~10 倍。读不到账单显示「读不到账单」而不是 0。
-
-  登录态过期不用你管：采集遇到 401/403 会自己用刷新令牌续一次，成功了就把这一轮重拉一遍。真失败也不闷着——概览卡的「未采集」会说明是哪种情况（`N 个站点登录态已失效，续上才读得到账单` / `还没有站点登录态` / `有站点没开账单接口`），第一种旁边直接给「全部续期」按钮。**站点开了人机验证时自动登录过不去**，登录弹窗里可以展开「手动导入登录响应」，把浏览器里那串 JSON 直接粘进来（代价是刷新令牌可能也一起失效，只能再导入一次）。
-- **分组倍率** —— 来自 `/api/v1/channels/available`，顺手把模型原价一起读回。
-- **上游公告** —— `/api/status` 和 `/api/v1/announcements`，按标题+发布时间去重。
-
-**告警按「站点 × 类型」冷却**，同样的余额过低六小时内只记一条。第一次采集只记基线、不发变动——否则一接入就是满屏「新出现」。
-
----
+- **免费池独立**：免费模型和平台积分不参与付费比价，也不参与自动选站。用 `http://127.0.0.1:4319/free/v1` 或模型前缀 `free/` 走免费池；用尽返回 `402 free_pool_exhausted`，不会静默回落付费。
+- **用量只算经过网关的请求**：按天 × Key × 站点 × 模型聚合，存 `usage.json`。每个客户端建议单独建 Key，可设月度 token 上限。
+- **监控**：每 30 分钟读一次站点接口（不花 token），看余额、真实账单、倍率变动和公告。账单直接读站点自己的 `/api/v1/usage`，不用网关估算——约 26% 的 token 不会带 `usage` 回来，估算能差 7~10 倍。
 
 ## 数据与安全
 
-所有数据都在 `~/.manage-api/`：
+所有数据在 `~/.manage-api/`：
 
 | 文件 | 内容 |
 |---|---|
-| `db.json` | 站点、凭据（密文）、模型供给、价格、探针记录、监控历史 |
-| `master.key` | AES-256-GCM 密钥，首次启动自动生成，权限 0600 |
-| `benchmark.json` | 基准价表，可手工编辑 |
-| `free.json` | 免费池平台账号与积分账本 |
-| `usage.json` | 用量统计（按天聚合，会持续增长） |
-| `responses.json` | Responses 方言的会话状态（`previous_response_id` 续接用，默认保留 24 小时 / 200 轮；`MANAGE_API_RESPONSE_STORE=0` 可关闭） |
+| `db.json` | 站点、凭据（密文）、供给、价格、探针、监控历史 |
+| `master.key` | AES-256-GCM 密钥，首次启动生成，权限 0600 |
+| `benchmark.json` / `free.json` | 基准价表 / 免费池账号与积分 |
+| `usage.json` / `responses.json` | 用量聚合 / Responses 会话状态 |
 
-`MANAGE_API_HOME=/path/to/data node daemon/index.js` 可换目录。
+- **备份**：启动时和每 24 小时复制到 `manage-api-backups/`，默认留 30 份。恢复时 `db.json` 和 `master.key` 必须配对，否则所有 Key 都解不开；备份里有密钥，别提交、别放公共网盘。
+- `MANAGE_API_HOME=/path/to/data node daemon/index.js` 可换数据目录；备份保留份数用 `MANAGE_API_BACKUP_KEEP` 调整。
+- **只监听 `127.0.0.1`**，并校验 `Host` 头只接受本机名，防 DNS rebinding；写接口要求 `Content-Type: application/json`。不要用反向代理暴露到公网。
+- **威胁模型**：Key 加密防的是备份泄露、误传文件、误提交仓库，不防本机已被攻破。
 
-**自动备份**：启动时和之后每 24 小时把数据复制到同级的 `manage-api-backups/`，每份一个时间戳目录，默认保留最近 30 份（`MANAGE_API_BACKUP_KEEP` 可改）。**恢复时必须 `db.json` 和 `master.key` 配对**，只恢复 db 会导致所有 Key 解不开。备份里有 `master.key`，和原数据一样敏感：不要提交仓库、不要放公共网盘。
+## 进阶
 
-**单实例**：数据目录下的 `daemon.lock` 记录 PID + 端口，第二个实例会直接退出。
-
-**访问控制**：只监听 `127.0.0.1`，并校验 `Host` 头只接受 `127.0.0.1` / `localhost` / `[::1]`——防的是 DNS rebinding。写接口还要求 `Content-Type: application/json`。所以**不要用反向代理暴露到公网**，Host 校验会直接返回 403，这是有意的。
-
-**威胁模型**：Key 加密防的是「备份泄露、误传文件、误提交仓库」，不防「本机已被攻破」——密钥就在同一目录下。
-
----
-
-## 给第三方客户端的「面板视图」
-
-同一个 daemon 可能被好几个前端同时用（自带网页版、DSH 插件面板、别的 agent 平台）。为了不让一个前端的显示偏好影响别人的路由，忽略模型分两份：
-
-- `settings.ignoredModels` —— **路由级**：网关不再发这些模型，网页版的比价/决策也不看它们。网页版的「忽略模型」写这份。
-- `settings.panelIgnoredModels` —— **面板级**：只决定某个面板自己显示什么，**不参与路由**。
-
-配套读接口：`GET /api/state?panel=1` 返回「路由端名单放开、再按 `panelIgnoredModels` 裁一次」的视图，供面板自己过滤；不带 `panel` 时仍是原来的路由口径。写：`PATCH /api/settings { panelIgnoredModels: [...] }`（按 `normalizeModelKey` 归一化、去重、上限 500）。
-
----
+同一个 daemon 可以被多个前端共用。`settings.ignoredModels` 是路由级忽略（网页版「忽略模型」写这份），`settings.panelIgnoredModels` 只影响某个面板自己的显示；`GET /api/state?panel=1` 返回面板视图，写回用 `PATCH /api/settings`。
 
 ## 已知限制
 
-- **余额和账单都要站点登录态。** one-api 的 `/api/user/self`、sub2api 的 `/api/v1/usage` 要的都是登录态，不是 `sk-` key，而不少站直接关了这类接口。在站点卡片「账号登录」（或「导入登录态」）一次即可，之后过期会**自动续期**（刷新令牌优先，其次用账号密码重新登录），续不上的站会在卡片上写明原因。注意：导入型会话受**站点自己的登录会话寿命**限制，刷新令牌不能无限延长，到期后仍需重新导入一次；用账号密码登录的站才能靠密码自动重登。读不到就显示「无数据 / 未采集」，工具不猜数字。
-- **成本口径要靠实测或手填，否则按 ×1 算。** 没测也没填的站，它的标价会按「一个数字=一元钱」折算；如果是美元标价、人民币扣费的站，这一行会显得比实际便宜约 7 倍。界面上这种行会标「未实测」，点「重测成本口径」就能拉回真实值。粒度目前是**站点级（按分组）**，同一站不同分组口径不同时要靠手填覆盖。
-- **只代理对话类接口**：OpenAI 的 `/v1/chat/completions`、`/v1/models`，OpenAI Responses 的 `/v1/responses`（含 `previous_response_id` 续接与 GET/DELETE 已保存响应），Anthropic 的 `/v1/messages`（含 `count_tokens`），Gemini 的 `/v1beta/models/*:generateContent|streamGenerateContent|countTokens`；embeddings / images 没做。
-- **Responses 方言只保证共同子集无损。** 文本、流式、函数调用、usage、错误形状是完整的；`custom` 工具会近似成 function；`reasoning` 正文能透传但签名、加密推理、服务端托管工具（`web_search` / `file_search` / `computer_use` 等）无法映射，遇到时会降级并打日志，不会静默假装支持。`previous_response_id` 的上下文由网关自己保存（默认 24 小时 / 200 轮），不是 OpenAI 的服务端状态。
-- **用量依赖上游返回 `usage`。** 少数站即使要求了也不返回，这类请求记 0 token，但请求数仍计入。客户端提前断流、但上游已经把整轮交付完的请求会记成「已交付 · 客户端先关」，`usage` 与首字照样入账（长对话几乎都是这种收尾，扔掉它们等于长对话那一档永远没有数据）。
-- **探针只能证明「不慢」，证明不了「快」。** 探针是 45 token 小请求，外加 6 小时一次的两发 14.5k 缓存探测；真实 20 万 token 对话的首字会比它慢 2.6~11.9 倍。所以快慢评分优先用真实流量样本，**按 prompt 大小分三档**（6 万 / 18 万 token 为界）同档比较；同档样本不到 3 条时偏差按比例往 1.00 收缩，没有同档样本就不给超额。新站、或刚切换上下文大小的站，快慢会偏保守。
-- **一次「探测全部」最多 20 个**：按最久没探过的先探轮转，冷却中的站跳过；供给多于 20 条时点两次即可覆盖全部。
-- **按次计费的供给不参与「最便宜」比价**（量纲不同）。计费形式由模型广场的 `billing_mode` 自动识别；站点没开广场时可手动把单位改成 `/次`。
+- **余额和账单都要站点登录态**；导入型会话受站点登录寿命限制，到期要重新导入，站点开了人机验证时自动登录过不去。
+- **成本口径不测就按 ×1 算**；美元标价、人民币扣费的站会显得便宜约 7 倍，界面上会标「未实测」。粒度目前到站点/分组，同一站不同分组要手填覆盖。
+- **只代理对话类接口**：OpenAI chat/models、Responses、Anthropic messages/count_tokens、Gemini generateContent；embeddings / images 没做。
+- **Responses 方言只保证共同子集无损**；`custom` 工具会近似成 function，服务端托管工具和加密推理会降级并留日志。
+- **用量依赖上游返回 `usage`**；不返回的请求记 0 token，但请求数仍计入。
+- **探针只能证明「不慢」，证明不了「快」**；快慢评分优先用真实流量，按 prompt 大小分档。
+- **一次「探测全部」最多 20 个**；按最久没探过的轮转，冷却中的站跳过。
+- **按次计费的供给不参与「最便宜」比价**（量纲不同）。
 - **同一时间只能跑一个实例。**
-
----
 
 ## 开发
 
-没有构建步骤，改前端刷新浏览器即可；改后端要重启进程。
+没有构建步骤：改前端刷新浏览器即可，改后端重启进程。
 
 ```bash
-node .test/run-monitor.mjs     # 自包含：自起假上游、自起服务、跑完退出
-node .test/check-fx.mjs        # 汇率：自动/手动/失败兜底（假 fetch，不联网）
-node .test/run-e2e.mjs         # 端到端探针（需先起 3 个假站 + 4399 实例，见文件头注释）
-node .test/run-gateway.mjs     # 网关：路由、故障切换、流式、鉴权
-node .test/check-protocols.mjs # Anthropic / Gemini 入站协议：非流式、流式、工具调用、错误形状
-node .test/check-responses.mjs # OpenAI Responses 入站：请求/响应映射、流式事件、custom 工具、previous_response_id
-node .test/check-currency.mjs  # 币种：钱包币种 / 标价币种推断 / 脏值兜底
-node .test/check-price-normalize.mjs  # 价格归一 R1~R12、诊断码、排序门槛
-node .test/check-price-unit.mjs       # 成本口径：单位落价、实测分类、×N 一致性
-node .test/check-price-audit.mjs      # 只读体检：可疑行、自述与实付不符
+npm test                     # 离线测试，自起假上游，跑完退出
+node daemon/index.js --open  # 本地开发
 ```
 
-`core/` 不依赖任何宿主，可以单独复用。目录结构与测试脚本清单见 [`docs/`](docs/)，或直接读 `package.json` 的 `scripts`。
-
-重新生成 README 截图：
-
-```bash
-MANAGE_API_HOME=/tmp/showcase node .test/seed-showcase.mjs
-MANAGE_API_HOME=/tmp/showcase node daemon/index.js --port 4400
-chrome --headless=new --remote-debugging-port=9222 about:blank &
-node .test/capture-shots.mjs                    # SHOT_LANG=en 出英文图
-```
-
-展示数据里的站点名（云雀 / 星链 / 极光 / 苍穹）全是虚构的。
-
----
+`core/` 不依赖任何宿主，可以单独复用；设计文档、协议映射和完整测试清单见 [`docs/`](docs/)。
 
 ## 致谢
 
-- [bejix/upstream-ops](https://github.com/bejix/upstream-ops) —— 站点页的卡片式布局（渠道卡、分组胶囊、工具栏）与分组/倍率的低饱和配色规则参考了它的设计；只借版式与配色思路，数据与交互都是本项目自己实现的。谢谢作者。
+- [bejix/upstream-ops](https://github.com/bejix/upstream-ops) —— 站点页的卡片式布局、分组/倍率配色参考了它的设计；数据与交互都是本项目自己实现的。
 
 ## 反馈
 
-- 提 Issue：<https://github.com/ZYH1207/ManageAPI/issues>
+- Issue：<https://github.com/ZYH1207/ManageAPI/issues>
 - QQ 群：361801207
 - 邮箱：<2385377554@qq.com>
 - 博客：<https://zyh1207.github.io/>

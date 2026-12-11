@@ -16,6 +16,7 @@
   "keywords": [
     "ai",
     "llm",
+    "ai-relay",
     "api-gateway",
     "openai-compatible",
     "one-api",
@@ -23,7 +24,11 @@
     "sub2api",
     "relay",
     "llm-router",
-    "cost-tracking"
+    "cost-tracking",
+    "price-comparison",
+    "quality-probe",
+    "usage-monitoring",
+    "self-hosted"
   ],
   "bin": {
     "manage-api": "./daemon/index.js"
