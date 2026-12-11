@@ -93,6 +93,7 @@ AI 中转站管理面板：左侧九页，每页一件事。深色模式、中�
 ![ManageAPI 概览页：AI 中转站余额与用量监控](docs/screenshot-overview.png)
 ![ManageAPI 站点页：中转站余额、分组与 Key 管理](docs/screenshot-providers.png)
 ![ManageAPI 比价页：跨站模型价格对比](docs/screenshot-pricing.png)
+![ManageAPI 智能决策页：候选排序、质量与有效成本](docs/screenshot-decision.png)
 
 ## 核心设计
 

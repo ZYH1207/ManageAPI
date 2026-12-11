@@ -93,6 +93,7 @@ The AI relay management panel: nine pages on the left, one job each. Dark mode, 
 ![ManageAPI overview: AI relay balances and usage](docs/screenshot-overview-en.png)
 ![ManageAPI sites: relay balances, groups and key management](docs/screenshot-providers-en.png)
 ![ManageAPI pricing: cross-site model price comparison](docs/screenshot-pricing-en.png)
+![ManageAPI routing: candidate ranking, quality and effective cost](docs/screenshot-decision-en.png)
 
 ## Core design
 
