@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ManageAPI · 个人专属API网关</title>
-  <!-- 内联 favicon：01 汇流（三路汇入一个网关，再统一出口）；16px 用无输入圆点的微缩版 -->
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%230f766e'/%3E%3Cg fill='none' stroke='white' stroke-width='5.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 18 C16 18 19 32 25 32'/%3E%3Cpath d='M10 32 H25'/%3E%3Cpath d='M10 46 C16 46 19 32 25 32'/%3E%3Cpath d='M37 32 H50'/%3E%3Cpath d='M45 26.5 L51 32 L45 37.5'/%3E%3C/g%3E%3Ccircle cx='31' cy='32' r='6' fill='white'/%3E%3C/svg%3E" />
+  <!-- 内联 favicon：星图回路（中心网关 + 五个站点）；16px 用实心站点的极简版 -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230f746c'/%3E%3Cstop offset='1' stop-color='%230c615a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Cg fill='none' stroke='white' stroke-linecap='round'%3E%3Cg stroke-width='2.4'%3E%3Cpath d='M32 32L18 15.7'/%3E%3Cpath d='M32 32L42.6 15.1'/%3E%3Cpath d='M32 32L44.7 31.9'/%3E%3Cpath d='M32 32L18.9 36.3'/%3E%3Cpath d='M32 32L41 48.6'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='10.5' stroke-width='3.2'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='3.9' fill='white'/%3E%3Ccircle cx='16.05' cy='13.4' r='2.9' fill='white'/%3E%3Ccircle cx='44.16' cy='12.53' r='2.9' fill='white'/%3E%3Ccircle cx='47.67' cy='31.88' r='2.9' fill='white'/%3E%3Ccircle cx='16.06' cy='37.17' r='2.9' fill='white'/%3E%3Ccircle cx='42.4' cy='51.26' r='2.9' fill='white'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -13,11 +13,28 @@
     <aside class="sidebar">
       <div class="brand">
         <span class="logo">
-          <!-- 01 汇流：三条上游线汇入网关节点，再从同一个出口出去 -->
-          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10 18 C16 18 19 32 25 32" /><path d="M10 32 H25" /><path d="M10 46 C16 46 19 32 25 32" />
-            <path d="M37 32 H50" /><path d="M45 26.5 L51 32 L45 37.5" />
-            <circle cx="31" cy="32" r="6" fill="currentColor" stroke="none" />
+          <!-- 星图回路：中心网关 + 五个站点 + 唯一入口；26px 用加粗微缩版 -->
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <defs>
+              <linearGradient id="logoGradSide" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#0f746c" />
+                <stop offset="1" stop-color="#0c615a" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="14" fill="url(#logoGradSide)" />
+            <g fill="none" stroke="#fff" stroke-linecap="round">
+              <g stroke-width="1.45">
+                <path d="M32 32L18 15.7" /><path d="M32 32L42.6 15.1" /><path d="M32 32L44.7 31.9" />
+                <path d="M32 32L18.9 36.3" /><path d="M32 32L41 48.6" />
+              </g>
+              <circle cx="32" cy="32" r="10.5" stroke-width="2.2" />
+              <circle cx="16.05" cy="13.4" r="2.35" stroke-width="2" />
+              <circle cx="44.16" cy="12.53" r="2.35" stroke-width="2" />
+              <circle cx="47.67" cy="31.88" r="2.35" stroke-width="2" />
+              <circle cx="16.06" cy="37.17" r="2.35" stroke-width="2" />
+              <circle cx="42.4" cy="51.26" r="2.35" stroke-width="2" />
+            </g>
+            <circle cx="32" cy="32" r="3.3" fill="#fff" />
           </svg>
         </span>
         <div class="brand-text">
@@ -1253,10 +1270,28 @@
       <div class="modal-body">
         <div class="contact-intro">
           <span class="contact-logo">
-            <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10 18 C16 18 19 32 25 32" /><path d="M10 32 H25" /><path d="M10 46 C16 46 19 32 25 32" />
-              <path d="M37 32 H50" /><path d="M45 26.5 L51 32 L45 37.5" />
-              <circle cx="31" cy="32" r="6" fill="currentColor" stroke="none" />
+            <!-- 星图回路微缩版；44px 下细线会糊，这里用加粗版 -->
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <linearGradient id="logoGradContact" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#0f746c" />
+                  <stop offset="1" stop-color="#0c615a" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="14" fill="url(#logoGradContact)" />
+              <g fill="none" stroke="#fff" stroke-linecap="round">
+                <g stroke-width="1.45">
+                  <path d="M32 32L18 15.7" /><path d="M32 32L42.6 15.1" /><path d="M32 32L44.7 31.9" />
+                  <path d="M32 32L18.9 36.3" /><path d="M32 32L41 48.6" />
+                </g>
+                <circle cx="32" cy="32" r="10.5" stroke-width="2.2" />
+                <circle cx="16.05" cy="13.4" r="2.35" stroke-width="2" />
+                <circle cx="44.16" cy="12.53" r="2.35" stroke-width="2" />
+                <circle cx="47.67" cy="31.88" r="2.35" stroke-width="2" />
+                <circle cx="16.06" cy="37.17" r="2.35" stroke-width="2" />
+                <circle cx="42.4" cy="51.26" r="2.35" stroke-width="2" />
+              </g>
+              <circle cx="32" cy="32" r="3.3" fill="#fff" />
             </svg>
           </span>
           <div>
