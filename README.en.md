@@ -39,8 +39,6 @@
 
 ## What it solves
 
-ManageAPI normalises prices across sites, probes for degraded models, and puts a unified gateway in front of every client.
-
 If you buy from several AI relays, three things get in the way:
 
 1. **You cannot tell which is cheaper.** Some quote `$2.5/M`, some quote "0.4×", some bill per 1K tokens, others per request — without normalising units there is no comparison.
