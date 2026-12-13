@@ -139,7 +139,6 @@
       <header class="topbar">
         <div class="topbar-left">
           <h2 id="page-title">概览</h2>
-          <span id="page-sub" class="topbar-sub"></span>
         </div>
         <div class="topbar-right">
         <!-- 协议探查页专属：探查/记录视图切换，只在 tab=protocol 时显示 -->
@@ -147,18 +146,12 @@
           <button type="button" data-protocol-view="probe" class="active">协议探查</button>
           <button type="button" data-protocol-view="records">协议记录</button>
         </div>
-          <div class="top-spend-wrap">
-            <button id="top-spend" class="top-spend" type="button" title="实际消费 · 今天" hidden>
-              <span class="ts-label" id="top-spend-label">花费 · 今天</span>
-              <b class="ts-value" id="top-spend-value">—</b>
-              <svg class="ts-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-            <div id="top-spend-menu" class="top-spend-menu" hidden>
-              <button type="button" class="spend-item is-on" data-spend-range="today"><span data-i18n="今天">今天</span></button>
-              <button type="button" class="spend-item" data-spend-range="week"><span data-i18n="本周">本周</span></button>
-              <button type="button" class="spend-item" data-spend-range="month"><span data-i18n="本月">本月</span></button>
-            </div>
-          </div>
+          <button id="topbar-ignore" class="top-btn ignore-btn" type="button" data-act="ignored-models"
+            title="忽略模型：全局生效，不参与比价、决策、路由和探针">
+            <svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            <span>忽略模型</span>
+            <span id="topbar-ignore-count" class="badge" hidden></span>
+          </button>
           <div class="notify-wrap">
             <button id="notify-btn" class="notify-btn" type="button" aria-label="通知" data-i18n-title="通知">
               <svg class="nb-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -185,13 +178,6 @@
               <span data-i18n="刷新">刷新</span>
             </button>
           </div>
-          <div class="global-search-wrap">
-            <input id="global-search" class="global-search" type="search"
-              placeholder="搜索站点 / 模型 / 分组 / Key…"
-              autocomplete="off" spellcheck="false" />
-            <div id="global-search-results" class="global-search-results" hidden></div>
-          </div>
-          <div id="topbar-badges" style="display:flex;gap:8px"></div>
         </div>
       </header>
 

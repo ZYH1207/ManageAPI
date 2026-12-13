@@ -147,7 +147,6 @@ function moreMenuHtml(mergeGroupCount, ignoredCount) {
         <button class="ghost" data-act="evidence-reset" title="${esc(t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。'))}">${icon('refresh')}${t('重新累积')}</button>
         <button class="ghost" data-act="open-model-caps" title="${esc(t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费）'))}">${icon('columns')}${t('模型能力')}</button>
         <button class="ghost" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}</button>
-        <button class="ghost" data-act="ignored-models" title="${esc(t('忽略后不再参与比价、智能决策、探针和网关'))}">${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}</button>
         <button class="ghost" data-act="decision-export" title="${esc(t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开'))}">${icon('download')}${t('导出 CSV')}</button>
         <button class="ghost" data-act="decision-reset" title="${esc(t('清空搜索、恢复默认列显示并展开全部模型'))}">${t('重置')}</button>
       </span>
@@ -2033,14 +2032,12 @@ function render() {
   // 它得跟着重画（paintGroupModels 会保留滚动位置，不然 15 秒一跳回到顶部）
   paintGroupModels()
 
-  const badges = $('#topbar-badges')
-  if (badges) {
-    const healthy = Object.values(state.scores || {}).filter((s) => s.routable).length
-    const gw = state.gateway
-    badges.innerHTML = `
-      <span class="badge ${healthy ? 'ok' : ''}">${healthy} 条供给可路由</span>
-      <span class="badge ${gw?.enabled ? 'ok' : ''}">网关${gw?.enabled ? '运行中' : '已关闭'}</span>
-      <button class="badge export-btn" data-act="export-menu" title="${esc(t('导出用量 / 路由历史 / 故障 / 探针 / 供给（CSV 或 JSON）'))}">${icon('table')}${t('导出')}</button>`
+  // 顶栏只留「忽略模型 / 通知 / 刷新」；路由条数、网关状态、导出都收进各自的页面。
+  const igCount = $('#topbar-ignore-count')
+  if (igCount) {
+    const n = (state.settings?.ignoredModels || []).length
+    igCount.textContent = String(n)
+    igCount.hidden = n === 0
   }
   renderNotifications()
   // 所有页面都渲染完之后统一过一遍文案，把中文换成英文（中文模式下是空操作）
@@ -3786,7 +3783,8 @@ function syncPanelHtml(data = monitorData || {}) {
 function syncActionsHtml() {
   return `
     <button data-act="monitor-collect">${icon('refresh')}立即同步</button>
-    <button class="primary" data-act="add-provider">${icon('plus')}新增站点</button>`
+    <button class="primary" data-act="add-provider">${icon('plus')}新增站点</button>
+    <span class="export-wrap"><button data-act="export-menu" title="${esc(t('导出用量 / 路由历史 / 故障 / 探针 / 供给（CSV 或 JSON）'))}">${icon('table')}${t('导出')}</button></span>`
 }
 
 /** 只重画监控页里的站点卡（搜索、翻页时用，不重新拉数据） */
@@ -5866,7 +5864,9 @@ function exposedModelKeys() {
 
 function exposeStateText() {
   const keys = exposedModelKeys()
-  return keys === null ? t('对外输出：全部放行') : t('对外输出：只放行 {n} 个模型', { n: keys.length })
+  const base = keys === null ? t('对外输出：全部放行') : t('对外输出：只放行 {n} 个模型', { n: keys.length })
+  const manual = Object.values(state.settings?.modelOverrides || {}).filter((v) => v === 'shown').length
+  return manual ? `${base} · ${t('手动放行 {n} 个', { n: manual })}` : base
 }
 // 分组名 → 该组下的模型身份键（渲染时登记，供「整组忽略 / 全部显示」用）
 let igGroupNames = new Map()
@@ -5959,6 +5959,25 @@ function openIgnoredModels() {
   // 搜索要匹配展示名和它的所有写法
   const exposedKeys = exposedModelKeys()
   const exposedSet = exposedKeys ? new Set(exposedKeys.map(identityOf)) : null
+  // 单行放行/忽略（分组/Key 弹窗里勾的那些）：键是「站点::分组::模型」，
+  // 不是纯模型名——必须按结尾的模型名去配，否则面板里永远看不到这些手动设置。
+  const overrides = state.settings?.modelOverrides || {}
+  const overrideEntries = Object.entries(overrides)
+  const overrideOf = (row, value) =>
+    overrideEntries.find(([key, val]) => {
+      if (val !== value) return false
+      const model = key.split('::').pop()
+      return row.names.includes(model) || identityOf(model) === row.id
+    })?.[0] || ''
+  const overrideShownIds = new Set(
+    overrideEntries
+      .filter(([, val]) => val === 'shown')
+      .map(([key]) => identityOf(key.split('::').pop())),
+  )
+  // 「只看已放行」既认对外输出白名单，也认分组弹窗里的单行放行——两处都是「放行」，
+  // 用户不会区分它们存在哪个设置里。
+  const isAllowedRow = (row) =>
+    (exposedSet ? exposedSet.has(row.id) : true) || overrideShownIds.has(row.id)
   const shown = rows.filter((row) => {
     const hitSearch =
       !q ||
@@ -5967,7 +5986,7 @@ function openIgnoredModels() {
     // 筛选与搜索叠加：两个开关只收窄，不替代搜索
     const hitFilter =
       igFilter === 'all' ||
-      (igFilter === 'ignored' ? ignored.has(row.id) : Boolean(exposedSet && exposedSet.has(row.id)))
+      (igFilter === 'ignored' ? ignored.has(row.id) : isAllowedRow(row))
     return hitSearch && hitFilter
   })
   const groups = groupModels(shown)
@@ -5975,22 +5994,17 @@ function openIgnoredModels() {
   // 搜索后选中的组可能被滤掉：滤没了就回落到未选中（右侧给提示）
   const selected = groups.find((g) => g.key === igSelected) || null
   title.textContent = t('忽略模型')
-  // 单行例外（分组/Key 弹窗里点过「显示」的那些）：整类被忽略，但这一行还能用。
-  // 不显式标出来的话面板会写「已忽略」，而决策/比价里它照样出现——查不出来的那种不一致。
-  const overrides = state.settings?.modelOverrides || {}
-  const exceptionOf = (row) => row.names.find((name) => overrides[name] === 'shown') || ''
-  const exceptionCount = ignored.size
-    ? rows.filter((row) => ignored.has(row.id) && exceptionOf(row)).length
-    : 0
+  const exceptionOf = (row) => overrideOf(row, 'shown')
+  const exceptionCount = rows.filter((row) => exceptionOf(row)).length
   const chipOf = (row) => {
     const classIgnored = ignored.has(row.id)
-    const exception = classIgnored ? exceptionOf(row) : ''
+    const exception = exceptionOf(row)
     const on = classIgnored
     if (exception) {
       return `<button type="button" class="badge ig-chip ig-exc"
         data-act="toggle-ig-model" data-id="${esc(row.id)}" data-exc="${esc(exception)}" aria-pressed="false"
-        title="${esc(t('整类已忽略，但这一行有单行例外（在分组弹窗里点过「显示」）；点一下取消例外，恢复忽略'))}"
-      >${t('单行例外 · 在用')}</button>`
+        title="${esc(t('这一行在分组弹窗里手动放行过（{key}）；点一下取消放行，回到整类口径', { key: exception }))}"
+      >${t('单行放行 · 在用')}</button>`
     }
     return `<button type="button" class="badge ig-chip${on ? ' ig-on' : ' ig-off'}"
       data-act="toggle-ig-model" data-id="${esc(row.id)}" aria-pressed="${on}"
@@ -6001,7 +6015,7 @@ function openIgnoredModels() {
     <p class="hint" style="margin:0 0 10px"
       title="${esc(t('点左边的模型组，在右边逐个开关：灰「已忽略」不参与比价、决策、探针和网关；橙黄「已显示」在用。'))}">
       ${t('灰=已忽略（不参与比价/决策/探针/网关），橙=在用。')}
-      ${exceptionCount > 0 ? `<b>${t('另有 {n} 个单行例外仍在用。', { n: exceptionCount })}</b>` : ''}
+      ${exceptionCount > 0 ? `<b>${t('另有 {n} 个单行放行仍在用。', { n: exceptionCount })}</b>` : ''}
     </p>
     <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
       <input id="ig-search" class="search" type="search" placeholder="${t('搜索模型名…')}" value="${esc(ignoredQuery)}" />
@@ -6052,8 +6066,14 @@ function openIgnoredModels() {
             <button class="ghost tiny" data-ig-bulk="show" data-group="${esc(selected.key)}">${t('全部显示')}</button>
           </div>
           ${selected.items
-            .map(
-              (row) => `
+            .map((row) => {
+              // 放行状态（对外输出白名单）：非白名单模式不显示，避免每行都挂一个没有信息的徽章
+              const exposeChip = exposedSet
+                ? exposedSet.has(row.id)
+                  ? `<span class="badge ok" title="${esc(t('这个模型在「对外输出」白名单里：网关会放行它'))}">${t('已放行')}</span>`
+                  : `<span class="badge muted" title="${esc(t('这个模型不在「对外输出」白名单里：网关不会暴露它'))}">${t('未放行')}</span>`
+                : ''
+              return `
             <div class="ig-model-row" title="${esc(row.names.join(' / '))}">
               <input type="checkbox" class="ig-check" data-ig-check="${esc(row.id)}" ${
                 igChecked.has(row.id) ? 'checked' : ''
@@ -6064,10 +6084,10 @@ function openIgnoredModels() {
                   : ''
               }</span>
               <span class="hint">${row.sites ? t('{n} 个站', { n: row.sites }) : t('已不在榜单里')}</span>
-              <span class="grow"></span>
+              ${exposeChip}
               ${chipOf(row)}
-            </div>`,
-            )
+            </div>`
+            })
             .join('')}`}
       </div>
     </div>`
@@ -6848,12 +6868,14 @@ function renderDecision() {
             })
           : t('{shown} / {total} 个模型', { shown: visibleDecisions.length, total: decisions.length })
       }</span>
-      <label class="switch switch-inline" title="${t('打开后只显示准入通过的供给：慢速 / 结果可疑 / 不稳定 / 没有可信样本 / 冷却中（额度不足、限流）整行隐藏；评分过期、未探测的仍然显示（它们不是坏站）。只是展示筛选，不影响网关派活和手动顺序。随时可切。')}">
-        <input type="checkbox" id="decision-only-admitted" ${decisionOnlyAdmitted ? 'checked' : ''} />
-        <span class="switch-track"><span class="switch-knob"></span></span>
-        <span class="switch-text"><b>${t('只显示可使用')}</b></span>
-      </label>
-      ${allowUntrustedSwitch()}
+      <div class="dec-switch-col">
+        <label class="switch switch-inline" title="${t('打开后只显示准入通过的供给：慢速 / 结果可疑 / 不稳定 / 没有可信样本 / 冷却中（额度不足、限流）整行隐藏；评分过期、未探测的仍然显示（它们不是坏站）。只是展示筛选，不影响网关派活和手动顺序。随时可切。')}">
+          <input type="checkbox" id="decision-only-admitted" ${decisionOnlyAdmitted ? 'checked' : ''} />
+          <span class="switch-track"><span class="switch-knob"></span></span>
+          <span class="switch-text"><b>${t('只显示可使用')}</b></span>
+        </label>
+        ${allowUntrustedSwitch()}
+      </div>
       <span class="grow"></span>
       <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
       ${colMenuHtml('decision', DECISION_COLS)}
@@ -6903,8 +6925,37 @@ function modeCard(mode) {
         <span class="mode-label" title="${esc(t('只改「谁排前面」，不放开准入'))}">${t('决策侧重')}</span>
         <span class="mode-pills" role="tablist" aria-label="${esc(t('决策侧重'))}">${pills}</span>
         ${lockFailoverInline()}
+        <span class="grow"></span>
+        ${ttftInline()}
       </div>
     </div>`
+}
+
+/**
+ * 慢速档位限制（内联进「决策侧重」那一行的右侧空白）。
+ * 20 档刻度 + 数值框，具体档位说明进 title，不再单占一张卡。
+ */
+function ttftInline() {
+  const maxTtft = Number(state.settings.maxTtftMs) || 0
+  const tiers = state.ttftTiers || []
+  return `<span class="ttft-inline" title="${esc(t('按首字耗时筛掉慢站：1000–20000ms 共 20 档，慢速即不可用；填 0 或留空 = 不限'))}">
+      <span class="mode-label">${t('慢速档位限制')}</span>
+      <span class="ttft-ticks">
+        <button class="ttft-tick off${maxTtft === 0 ? ' active' : ''}" data-act="set-ttft" data-ms="0" title="不限：不按首字筛掉任何供给">不限</button>
+        ${tiers
+          .map(
+            (tier) =>
+              `<button class="ttft-tick lv-${tier.levelCls}${tier.ms === maxTtft ? ' active' : ''}" data-act="set-ttft" data-ms="${tier.ms}" title="第 ${tier.tier} 档 · ${tier.seconds}s · ${tier.level}"></button>`,
+          )
+          .join('')}
+      </span>
+      <label class="field-inline ttft-field">
+        <input id="max-ttft" type="number" min="0" max="20000" step="100" inputmode="numeric"
+          value="${maxTtft || ''}" placeholder="不限" style="width:74px"
+          title="填 0 或留空 = 不限；按 500 为界就近取档，最大 20000ms" /> ms
+      </label>
+      <span class="ttft-scale-now">${esc(state.ttftLimitText || t('不限'))}</span>
+    </span>`
 }
 
 /**
@@ -6932,7 +6983,7 @@ function lockFailoverInline() {
     ? ''
     : t('（你还没有在任何模型上勾选供给，这一档暂时不生效）')
   return `<span class="lockfail-inline-wrap">
-      <span class="pill-label">${t('锁定失败后转移')}</span>
+      <span class="mode-label">${t('故障转移')}</span>
       <select data-act="set-lock-failover" class="lockfail-inline"
         title="${esc(`${t(def.desc || '')}${pinnedHint ? ` ${pinnedHint}` : ''}`)}">
         ${modes
@@ -7322,9 +7373,13 @@ function autoRouteSwitch() {
     ${scopeHint}
     ${pinnedHint}
     ${driftStatusLine()}
-    <span class="help-dot" tabindex="0" aria-label="${t('自动路由功能介绍')}" title="${t(
-      '接管后，不管客户端请求哪个模型、怎么切模型，网关都只派给当前决策档位下全场最优的那一个模型——不分站点、不分分组、不分来自哪个站。若新模型只比现役好一点点（不到 15%），不切换：反复横跳对用户的干扰比那点收益大，只有明显更优或现役下线才换。免费入口不受影响。\n\n探针：开着自动路由时定时探针不跑，改由轮巡接管——来真实流量先全量拍一轮，之后每轮 Lite 续拍，静默时不探（完整方案在探针页）。',
-    )}">?</span>
+    <span class="algo-help help-left" tabindex="0" aria-label="${t('自动路由功能介绍')}">
+      <span class="algo-q" aria-hidden="true">?</span>
+      <span class="algo-pop" role="tooltip">
+        <span class="row"><b>${t('自动路由')}</b>${t('客户端点什么模型都一样，网关只派当前档位下最优的那一个。更好的模型要领先 15% 以上才换，避免来回横跳。免费入口不受影响。')}</span>
+        <span class="row"><b>${t('探针')}</b>${t('开着自动路由时，定时探针改为轮巡：有流量时先全量拍一轮，之后 Lite 续拍。')}</span>
+      </span>
+    </span>
     <span class="sub" title="${esc(
       t('网关模型清单里一直摆着一个 AutoThink，其余是全场模型。客户端点 AutoThink = 打开自动路由；点别的模型 = 关掉自动路由，就派那一个。所以在本机换档不用反复改 Key'),
     )}">${state.virtualAutoThink === false ? '' : t('· 客户端点 AutoThink = 开，点别的模型 = 关（客户端的点名会覆盖上面这个开关）')}</span>`
@@ -7349,11 +7404,8 @@ let gateAdvOpen = false
  * 关联和 change 监听都会错乱。同一个控件在一页里只画一份。
  */
 function gateCard({ withAutoRoute = true } = {}) {
-  const maxTtft = Number(state.settings.maxTtftMs) || 0
-  const tiers = state.ttftTiers || []
-  const allowUntrusted = Boolean(state.settings.allowUntrusted)
-  // 收起时也要让人一眼看到当前门禁状态：慢速档位和可疑放行都压进 summary 一行
-  const advState = `${t('慢速')} ${esc(state.ttftLimitText || '不限')} · ${t('可疑供给')}${allowUntrusted ? t('放行') : t('拦下')}`
+  // 缓存亲和与算法说明只在自动路由开着时才有意义：没接管流量就没有「钉住哪一站」
+  const autoOn = Boolean(state.autoRoute?.enabled)
   return `
     <div class="card gate-card">
       ${withAutoRoute
@@ -7365,36 +7417,7 @@ function gateCard({ withAutoRoute = true } = {}) {
         </div>
       </div>`
         : ''}
-      <div class="gate-affinity">${affinitySegsInline()}${algorithmCard()}</div>
-      <details class="gate-adv"${gateAdvOpen ? ' open' : ''}>
-        <summary data-act="gate-adv">
-          <span class="gate-adv-title">${t('准入门禁')}</span>
-          <span class="gate-adv-state">${advState}</span>
-        </summary>
-        <div class="gate-adv-body">
-          <div class="ttft-scale">
-            <div class="gate-title">${t('慢速档位限制')}</div>
-            <div class="ttft-scale-row">
-            <span class="ttft-ticks">
-              <button class="ttft-tick off${maxTtft === 0 ? ' active' : ''}" data-act="set-ttft" data-ms="0" title="不限：不按首字筛掉任何供给">不限</button>
-              ${tiers
-                .map(
-                  (tier) =>
-                    `<button class="ttft-tick lv-${tier.levelCls}${tier.ms === maxTtft ? ' active' : ''}" data-act="set-ttft" data-ms="${tier.ms}" title="第 ${tier.tier} 档 · ${tier.seconds}s · ${tier.level}"></button>`,
-                )
-                .join('')}
-            </span>
-            <label class="field-inline ttft-field">
-              <input id="max-ttft" type="number" min="0" max="20000" step="100" inputmode="numeric"
-                value="${maxTtft || ''}" placeholder="不限" style="width:74px"
-                title="填 0 或留空 = 不限；按 500 为界就近取档，最大 20000ms" /> ms
-            </label>
-            <span class="ttft-scale-now">当前 ${esc(state.ttftLimitText || '不限')}</span>
-            <span class="hint" style="margin:0">1000–20000ms 共 20 档 · 慢速即为不可用</span>
-            </div>
-          </div>
-        </div>
-      </details>
+      ${autoOn ? `<div class="gate-affinity">${affinitySegsInline()}${algorithmCard()}</div>` : ''}
     </div>`
 }
 
@@ -9735,7 +9758,7 @@ let calibJudged = []
 let calibPendingFixes = []
 
 function calibTargetsPayload() {
-  const pid = $('#calib-provider')?.value || ''
+  const pid = $('#calib-target-provider')?.value || ''
   const modelText = ($('#calib-model-filter')?.value || '').trim()
   return {
     providerIds: pid ? [pid] : undefined,
@@ -9910,6 +9933,14 @@ async function calibRun() {
   }
 }
 
+/**
+ * 标题后面的小问号：默认只占一个 16px 的圆点，点开/悬浮才显示说明。
+ * 说明文字别写太长——这里的目的就是「不占地方」。
+ */
+function qHint(text, title = '') {
+  return `<details class="q-hint"><summary title="${esc(title || text)}">?</summary><div class="hint q-body">${text}</div></details>`
+}
+
 function renderBenchmark() {
   const view = $('#view-benchmark')
   const filterText = filters.benchmark.trim().toLowerCase()
@@ -10029,23 +10060,14 @@ function renderBenchmark() {
   view.innerHTML = `
     <div class="card" id="price-calibrate-card">
       <div class="card-head">
-        <b>从账单校准（只读）</b>
-        <span class="hint" style="margin:0">标价 = 站点承诺收多少；实付 = 它账单里实际扣了多少。两者不是一回事，有差异不代表标价错。</span>
+        <b>${t('基准价')}</b>
+        ${qHint(
+          t('<b>从站点导入</b>：优先读该站「可用渠道」，没有则回落「模型广场」；导入的是中转站基准价，只补空缺不覆盖。<br /><b>以此站已填价为准</b>：把该站实际价整体设为基准。<br /><b>载入内置参考价</b>：补模型厂商官方价的空缺（截至 {asOf}），不覆盖手填或站内导入的。', {
+            asOf: esc(state.reference?.asOf || '—'),
+          }),
+          t('基准价的三个来源：从站点导入 / 以此站已填价为准 / 载入内置参考价'),
+        )}
       </div>
-      <div class="inline-form" style="border-top:none;margin-top:0;padding-top:0">
-        <select id="calib-provider" style="max-width:210px">
-          ${(state.providers || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('') || '<option value="">还没有站点</option>'}
-        </select>
-        <select id="calib-days" style="width:110px">
-          <option value="7">最近 7 天</option>
-          <option value="30">最近 30 天</option>
-        </select>
-        <button id="btn-calibrate" ${(state.providers || []).length ? '' : 'disabled'}>开始比对</button>
-        <span class="hint" style="margin:0">只展示差异，不改任何价格；差异在 10% 以内就不必管</span>
-      </div>
-      <div id="calib-result"></div>
-    </div>
-    <div class="card">
       <div class="inline-form" style="border-top:none;margin-top:0;padding-top:0">
         <select id="import-provider" style="max-width:210px">${providerOptions || '<option value="">还没有站点</option>'}</select>
         <button id="btn-plaza-benchmark" title="优先用令牌读「可用渠道」，没有则用模型广场；导入的是中转站基准价，不是模型厂商的官方价" ${state.providers.length ? '' : 'disabled'}>从站点导入基准价</button>
@@ -10053,25 +10075,29 @@ function renderBenchmark() {
         <span style="color:var(--faint);font-size:12px;margin:0 2px">或</span>
         <button id="btn-seed-benchmark">载入内置参考价</button>
       </div>
-      <p class="hint" style="margin:10px 0 0">
-        ${t('<b>从站点导入基准价</b>：优先用「令牌」读该站的「可用渠道」（数据最全，不要求开广场），读不到再回落「模型广场」。导入的是<b>中转站基准价</b>——站方自己标的、还没乘分组倍率的那层价，不是模型厂商的官方价。只补空缺、不覆盖你已有的条目。<br />')}
-        ${t('<b>以此站已填价为准</b>：把这个站已经填好的实际价整体设为基准，适合你确信它没虚标的情况。<br />')}
-        ${t('<b>载入内置参考价</b>：用工具内置的一份<b>模型厂商官方价</b>（OpenAI、DeepSeek 这些原厂的定价，截至 {asOf}）。启动时已自动补过一次，这个按钮只补新出现的空缺，不覆盖你手填或从站导入的。价格常变，务必核对。', {
-          asOf: esc(state.reference?.asOf || '—'),
-        })}
-      </p>
-    </div>
-    <div class="card">
-      <div class="card-title" style="display:flex;align-items:center;gap:8px">
-        <span>${t('价格校准')}</span>
-        <span class="badge" style="opacity:.65">${t('手动触发，不自动跑')}</span>
+
+      <div class="gate-title" style="margin-top:14px">${t('从账单核对')}${qHint(
+        t('标价 = 站点承诺收多少；实付 = 它在账单里实际扣了多少。只读比对、不改价格；差异在 10% 以内不必管。'),
+        t('从账单核对：只读比对，不改任何价格'),
+      )}</div>
+      <div class="inline-form" style="border-top:none;margin:0;padding-top:0">
+        <select id="calib-provider" style="max-width:190px">
+          ${(state.providers || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('') || '<option value="">还没有站点</option>'}
+        </select>
+        <select id="calib-days" style="width:110px">
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+        </select>
+        <button id="btn-calibrate" ${(state.providers || []).length ? '' : 'disabled'}>开始比对</button>
       </div>
-      <p class="hint" style="margin:8px 0 10px"
-        title="${esc(t('给选中的供给各发一次最小请求，拿站点账单反推单价，再和这里的标价比。用来发现「站点页面标价」与「实际扣费」不一致、或基准价币种标错（RUSD/CNY）。不会自动运行——站点可能有几百个模型，自动跑等于几百次上游请求。'))}">
-        ${t('各发一次最小请求，用站点账单反推单价与标价比对。')}
-      </p>
+      <div id="calib-result"></div>
+
+      <div class="gate-title" style="margin-top:14px">${t('价格校准')}${qHint(
+        t('给选中的供给各发一次最小请求，用站点账单反推单价，再和这里的标价比对。用来发现「页面标价」与「实际扣费」不一致，或币种标错（RUSD/CNY）。手动触发，不会自动跑。'),
+        t('价格校准：手动触发，挨个发最小请求核对单价'),
+      )}</div>
       <div class="inline-form" style="border-top:none;margin:0;padding-top:0;flex-wrap:wrap;gap:8px">
-        <select id="calib-provider" style="max-width:180px">
+        <select id="calib-target-provider" style="max-width:180px">
           <option value="">${t('全部站点')}</option>
           ${state.providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
         </select>
@@ -10086,10 +10112,10 @@ function renderBenchmark() {
       <div id="calib-report" style="margin-top:10px"></div>
     </div>
     <div class="card" id="bench-official-card">
-      <h3>${t('模型厂商官方价（原厂价）')}</h3>
-      <p class="hint" style="margin:6px 0 0">${t('这里的「官方」指模型厂商（OpenAI、Anthropic、DeepSeek 这些原厂）自己公布的定价，不是中转站的价；中转站的基准价在上面一格导入。')}</p>
-      <p class="hint" style="margin:4px 0 0">${t('由于中转站模板原因，1 美元 = 1 人民币。为了站内比价方便，特增加单位「真实美元 R.Dollar」：国外模型的原厂价用它填，按汇率折算；常规情况不使用 CNY。')}</p>
-      <p class="hint" style="margin:4px 0 0">${t('选一个站内模型（也可以直接输入站内还没有的模型名），填原厂输入 / 输出价。保存后比价页的每个分组头部会显示它的原厂有效成本，供各站实际价做参照。')}</p>
+      <h3>${t('模型厂商官方价（原厂价）')}${qHint(
+        t('「官方」指模型厂商（OpenAI、Anthropic、DeepSeek）自己公布的定价，不是中转站价。<br />中转站 1 美元 = 1 人民币；国外模型原厂价用「真实美元 R.Dollar」填，按汇率折算。<br />填好输入 / 输出价保存后，比价页组头会显示原厂有效成本供参照。'),
+        t('原厂价：模型厂商公布的定价，用于比价参照'),
+      )}</h3>
       <div class="inline-form" style="border-top:none;margin-top:8px;padding-top:0">
         <input id="bench-add-model" list="bench-model-list" placeholder="${t('模型名（如 gpt-5.5）')}" style="min-width:220px" spellcheck="false" />
         <datalist id="bench-model-list">${modelCandidates.map((k) => `<option value="${esc(k)}"></option>`).join('')}</datalist>

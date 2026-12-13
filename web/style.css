@@ -673,6 +673,21 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
   text-overflow: ellipsis;
 }
 .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+/* 顶栏小按钮（忽略模型）：和侧边栏/工具条按钮同一档视觉重量 */
+.top-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 9px;
+  border: none; background: none; border-radius: 9px;
+  color: var(--muted); font-size: 13px; cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.top-btn:hover { background: var(--hover); color: var(--text); }
+.top-btn svg {
+  width: 16px; height: 16px;
+  stroke: currentColor; fill: none;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.top-btn .badge { font-size: 10px; padding: 0 5px; }
 
 /* ---------------------------------------------------------------- 通知中心 */
 .notify-wrap { position: relative; }
@@ -1245,8 +1260,12 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
   border: 1px solid var(--border); font-size: 12px; cursor: pointer;
 }
 .lockfail-desc { margin: 0; flex: 1 1 320px; min-width: 0; }
-.mode-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.mode-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mode-label { font-size: 12px; font-weight: 500; color: var(--text); }
+/* 慢速档位限制：内联在「决策侧重」一行右侧，不单独占卡 */
+.ttft-inline { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+/* 决策页两个筛选开关：上下排列 */
+.dec-switch-col { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .mode-note { font-size: 11px; color: var(--faint); }
 .mode-bar {
   display: flex; align-items: stretch; gap: 0;
@@ -1907,15 +1926,16 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
   display: flex; align-items: center; gap: 8px; padding: 9px 2px;
   position: sticky; top: 0; background: var(--surface); z-index: 1;
 }
+/* 忽略面板的行：网格对齐（复选框永远在最左一列），模型名允许换行显示全名 */
 .ig-model-row {
-  display: flex; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto auto;
+  align-items: center; gap: 8px;
   padding: 7px 2px; border-bottom: 1px solid var(--divider); font-size: 12.5px;
 }
 .ig-model-row:last-child { border-bottom: none; }
 .ig-model-row:hover { background: var(--hover); }
-.ig-model-row .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ig-model-row .hint { flex: none; margin: 0; }
-.ig-model-row .grow { flex: 1 1 auto; }
+.ig-model-row .mono { min-width: 0; overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.ig-model-row .hint { margin: 0; white-space: nowrap; }
 .ig-detail-head .grow { flex: 1 1 auto; }
 /* 同模型合并弹窗仍用旧的列表结构类（.ig-list/.ig-row/.ig-group…）：
    忽略面板已换两栏布局不再用它们，这里只留给合并弹窗 */
@@ -2139,6 +2159,18 @@ td input.ratio { width: 64px; }
 .toast.error { background: var(--danger); }
 
 .hint { color: var(--faint); font-size: 12px; margin: 8px 0 0; }
+/* 标题后面的小问号：默认只占一个圆点，点开才展开说明；悬浮也能看全文 */
+.q-hint { display: inline-flex; vertical-align: middle; margin-left: 6px; }
+.q-hint summary {
+  list-style: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 1px solid var(--border-strong); color: var(--faint);
+  font-size: 11px; line-height: 1; cursor: pointer; user-select: none;
+}
+.q-hint summary::-webkit-details-marker { display: none; }
+.q-hint summary:hover { color: var(--accent); border-color: var(--accent); }
+.q-hint[open] summary { color: var(--accent); border-color: var(--accent); }
+.q-hint .q-body { display: block; flex-basis: 100%; margin: 6px 0 0; max-width: 760px; }
 /* 图标块：借 upstream-ops 的做法——左侧数字、右侧一颗浅色底的图标，
    颜色只用「意义色」（绿=正常、黄=要注意），不做彩虹 */
 .stat { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -3927,6 +3959,8 @@ body.prov-dragging .drop-zone { display: flex; }
 .algo-help:hover .algo-pop,
 .algo-help:focus .algo-pop,
 .algo-help:focus-within .algo-pop { display: flex; }
+/* 问号在行首时（如自动路由开关旁）浮层要左对齐，否则 348px 宽会顶出左边视口 */
+.algo-help.help-left .algo-pop { right: auto; left: 0; }
 .algo-pop .row b { color: var(--text); margin-right: 6px; font-weight: 500; }
 .algo-pop .row.muted { color: var(--faint); }
 
@@ -4488,7 +4522,8 @@ body.prov-dragging .drop-zone { display: flex; }
   color: var(--faint);
 }
 
-/* ═══════════ 导出菜单（顶栏徽章上的弹出）═══════════ */
+/* ═══════════ 导出菜单（站点页工具条上的弹出）═══════════ */
+.export-wrap { position: relative; display: inline-flex; }
 .export-btn { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .export-btn svg { width: 11px; height: 11px; }
 .export-pop {

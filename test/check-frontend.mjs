@@ -1075,12 +1075,14 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   for (const [needle, label] of longSentences) {
     const idx = app.indexOf(needle)
     const before = idx > 0 ? app.slice(Math.max(0, idx - 200), idx) : ''
-    ok(idx > 0 && before.includes('title='), `${label}：只剩 title 里有，正文不再铺开`)
+    // 长说明要么收在 title 里，要么收在「标题后的问号」展开区（qHint）里——
+    // 两种都不允许默认铺在正文占地方
+    ok(idx > 0 && (before.includes('title=') || before.includes('qHint(')), `${label}：收在 title / 问号里，正文不再铺开`)
   }
   // 正文换成了这些短句
   const shortForms = [
     '关闭时局域网内连不上（端口不监听），打开立刻生效。',
-    '各发一次最小请求，用站点账单反推单价与标价比对。',
+    '给选中的供给各发一次最小请求，用站点账单反推单价，再和这里的标价比对。',
     '{n} 个模型跨站写法不一，已合并排序。',
     '灰=已忽略（不参与比价/决策/探针/网关），橙=在用。',
   ]
