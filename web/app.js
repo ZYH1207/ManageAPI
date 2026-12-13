@@ -8737,6 +8737,10 @@ function renderGateway() {
 
 function gatewayAccessModelIds(access, sites) {
   const selected = new Set(access.models || [])
+  // 行级范围（站点 + 分组 + 模型）：计数按模型名去重，按钮上显示「N 个模型」
+  for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
+    if (scope?.model) selected.add(scope.model)
+  }
   const providers = new Set(access.providerIds || [])
   const groups = new Set((access.groups || []).map((group) => JSON.stringify([group.providerId, group.name])))
   for (const site of sites) {
@@ -8755,18 +8759,37 @@ function openGatewayModelAccess(id) {
   const options = state.gateway.modelOptions || { sites: [] }
   const sites = options.sites || []
   const access = record.modelAccess || { enabled: false, models: [] }
-  const modelIdsOf = (groups) => [...new Set(groups.flatMap((group) => (group.models || []).map((model) => model.id)))]
-  const availableModels = new Set(sites.flatMap((site) => modelIdsOf(site.groups || [])))
-  const selectedModels = new Set([...gatewayAccessModelIds(access, sites)].filter((modelId) => availableModels.has(modelId)))
+  // 行级选择：一条 = 站点 + 分组 + 模型。同名模型在别的分组是另一行，互不联动
+  const rowKeyOf = (site, group, model) => JSON.stringify([site.id, group.name, model.id])
+  const rowsOf = (groups, site) =>
+    groups.flatMap((group) => (group.models || []).map((model) => rowKeyOf(site, group, model)))
+  const selectedRows = new Set()
+  for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
+    selectedRows.add(JSON.stringify([scope.providerId, scope.group || '', scope.model]))
+  }
+  // 旧数据（模型名级名单）展开成所有同名行：取消勾选才真的能取消
+  const legacyModels = new Set(access.models || [])
+  if (legacyModels.size) {
+    for (const site of sites) {
+      for (const group of site.groups || []) {
+        for (const model of group.models || []) {
+          if (legacyModels.has(model.id)) selectedRows.add(rowKeyOf(site, group, model))
+        }
+      }
+    }
+  }
   const treeHtml = sites.map((site) => {
     const siteGroups = site.groups || []
     const groupHtml = siteGroups.map((group) => {
       const groupKey = JSON.stringify([site.id, group.name])
-      const modelHtml = (group.models || []).map((model) => `
+      const modelHtml = (group.models || []).map((model) => {
+        const rowKey = rowKeyOf(site, group, model)
+        return `
         <label class="gw-model-option gw-model-leaf">
-          <input type="checkbox" name="models" value="${esc(model.id)}" data-gw-model-kind="model" data-model-id="${esc(model.id)}">
+          <input type="checkbox" name="modelRows" value="${esc(rowKey)}" data-gw-model-kind="model" data-row-key="${esc(rowKey)}">
           <span>${esc(model.name)}</span>
-        </label>`).join('') || `<div class="hint">${t('暂无可选项')}</div>`
+        </label>`
+      }).join('') || `<div class="hint">${t('暂无可选项')}</div>`
       return `
         <div class="gw-model-node gw-model-group">
           <div class="gw-model-row">
@@ -8802,8 +8825,7 @@ function openGatewayModelAccess(id) {
       <div class="modal-head"><h3>${esc(record.name)} · ${t('模型')}</h3><button type="button" class="ghost" data-act="close-gw-model-access">${t('关闭')}</button></div>
       <div class="modal-body">
         <div class="gw-model-toolbar">
-          <label class="gw-model-enable"><input type="checkbox" name="enabled"${access.enabled ? ' checked' : ''}>${t('启用自选模型')}</label>
-          <strong><span data-gw-selected-count>${selectedModels.size}</span> ${t('个模型')}</strong>
+          <strong><span data-gw-selected-count>${selectedRows.size}</span> ${t('个模型')}</strong>
         </div>
         <p class="hint" title="${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}">${t('只列未忽略的模型')}</p>
         <div class="gw-model-tree">${treeHtml}</div>
@@ -8814,26 +8836,26 @@ function openGatewayModelAccess(id) {
   const selectedCount = wrap.querySelector('[data-gw-selected-count]')
   const syncTree = () => {
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="model"]')) {
-      input.checked = selectedModels.has(input.dataset.modelId)
+      input.checked = selectedRows.has(input.dataset.rowKey)
     }
-    const updateCheckbox = (input, ids) => {
-      const count = ids.reduce((sum, modelId) => sum + Number(selectedModels.has(modelId)), 0)
-      input.checked = ids.length > 0 && count === ids.length
-      input.indeterminate = count > 0 && count < ids.length
-      return { count, total: ids.length }
+    const updateCheckbox = (input, rowKeys) => {
+      const count = rowKeys.reduce((sum, key) => sum + Number(selectedRows.has(key)), 0)
+      input.checked = rowKeys.length > 0 && count === rowKeys.length
+      input.indeterminate = count > 0 && count < rowKeys.length
+      return { count, total: rowKeys.length }
     }
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="group"]')) {
       const site = sites.find((item) => item.id === input.dataset.siteId)
       const group = site?.groups.find((item) => item.name === input.dataset.groupName)
-      const counts = updateCheckbox(input, modelIdsOf(group ? [group] : []))
+      const counts = updateCheckbox(input, group && site ? rowsOf([group], site) : [])
       input.closest('.gw-model-group').querySelector('.gw-model-count').textContent = `${counts.count}/${counts.total}`
     }
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="site"]')) {
       const site = sites.find((item) => item.id === input.dataset.siteId)
-      const counts = updateCheckbox(input, modelIdsOf(site?.groups || []))
+      const counts = updateCheckbox(input, site ? rowsOf(site.groups || [], site) : [])
       input.closest('.gw-model-site').querySelector('.gw-model-count').textContent = `${counts.count}/${counts.total}`
     }
-    selectedCount.textContent = String(selectedModels.size)
+    selectedCount.textContent = String(selectedRows.size)
   }
   syncTree()
   wrap.addEventListener('click', (event) => {
@@ -8857,19 +8879,19 @@ function openGatewayModelAccess(id) {
     const input = event.target.closest('[data-gw-model-kind]')
     if (!input) return
     const kind = input.dataset.gwModelKind
-    let ids = []
-    if (kind === 'model') ids = [input.dataset.modelId]
+    let rowKeys = []
+    if (kind === 'model') rowKeys = [input.dataset.rowKey]
     else if (kind === 'site') {
       const site = sites.find((item) => item.id === input.dataset.siteId)
-      ids = modelIdsOf(site?.groups || [])
+      rowKeys = site ? rowsOf(site.groups || [], site) : []
     } else {
       const site = sites.find((item) => item.id === input.dataset.siteId)
       const group = site?.groups.find((item) => item.name === input.dataset.groupName)
-      ids = modelIdsOf(group ? [group] : [])
+      rowKeys = site && group ? rowsOf([group], site) : []
     }
-    for (const modelId of ids) {
-      if (input.checked) selectedModels.add(modelId)
-      else selectedModels.delete(modelId)
+    for (const key of rowKeys) {
+      if (input.checked) selectedRows.add(key)
+      else selectedRows.delete(key)
     }
     syncTree()
   })
