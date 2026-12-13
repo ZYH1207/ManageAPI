@@ -444,6 +444,10 @@ input:focus, select:focus {
 .rate-row.open { background: var(--surface-2); }
 .rate-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rate-kv { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.catalog-vendor-body { padding: 4px 10px 10px 22px; border-bottom: 1px solid var(--divider); }
+.catalog-group { margin-top: 8px; }
+.catalog-group-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); padding: 3px 0; }
+.catalog-group-head b { color: var(--text); font-weight: 500; }
 .rate-models { padding: 4px 10px 10px 26px; border-bottom: 1px solid var(--divider); }
 .rate-model { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 12px; color: var(--muted); }
 
@@ -2989,6 +2993,9 @@ body.prov-dragging .drop-zone { display: flex; }
    信息卡内容多时卡内滚，不把所在行撑太高 */
 .site-cards .monitor-notice-card { grid-column: -2; grid-row: 1; }
 .site-cards .monitor-flow-card { grid-column: -2; grid-row: 2; }
+/* 信息卡不跟随行高拉伸：内容多少就多高，不再留一大块空白 */
+.site-cards .monitor-notice-card,
+.site-cards .monitor-flow-card { align-self: start; }
 .site-cards .monitor-flow-list { max-height: 200px; }
 .site-cards .monitor-notice-card .monitor-feed-scroll { max-height: 180px; }
 /* 右窄栏的倍率变动列表：太高自己滚，不把右栏拉到天上去 */

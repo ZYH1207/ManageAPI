@@ -3014,6 +3014,19 @@ route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
  *
  * 写完之后全站的价格、比价、决策、路由会一起变——因为它们都读同一份 offers。
  */
+// 站点价目表（只读）：把站点「可用渠道 / 模型广场」公布的分组、模型、单价原样拉回来，
+// 让面板里能按 厂家 → 分组 → 模型 浏览，不用再开站点后台。
+route('GET', /^\/api\/providers\/([\w-]+)\/site-pricing$/, async (ctx) => {
+  const fresh = ctx.query?.get('fresh') === '1'
+  const { pricing } = await loadProviderPricing(ctx.params[0], { fresh })
+  return {
+    providerId: ctx.params[0],
+    source: pricing.source,
+    groups: pricing.groups || [],
+    models: pricing.byGroup || [],
+  }
+})
+
 route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
   const providerId = ctx.params[0]
   const group = inv.normalizeGroup(ctx.body.group)

@@ -3569,7 +3569,6 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             <span class="price-drift-dot" data-drift="${esc(p.id)}" hidden title="${esc(t('近 7 天有调价'))}"></span>
             ${(p.siteUrl || siteOrigin(p.baseUrl)) ? `<a class="icon-btn prov-open" href="${esc(p.siteUrl || siteOrigin(p.baseUrl))}" target="_blank" rel="noreferrer" title="${t('打开站点后台')}">${icon('external')}</a>` : ''}
             ${kindText ? `<span class="badge ${kindMeta.cls}" title="${esc(p.kindSource === 'manual' ? t('系别由用户手动设置') : t('系别由添加站点/登录时自动探测得出'))}">${esc(kindText)}</span>` : ''}
-            <button class="ghost tiny" data-act="detect-kind" data-provider="${esc(p.id)}" title="${t('识别系别：用站点令牌探测这个站是哪一系（one-api / new-api / Sub2API）。匿名探测不出的站，带令牌再试一次往往就能识别')}" aria-label="${t('识别系别')}" style="padding:4px 6px">${icon('search')}</button>
             ${
               freeNames.length
                 ? `<span class="badge prov-free" title="${esc(t('免费模型：{list}', { list: freeNames.join('、') }))}">${icon('gift')}${t('免费 {n}', { n: freeNames.length })}</span>`
@@ -3666,6 +3665,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <button data-act="prov-sync-all" title="模型、分组、价格、密钥，一键同步">${icon('refresh')}一键同步</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
           <button data-act="open-rate-check" data-provider="${esc(p.id)}" title="核对每个分组：站点公布的倍率 vs 你实际应用的倍率，是否一致、各有多少模型">${icon('columns')}倍率核对</button>
+          <button data-act="open-site-catalog" data-provider="${esc(p.id)}" title="站点定价：把站点公布的分组、模型和单价拉过来，按 厂家 → 分组 → 模型 浏览">${icon('table')}站点定价</button>
           <button data-act="usage-check" title="用管理令牌拉站方用量，和我们的估算对比">${icon('receipt')}用量核对</button>
         </div>
 
@@ -3741,11 +3741,6 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
   // 头部两行：标题 + 说明 / 右侧「配置卡 + 按钮组」；第二行搜索框 + 分页
   const header = state.providers.length > 0
     ? `<div class="sites-head">
-        <div class="sites-title-block">
-          <h3>站点余额与分组</h3>
-          <span class="hint">分组倍率来自站点公布的可用渠道</span>
-          <span class="hint">${tokenHealthSummary(state.providers)}</span>
-        </div>
         <div class="sites-bar">
           <input id="site-search" type="search" placeholder="${t('搜索站点名或地址')}" value="${esc(siteQuery)}" />
           ${pager}
@@ -4032,6 +4027,35 @@ function openLongTermModal(providerId) {
   const evidence = longTermEvidenceText(provider.longTermProbe)
   const body = $('#longterm-modal-body')
   if (!body) return
+  // 「完全自动」到底要做到哪一步：四步全绿才叫完全自动；缺哪一步就断在哪一步
+  const captchaHard = ['image', 'slider', 'altcha'].includes(String(provider.captchaKind || ''))
+  const probeOk = provider.longTermProbe?.evidence?.refresh === 'ok'
+  const chainRefreshOk = Array.isArray(chain?.steps) && chain.steps.some((step) => /refresh/.test(step.name || '') && step.ok)
+  const tokenOk = provider.tokenStatus !== 'invalid'
+  const credOk = Boolean(provider.hasLoginCred || provider.hasRefreshToken)
+  const autoSteps = [
+    {
+      ok: credOk,
+      label: '账号密码或 refresh 凭据已保存',
+      fail: '本地没有存账号密码/refresh——过期后后台没有东西可用来重登',
+    },
+    {
+      ok: !captchaHard,
+      label: '登录不需要人工过验证码',
+      fail: `站点登录需要人过验证码（${captchaKindInfo(provider.captchaKind).label}），后台无法自动完成`,
+    },
+    {
+      ok: Boolean(probeOk || chainRefreshOk),
+      label: 'refresh 实测可用（到期自动续，不用重登）',
+      fail: 'refresh 不可用：到期只能走账号重登（若账号密码已保存且无验证码，仍可后台自动重登）',
+    },
+    {
+      ok: tokenOk,
+      label: '当前令牌有效',
+      fail: '令牌已失效：先登录/更换令牌，续期链才有东西可续',
+    },
+  ]
+  const firstFail = autoSteps.findIndex((step) => !step.ok)
   body.innerHTML = `
     <div class="lt-section">
       <div class="lt-headline">
@@ -4042,6 +4066,22 @@ function openLongTermModal(providerId) {
       ${lastRenew ? `<div class="hint">${esc(lastRenew)}</div>` : ''}
       ${provider.sessionRenewWarning ? '<div class="hint" style="color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>' : ''}
       ${badge.note ? `<div class="hint" style="color:var(--faint)">${esc(badge.note)}</div>` : ''}
+    </div>
+    <div class="lt-section">
+      <div class="lt-label">完全自动链路（四步全绿才叫完全自动）</div>
+      ${autoSteps
+        .map(
+          (step, index) =>
+            `<div class="hint" style="margin-top:3px;color:${step.ok ? 'var(--accent)' : 'var(--manual)'};white-space:pre-wrap">${
+              step.ok ? '✓' : '✗'
+            } 第 ${index + 1} 步：${esc(step.label)}${step.ok ? '' : ` — ${esc(step.fail)}`}</div>`,
+        )
+        .join('')}
+      ${
+        firstFail === -1
+          ? '<div class="hint" style="margin-top:6px;color:var(--accent)">四步都通过：到期会自己续，不需要你操作。</div>'
+          : `<div class="hint" style="margin-top:6px;color:var(--manual)"><b>断在第 ${firstFail + 1} 步</b>：${esc(autoSteps[firstFail].fail)}</div>`
+      }
     </div>
     ${rootCause ? `<div class="lt-section"><div class="lt-label">根因（卡在哪一环）</div><div class="hint" style="color:var(--manual)">${esc(rootCause)}</div></div>` : ''}
     ${provider.longTerm && provider.longTerm.action ? `<div class="lt-section"><div class="lt-label">怎么变绿</div><div class="hint" style="color:var(--accent)">${esc(provider.longTerm.action)}</div></div>` : ''}
@@ -4799,7 +4839,7 @@ function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
   const provider = (state.providers || []).find((p) => p.id === providerId)
-  $('#login-modal-title').textContent = `${provider?.name || '站点'} · 网站令牌`
+  $('#login-modal-title').textContent = `${provider?.name || '站点'} · 账号登录 / 自动续期`
   modal.dataset.provider = providerId
   const kind = tokenRenewalKind(provider)
   const mode = kind === 'long' ? '官方长期令牌（可由站点撤销）'
@@ -4808,7 +4848,10 @@ function openLoginModal(providerId) {
     : kind === 'manual' ? '手动令牌（无法自动续期）' : '尚未配置'
   const expiry = tokenExpiryInfo(provider)
   const lastRenew = tokenLastRenewText(provider)
-  $('#token-session-summary').textContent = `当前：${mode}。到期：${expiry.label}${expiry.when ? `（${expiry.when}）` : ''}${lastRenew ? `。${lastRenew}` : ''}${provider?.sessionRenewWarning ? '。此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）' : ''}`
+  const summaryEl = $('#token-session-summary')
+  if (summaryEl) {
+    summaryEl.textContent = `当前：${mode}。到期：${expiry.label}${expiry.when ? `（${expiry.when}）` : ''}${lastRenew ? `。${lastRenew}` : ''}${provider?.sessionRenewWarning ? '。此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）' : ''}`
+  }
   const renewResult = $('#token-renew-result')
   if (renewResult) {
     renewResult.hidden = true
@@ -5140,7 +5183,15 @@ function rateCheckView() {
     const d = rateCheck.data
     if (!d) return `<div class="empty small"><p>${t('还没读取分组')}</p></div>`
     if (!d.groups?.length) return `<div class="empty small"><p>${t('站点没有返回分组，只能按单价对比。')}</p></div>`
-    const rows = d.groups.map((g) => {
+    // 只显示已经拉进本地的分组；之后导入新分组，state 更新后会自然出现
+    const visibleGroups = (d.groups || []).filter(
+      (g) => (state.modelsByGroup?.[providerId]?.[g.name] || []).length > 0,
+    )
+    if (visibleGroups.length === 0) {
+      return `<div class="empty small"><p>${t('还没有拉进本地的分组')}</p>
+        <p class="hint">${t('先点「一键同步」，或在「导入 / 应用倍率」里选一个分组；导入后这里会自动出现。')}</p></div>`
+    }
+    const rows = visibleGroups.map((g) => {
       const applied = appliedRateOf(g.name)
       const localModels = state.modelsByGroup?.[providerId]?.[g.name] || []
       const imported = localModels.length > 0
@@ -5169,9 +5220,7 @@ function rateCheckView() {
           <span class="rate-kv" title="${esc(t('你当前应用的倍率（同组模型一致才算数）'))}">${t('已应用')} ${appliedText}</span>
           <span class="rate-kv">${t('{n} 个模型', { n: g.modelCount })}</span>
           ${
-            !imported
-              ? `<span class="badge" title="这个分组还没拉进本地：去「导入 / 应用倍率」选中它，或一键同步；拉进来后这里会自动出现数据">${t('未导入')}</span>`
-              : agree === null
+            agree === null
                 ? `<span class="badge">${t('无法核对')}</span>`
                 : agree
                   ? `<span class="badge ok">${t('一致')}</span>`
@@ -5182,9 +5231,7 @@ function rateCheckView() {
         ${
           open
             ? `<div class="rate-models">${
-                !imported
-                  ? `<p class="hint">${t('这个分组还没有拉进本地。去「导入 / 应用倍率」选中它，或先一键同步。')}</p>`
-                  : models.length
+                models.length
                   ? models
                       .map(
                         (e) => `<div class="rate-model">
@@ -5216,6 +5263,135 @@ function rateCheckView() {
         <span class="grow"></span>
         <button class="ghost tiny" data-act="rate-check-reload">${t('重新读取')}</button>
         <button class="ghost tiny" data-act="open-group-picker" data-provider="${esc(providerId)}">${t('导入 / 应用倍率')}</button>
+      </div>
+      ${body}`,
+  }
+}
+
+/**
+ * 站点定价（只读）：把站点公布的价目表按 厂家 → 分组 → 模型 展示。
+ * 数据来自 /api/providers/:id/site-pricing（可用渠道优先，回落模型广场）；
+ * 本地缓存 7 天，打开先用缓存，点「重新读取」才强制刷新。
+ */
+let siteCatalog = { providerId: '', data: null, error: '', loading: false, openVendor: '' }
+const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
+function siteCatalogCacheKey(providerId) {
+  return `manageapi.siteCatalog.${providerId}`
+}
+function readSiteCatalogCache(providerId) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(siteCatalogCacheKey(providerId)) || 'null')
+    if (!parsed || !parsed.at || !parsed.data) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+async function loadSiteCatalog(providerId, { force = false } = {}) {
+  const cached = readSiteCatalogCache(providerId)
+  siteCatalog.error = ''
+  if (cached) {
+    siteCatalog.data = cached.data
+    siteCatalog.loading = false
+    paintGroupModels()
+    if (!force && Date.now() - Number(cached.at || 0) < SITE_CATALOG_CACHE_MS) return
+  } else {
+    siteCatalog.loading = true
+    paintGroupModels()
+  }
+  try {
+    const data = await api('GET', `/api/providers/${providerId}/site-pricing?fresh=1`)
+    if (siteCatalog.providerId !== providerId) return
+    siteCatalog.data = data
+    try {
+      localStorage.setItem(siteCatalogCacheKey(providerId), JSON.stringify({ at: Date.now(), data }))
+    } catch {
+      /* 隐私模式写不进去也不影响本次 */
+    }
+  } catch (error) {
+    if (siteCatalog.providerId === providerId) {
+      siteCatalog.error = cached ? '' : error.message || String(error)
+      if (cached) toast(t('刷新站点定价失败，先显示上次缓存：{err}', { err: error.message || error }), true)
+    }
+  }
+  siteCatalog.loading = false
+  paintGroupModels()
+}
+
+function siteCatalogView() {
+  const providerId = modelsSheet.providerId
+  const provider = (state.providers || []).find((p) => p.id === providerId)
+  if (!provider) return null
+  const body = (() => {
+    if (siteCatalog.loading) return `<div class="empty small"><p>${t('正在从站点读取价目表…')}</p></div>`
+    if (siteCatalog.error) {
+      return `<div class="empty small"><p>${esc(t('读不到站点价目表：{err}', { err: siteCatalog.error }))}</p>
+        <p class="hint">${t('站点可能没有开放「可用渠道 / 模型广场」，这不影响本地定价。')}</p></div>`
+    }
+    const d = siteCatalog.data
+    if (!d) return `<div class="empty small"><p>${t('还没读取站点价目表')}</p></div>`
+    const models = Array.isArray(d.models) ? d.models : []
+    if (models.length === 0) return `<div class="empty small"><p>${t('站点没有公布任何模型价格')}</p></div>`
+    // 厂家 → 分组 → 模型
+    const vendors = new Map()
+    for (const m of models) {
+      const vendor = vendorKeyOf(m.name || '') || 'other'
+      if (!vendors.has(vendor)) vendors.set(vendor, new Map())
+      const groups = vendors.get(vendor)
+      const group = String(m.group || t('默认'))
+      if (!groups.has(group)) groups.set(group, [])
+      groups.get(group).push(m)
+    }
+    const rows = [...vendors.entries()]
+      .sort((a, b) => vendorKeyLabel(a[0]).localeCompare(vendorKeyLabel(b[0])))
+      .map(([vendor, groups]) => {
+        const open = siteCatalog.openVendor === vendor
+        const modelCount = [...groups.values()].reduce((sum, list) => sum + list.length, 0)
+        const groupHtml = [...groups.entries()]
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([group, list]) => {
+            const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
+            const items = list
+              .slice()
+              .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+              .map((m) => {
+                const price =
+                  m.billingMode && m.billingMode !== 'token'
+                    ? `${m.callPrice === null || m.callPrice === undefined ? '—' : m.callPrice}/次`
+                    : `${m.inPrice === null || m.inPrice === undefined ? '—' : m.inPrice} / ${m.outPrice === null || m.outPrice === undefined ? '—' : m.outPrice}`
+                return `<div class="rate-model"><span class="mono">${esc(m.name)}</span><span class="grow"></span><span>${esc(price)}</span></div>`
+              })
+              .join('')
+            return `<div class="catalog-group">
+              <div class="catalog-group-head"><b>${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}<span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span></div>
+              ${items}
+            </div>`
+          })
+          .join('')
+        return `<button class="rate-row" data-act="catalog-toggle-vendor" data-vendor="${esc(vendor)}">
+            <span class="rate-name">${esc(vendorKeyLabel(vendor))}</span>
+            <span class="badge">${t('{n} 个模型', { n: modelCount })}</span>
+            <span class="grow"></span>
+            <span class="pb-caret">${open ? '▾' : '▸'}</span>
+          </button>
+          ${open ? `<div class="catalog-vendor-body">${groupHtml}</div>` : ''}`
+      })
+      .join('')
+    return rows
+  })()
+  return {
+    title: t('站点定价'),
+    site: provider.name,
+    seg: '',
+    meta: siteCatalog.data
+      ? `${t('来源：{src}', { src: siteCatalog.data.source === 'channels' ? t('可用渠道') : t('模型广场') })}`
+      : t('站点公布的分组与单价'),
+    models: [],
+    customBody: `
+      <div class="gs-meta">
+        <span class="hint">${t('只读：按站点公布的价目表展示，按 厂家 → 分组 → 模型 浏览；点厂家展开。')}</span>
+        <span class="grow"></span>
+        <button class="ghost tiny" data-act="catalog-reload">${t('重新读取')}</button>
       </div>
       ${body}`,
   }
@@ -5491,7 +5667,7 @@ function paintGroupModels() {
 
   // 定价清单四列（模型/三数字/币种单位/操作），默认 520px 装不下；其余清单维持窄面板
   const panel = sheet.querySelector('.modal-panel')
-  if (panel) panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck'].includes(modelsSheet.kind))
+  if (panel) panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck', 'catalog'].includes(modelsSheet.kind))
 
   const provider = (state.providers || []).find((p) => p.id === modelsSheet.providerId)
   const view =
@@ -5501,7 +5677,9 @@ function paintGroupModels() {
         ? pricingSheetView()
         : modelsSheet.kind === 'ratecheck'
           ? rateCheckView()
-          : groupSheetView()
+          : modelsSheet.kind === 'catalog'
+            ? siteCatalogView()
+            : groupSheetView()
   // 目标没了（分组被删 / Key 被删）→ 弹窗没有存在意义，直接收起
   if (!view) {
     closeGroupModels()
@@ -6259,8 +6437,7 @@ function openIgnoredModels() {
   )
   // 「只看已放行」既认对外输出白名单，也认分组弹窗里的单行放行——两处都是「放行」，
   // 用户不会区分它们存在哪个设置里。
-  const isAllowedRow = (row) =>
-    (exposedSet ? exposedSet.has(row.id) : true) || overrideShownIds.has(row.id)
+  const isAllowedRow = (row) => !ignored.has(row.id) || overrideShownIds.has(row.id)
   // 已不在榜单里的行默认不展示：后台忽略记录保留，模型回榜后自动重新出现
   const shownRows = rows.filter((row) => Number(row.sites) > 0)
   const shown = shownRows.filter((row) => {
@@ -6320,8 +6497,6 @@ function openIgnoredModels() {
       <span class="grow"></span>
       <span class="hint" style="margin:0" data-ig-checked-count>${t('已勾选 {n} 个', { n: igChecked.size })}</span>
       <button class="ghost tiny" data-ig-bulk-checked="ignore" ${igChecked.size ? '' : 'disabled'}>${t('忽略所选（{n}）', { n: igChecked.size })}</button>
-      <button class="ghost tiny" data-ig-bulk-checked="show" ${igChecked.size ? '' : 'disabled'}>${t('显示所选（{n}）', { n: igChecked.size })}</button>
-      <button class="ghost tiny" data-act="expose-only-checked" ${igChecked.size ? '' : 'disabled'}>${t('只放行所选（{n}）', { n: igChecked.size })}</button>
       <button class="ghost tiny" data-act="expose-reset">${t('恢复全部放行')}</button>
     </div>
     <div class="ig-split">
@@ -6488,12 +6663,19 @@ async function exposeOnlyChecked() {
 
 /** 恢复全部放行 */
 async function exposeReset() {
-  if (!confirm('恢复「全部放行」？外部 /v1/models 会重新看到所有模型。')) return
+  const ignoredCount = (state.settings?.ignoredModels || []).length
+  if (!confirm(`全部放行：取消全部 ${ignoredCount} 个模型的忽略，并把对外输出恢复为「全部放行」。继续？`)) return
   try {
+    // 单行忽略（modelOverrides=ignored）一起清掉；单行放行（shown）留着不影响
+    const overrides = { ...(state.settings?.modelOverrides || {}) }
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === 'ignored') delete overrides[key]
+    }
+    state = await api('PATCH', '/api/settings', { ignoredModels: [], modelOverrides: overrides })
     state = await api('PUT', '/api/gateway/expose', { mode: 'all', rules: [] })
     render()
     openIgnoredModels()
-    toast('已恢复全部放行')
+    toast('已全部放行：忽略名单已清空')
   } catch (error) {
     toast(String(error && error.message ? error.message : error), true)
   }
@@ -12228,6 +12410,26 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'open-site-catalog') {
+    const providerId = actionButton.dataset.provider
+    if (!providerId) return
+    siteCatalog = { providerId, data: null, error: '', loading: true, openVendor: '' }
+    openModelsSheet({ kind: 'catalog', providerId })
+    await loadSiteCatalog(providerId)
+    return
+  }
+
+  if (action === 'catalog-reload') {
+    if (siteCatalog.providerId) await loadSiteCatalog(siteCatalog.providerId, { force: true })
+    return
+  }
+
+  if (action === 'catalog-toggle-vendor') {
+    siteCatalog.openVendor = siteCatalog.openVendor === actionButton.dataset.vendor ? '' : actionButton.dataset.vendor
+    paintGroupModels()
+    return
+  }
+
   if (action === 'rate-check-reload') {
     if (rateCheck.providerId) await loadRateCheck(rateCheck.providerId, { force: true })
     return
@@ -14950,7 +15152,7 @@ document.addEventListener('change', (event) => {
   const n = igChecked.size
   const sheet = $('#prov-modal-body')
   if (!sheet) return
-  sheet.querySelectorAll('[data-ig-bulk-checked], [data-act="expose-only-checked"]').forEach((btn) => {
+  sheet.querySelectorAll('[data-ig-bulk-checked]').forEach((btn) => {
     btn.disabled = n === 0
     btn.textContent = String(btn.textContent).replace(/（\d+）/, `（${n}）`)
   })

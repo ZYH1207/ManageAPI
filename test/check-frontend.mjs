@@ -430,7 +430,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // 详情弹窗的独立「立即同步」快捷入口
   {
     const start = app.indexOf('function openLongTermModal')
-    const modalSrc = app.slice(start, start + 4000)
+    const modalSrc = app.slice(start, start + 6000)
     ok(modalSrc.includes('data-act="sync-browser"'), '详情弹窗里有独立「立即同步」入口')
     ok(modalSrc.includes('立即同步'), '入口文案是「立即同步」')
     ok(app.includes("if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)"), '同步完就地刷新详情弹窗')
@@ -978,14 +978,17 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   {
     const t6 = build({})
     await t6.exposeReset()
-    const call = t6.calls[0]
-    ok(call && call.m === 'PUT' && call.b.mode === 'all' && Array.isArray(call.b.rules) && call.b.rules.length === 0,
-      '「恢复全部放行」发 {mode:all, rules:[]}', JSON.stringify(call && call.b))
+    const settingsCall = t6.calls.find((c) => c.m === 'PATCH' && c.p === '/api/settings')
+    const exposeCall = t6.calls.find((c) => c.m === 'PUT' && c.p === '/api/gateway/expose')
+    ok(settingsCall && Array.isArray(settingsCall.b.ignoredModels) && settingsCall.b.ignoredModels.length === 0,
+      '「全部放行」先清空忽略名单', JSON.stringify(settingsCall && settingsCall.b))
+    ok(exposeCall && exposeCall.b.mode === 'all' && Array.isArray(exposeCall.b.rules) && exposeCall.b.rules.length === 0,
+      '「全部放行」再恢复对外输出 {mode:all, rules:[]}', JSON.stringify(exposeCall && exposeCall.b))
   }
 
   // ⑤ 面板上有这些控件 + 当前放行状态文案
   ok(html.includes('group-models') || app.includes('ig-split'), '忽略模型面板仍在（没被这轮改坏）')
-  ok(app.includes('data-ig-check=') && app.includes('data-ig-bulk-checked'), '右栏每行有复选框，且有「忽略所选 / 显示所选」按钮')
+  ok(app.includes('data-ig-check=') && app.includes('data-ig-bulk-checked'), '右栏每行有复选框，且有「忽略所选」按钮')
   ok(app.includes('data-ig-glob-run') && app.includes('按此通配忽略'), '有通配输入与「按此通配忽略」按钮')
   ok(app.includes("data-ig-filter=\"ignored\"") || app.includes("'只看已忽略'"), '有「只看已忽略」筛选')
   ok(app.includes("'只看已放行'"), '有「只看已放行」筛选')

@@ -1080,13 +1080,11 @@
         <button class="ghost" data-act="close-login">关闭</button>
       </div>
       <div class="modal-body">
-        <div id="token-session-summary" class="hint" style="margin-bottom:6px"></div>
         <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:10px"></div>
         <div id="token-login-error" role="alert" hidden style="padding:10px;border:1px solid var(--warn);border-radius:8px;margin-bottom:12px;line-height:1.6"></div>
 
         <!-- 首选方式：账号密码。原先它在最底下，翻到最后才知道有这功能 -->
         <form id="form-login" class="grid" style="grid-template-columns:1fr">
-          <b>账号登录 · 自动续期</b>
           <p class="hint" style="margin:0">只在本机加密保存，仅发给该站完成登录；能自动续期就在到期前自己续。</p>
           <label>账号（邮箱或用户名）
             <input name="user" required autocomplete="off" />
@@ -1098,12 +1096,9 @@
             <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>
             <!-- 长流程必须能中途停下：误点、或者发现填错账号密码时不用干等 -->
             <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止这次后台登录：会立刻关掉那个独立 Chrome，令牌一个字节都不改">取消后台登录</button>
-          </div>
-          <div class="hint" id="capture-login-status" role="status" hidden></div>
-          <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
-          <div id="captcha-kind-row" style="border-top:1px solid var(--line);padding-top:10px">
-            <label style="margin:0;display:flex;flex-direction:column;align-items:flex-start;gap:6px">验证码类型
-              <select id="captcha-kind-select" name="captchaKind" style="width:240px;max-width:100%">
+            <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍；和自动登录同一行，靠右 -->
+            <label id="captcha-kind-row" style="margin:0 0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap">验证码类型
+              <select id="captcha-kind-select" name="captchaKind" style="width:170px;max-width:100%">
                 <option value="" title="每次登录时自动探测这个站有没有验证码">自动探测（默认）</option>
                 <option value="none" title="已标注为没有验证码，登录不再探测">没有验证码</option>
                 <option value="turnstile" title="Cloudflare Turnstile：等十几秒会自己过">等待即可自动过（Cloudflare Turnstile）</option>
@@ -1113,6 +1108,7 @@
               </select>
             </label>
           </div>
+          <div class="hint" id="capture-login-status" role="status" hidden></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
             <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
