@@ -3420,14 +3420,9 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
     const quota = hasQuota ? p.quotaRemaining * siteUnitCny(p) : 0
     const tokenDead = p.tokenStatus === 'invalid'
     const balanceError = p.balanceSyncError || tokenDead
-    const balanceNotice = balanceError
-      ? `<p class="hint" data-balance-error style="color:var(--warn);margin:8px 0" role="status"
-        title="${esc([
-          hasQuota ? '当前显示上次记录' : '余额未读取',
-          p.balanceSyncError || (tokenDead ? '后台令牌已失效' : ''),
-          p.quotaUpdatedAt ? `上次成功：${fmtDateTime(p.quotaUpdatedAt)}` : '',
-        ].filter(Boolean).join('；'))}"
-      >${esc(tokenDead ? '登录令牌已失效' : '余额未更新')}</p>` : ''
+    // 不再单独占一行：余额旁的「未更新」徽章 + 长期验证里的「已失效」已经说明了，
+    // 详情（上次成功时间、后端原文）收进徽章的 title。
+    const balanceNotice = ''
 
     // 中转站的倍率按「分组」定，不是按模型——所以按分组给一个批量入口。
     // 倍率归并结果（统一/混合/站点值）算一次，分组胶囊与「分组倍率」弹窗共用，两边口径一致。
@@ -3591,7 +3586,15 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         <div class="prov-tiles prov-tiles--duo">
           <div class="prov-tile-duo" data-provider="${esc(p.id)}">
             <div>
-              <span class="k">${t('余额')}${balanceError ? ' <span class="badge warn">未更新</span>' : ''}</span>
+              <span class="k">${t('余额')}${
+                balanceError
+                  ? ` <span class="badge warn" title="${esc([
+                      hasQuota ? '当前显示上次记录' : '余额未读取',
+                      p.balanceSyncError || (tokenDead ? '后台令牌已失效' : ''),
+                      p.quotaUpdatedAt ? `上次成功：${fmtDateTime(p.quotaUpdatedAt)}` : '',
+                    ].filter(Boolean).join('；'))}">未更新</span>`
+                  : ''
+              }</span>
               <b class="edit-warn" data-act="prov-read-balance" data-provider="${esc(p.id)}" title="${esc(t('点这里重新读一次余额（充值后读完，探底离场的站当场回场）'))}">${hasQuota ? `${priceSym()}${money(dispAmount(p.quotaRemaining, p))}` : '—'}</b>
               ${giftHint}
             </div>
@@ -8139,26 +8142,6 @@ function renderProbes() {
             <div class="hint" style="margin:4px 0 0">${t('手动探测可选：Lite 只发前 2 个（指纹+计费、截断），全量 4 个都发。定时/轮巡探测平时发 2 个，缓存数字满 2 小时过期的那一轮自动补成全量。自动路由开着时定时探针由轮巡接管，方案见下方。')}</div>
           </details>
         </div>
-          <div class="probe-settings">
-            <label class="field-inline">自动探测
-              ${autoRouteOn ? `<span class="badge" title="${esc(autoRouteProbeSchemeText())}">${t('已由自动路由接管')}</span>` : ''}
-              <input id="probe-interval-num" type="number" min="0" step="1" value="${intervalValue}" style="width:64px"
-                aria-label="${esc(t('自动探测间隔数值'))}" ${intervalLock} />
-              <select id="probe-interval-unit" aria-label="${esc(t('自动探测间隔单位'))}" ${intervalLock}>
-                <option value="1" ${intervalUnit === 1 ? 'selected' : ''}>${t('分钟')}</option>
-                <option value="60" ${intervalUnit === 60 ? 'selected' : ''}>${t('小时')}</option>
-              </select>
-            </label>
-            <label class="field-inline">评分有效期
-              <input id="score-age" type="number" min="1" max="72" value="${maxAge}" style="width:68px" /> 小时
-            </label>
-            <div class="field-inline pause-inline" title="${esc(t('到点自动停、到点自动恢复；跨夜直接填大的那个时间'))}">
-              <span class="pause-title">定时关闭检测</span>
-              ${pauseBadge}
-              ${pauseRows}
-              <button class="ghost tiny" data-act="add-pause-window">${icon('plus')}${t('添加时段')}</button>
-            </div>
-          </div>
         <div class="probe-run-col">
           <button class="primary" data-act="probe-all" ${probeTargets.length === 0 ? 'disabled' : ''}
             title="${esc(t('先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。'))}">${esc(probeBtn)}${probeModeOpen ? '' : ' ▾'}</button>
@@ -8184,6 +8167,26 @@ function renderProbes() {
                 </div>
               </span>
             </span>
+          </div>
+          <div class="probe-settings">
+            <label class="field-inline">自动探测
+              ${autoRouteOn ? `<span class="badge" title="${esc(autoRouteProbeSchemeText())}">${t('已由自动路由接管')}</span>` : ''}
+              <input id="probe-interval-num" type="number" min="0" step="1" value="${intervalValue}" style="width:64px"
+                aria-label="${esc(t('自动探测间隔数值'))}" ${intervalLock} />
+              <select id="probe-interval-unit" aria-label="${esc(t('自动探测间隔单位'))}" ${intervalLock}>
+                <option value="1" ${intervalUnit === 1 ? 'selected' : ''}>${t('分钟')}</option>
+                <option value="60" ${intervalUnit === 60 ? 'selected' : ''}>${t('小时')}</option>
+              </select>
+            </label>
+            <label class="field-inline">评分有效期
+              <input id="score-age" type="number" min="1" max="72" value="${maxAge}" style="width:68px" /> 小时
+            </label>
+            <div class="field-inline pause-inline" title="${esc(t('到点自动停、到点自动恢复；跨夜直接填大的那个时间'))}">
+              <span class="pause-title">定时关闭检测</span>
+              ${pauseBadge}
+              ${pauseRows}
+              <button class="ghost tiny" data-act="add-pause-window">${icon('plus')}${t('添加时段')}</button>
+            </div>
           </div>
         </div>
         ${probeSpendCardHtml()}
@@ -8596,7 +8599,8 @@ function renderGateway() {
             ? `<span class="badge ${okCount === routing.length ? 'ok' : 'warn'}" title="${t('最近经过网关的请求里，正常返回的单数（客户端自己断开的不算失败）')}">${t('近期')} ${okCount}/${routing.length} ${t('成功')}</span>`
             : ''
         }
-        <button data-act="toggle-lan" style="margin-left:auto" class="${lan.enabled ? '' : 'primary'}">${lan.enabled ? t('关闭局域网访问') : t('开启局域网访问')}</button>
+        <button data-act="toggle-lan" style="margin-left:auto" class="${lan.enabled ? '' : 'primary'}"
+          title="${esc(t('仅局域网内使用；公网部署请务必关闭。同一局域网里的设备可以打开这个面板，只靠令牌守门。'))}">${lan.enabled ? t('关闭局域网访问') : t('开启局域网访问')}</button>
       </div>
     </div>`
 
@@ -14046,14 +14050,6 @@ if (chartSiteBtn) {
   // 所以打开前必须确认一次，把「仅限局域网」这句话当面再说一遍
   if (action === 'toggle-lan') {
     const next = !state.lan?.enabled
-    if (
-      next &&
-      !confirm(
-        '开启局域网访问？\n\n同一局域网里的设备可以打开这个面板，只靠令牌守门。\n仅限局域网内使用；公网部署请务必关闭。',
-      )
-    ) {
-      return
-    }
     await withBusy(actionButton, async () => {
       // 用户当面确认过「仅局域网」，显式开启要带上 force（后端会记住「有人关过它」）
       state = await api('PATCH', '/api/settings', next ? { lanPanel: true, lanPanelForce: true } : { lanPanel: false })

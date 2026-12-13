@@ -1439,7 +1439,7 @@ a.icon-btn:hover { text-decoration: none; }
 .prov-tile-duo > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .prov-tile-duo .k {
   font-size: 11px; color: var(--faint);
-  display: flex; align-items: center; gap: 4px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 4px;
   flex-wrap: nowrap; white-space: nowrap; min-height: 17px;
 }
 /* 数值比别的格小一号：半列只有 ~40px，15px 的「$9.54」会撑破 */
@@ -1852,7 +1852,7 @@ a.icon-btn:hover { text-decoration: none; }
 .ps-row-name.dim { color: var(--faint); }
 .ps-row-money { font-weight: 600; }
 
-.badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
 .badge {
   font-size: 11px;
   padding: 1px 7px;
@@ -4797,7 +4797,7 @@ body.prov-dragging .drop-zone { display: flex; }
 .qbar.over > i { background: var(--danger); }
 
 /* ---- 最近请求工具行：与决策页工具栏同一套间距 ---- */
-.gwlog-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gwlog-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px 2px; }
 .gwlog-toolbar .search { width: 200px; }
 
 /* ═══════════ UI 打磨（2026-11-08，ui/polish 分支） ═══════════ */
