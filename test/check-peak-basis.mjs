@@ -128,17 +128,22 @@ console.log('[7] 计算三件套与基线逐字节一致')
   ]
   const settings = { blendInputWeight: 0.25, modelAliases: {} }
   const r9 = (n) => (n === null || n === undefined ? null : Math.round(n * 1e9) / 1e9)
+  // 冻结到「峰段」的一个工作日中午前（周三 10:00），基线口径才是稳定的：
+  // 2026-12-12 起谷时会把谷价当主价，不注入时间的话同一份夹具在白天/夜里
+  // 会得到不同结果，测试就随运行时刻飘。
+  const PEAK_MOMENT = new Date(2026, 11, 9, 10, 0, 0) // 2026-12-09 周三 10:00
   const cost = offers.map((o) => {
-    const c = offerCost(o, settings, bench)
+    const c = offerCost(o, settings, bench, PEAK_MOMENT)
     return { id: o.id, in: r9(c.inCnyPerMtok), out: r9(c.outCnyPerMtok), blend: r9(c.blendedCnyPerMtok), hasOffPeak: c.hasOffPeak, offBlend: r9(c.offPeakBlendedCnyPerMtok) }
   })
-  const ranked = rankByModel(offers, settings, bench).ranked.map((g) => ({
+  const ranked = rankByModel(offers, settings, bench, () => true, PEAK_MOMENT).ranked.map((g) => ({
     modelKey: g.modelKey, display: g.display,
     rows: g.rows.map((r) => ({ offerId: r.offerId, in: r9(r.inCnyPerMtok), out: r9(r.outCnyPerMtok), blend: r9(r.blendedCnyPerMtok), offBlend: r9(r.offPeakBlendedUsdPerMtok) })),
     cheapestId: g.cheapestId ?? null, spreadPct: g.spreadPct ?? null,
   }))
   const boards = buildPriceBoard(offers, settings, bench, new Map(), {
     providers: [{ id: 'p1', name: '甲' }, { id: 'p2', name: '乙' }],
+    now: PEAK_MOMENT,
   }).map((b) => ({
     modelKey: b.modelKey, display: b.display, siteCount: b.siteCount, comparable: b.comparable,
     cheapestPrice: b.cheapest?.rankPrice ?? null, leadPct: b.leadPct ?? null,
@@ -171,7 +176,9 @@ console.log('[9] 前端：价格右上角角标，两个档位都有')
   ok(/function baseBasisChipHtml\(basis\)/.test(appSrc), '有角标函数')
   ok(/kind !== 'peak' && basis\.kind !== 'offpeak'/.test(appSrc), '只标峰 / 谷（自定与无不标）')
   ok(/baseBasisChipHtml\(candidate\.baseBasis\)/.test(appSrc), '明细档每个候选行各自标')
-  ok(/baseBasisChipHtml\(chosen\?\.baseBasis\)/.test(appSrc), '结论优先档按当前选那条标')
+  // 「结论优先」档已于 2026-12-12 删除，当前选中的那条和其余候选一样按行渲染，
+  // 角标由同一处逻辑给出；峰谷两套价的候选按当前时段标。
+  ok(/candidate\.hasOffPeak \? slotPairHtml\(candidate\)/.test(appSrc), '峰谷两套价的候选按当前时段标')
   ok(/<sup class="base-chip/.test(appSrc), '是 sup 角标（贴在价格右上角，不撑行高）')
   const css = await readFile(join(ROOT, 'web', 'style.css'), 'utf8')
   ok(/\.base-chip\.peak/.test(css) && /\.base-chip\.offpeak/.test(css), '峰 / 谷两种颜色可分')

@@ -385,24 +385,27 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
   // 让界面能把「明确免费 / 未公布 / 无接口」分开显示。只改内存，不落盘。
   backfillCacheReadSource(offers, ctx.providers)
   // 含缓存估算用的命中率：**只影响展示那一列，不影响排序**。
-  // 用户没设（blendCacheHitRate=0）时按 0.95 展示——实测全局缓存读占输入 94.9%，
-  // 这是给用户看「缓存价能压到多少」的参考值，不是替他做决定。
-  // 用户设了就按他的，没设（0/缺失）才用 0.95 作**展示**参考值。
-  // 注意区分「用户明确要 0」与「没设过」：前者是想关掉缓存口径，
-  // 后者是默认参考。但当前 UI 只有「0 = 关闭」这一种表达，且 0 会让
-  // 含缓存列恒等于挂牌价（没有信息量），所以这里统一按 0.95 展示，
-  // 并在界面注明「这是参考值，不改排序」。
+  // 用户没设（blendCacheHitRate=0）时按 CACHE_HIT_PRIOR（0.85）展示——
+  // 这是给用户看「缓存价能压到多少」的保守先验，不是替他做决定。
+  // 用户设了就按他的，没设（0/缺失）才用先验值。0 会让含缓存列恒等于
+  // 挂牌价（没有信息量），所以不采用「0 = 关闭展示」。
+  // 这个值只是**先验兜底**：某条线路在评分里有真实缓存命中样本时，
+  // 用实测命中率（见下面 lineHitRate），两者在界面上分「实测 / 先验」标明。
   const rawHit = Number(settings?.blendCacheHitRate)
   const hitProvided = Number.isFinite(rawHit) && rawHit > 0
-  const estimatedHitRate = hitProvided ? Math.min(rawHit, 1) : 0.95
+  const estimatedHitRate = hitProvided ? Math.min(rawHit, 1) : CACHE_HIT_PRIOR
 
   // 未定价供给：算不出价格 = 这个模型不会出现在比价表里。
   // 静默丢掉是危险的——用户会以为「我买的模型都在这」，实际少了一堆。
   // 所以收集起来由接口下发，界面明示「这些没价、所以没法比」。
   const unpriced = []
 
+  // 可选时钟（ctx.now）：测试冻结峰谷时段用；线上不传就是本机当前时间。
+  // 峰谷一旦影响主价，同一个数据在峰段/谷段跑出的结果就不同，冻结基线必须能钉住时间。
+  const now = ctx.now instanceof Date ? ctx.now : null
+
   for (const offer of offers || []) {
-    const cost = offerCost(offer, settings, benchmarks)
+    const cost = offerCost(offer, settings, benchmarks, now)
     // 按次计费的供给与 token 口径量纲不同，塞进来会把「¥/M」和「¥/次」混着比
     if (cost.perCall) continue
     // 生图模型：按张计价，token 单价无意义（实测同一条线按 token 除会算出
@@ -431,10 +434,24 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
     const rawName = offer.modelKey || offer.upstreamName
     const key = modelIdentityKey(rawName, aliases) || rawName
     const price = resolveLinePrice(cost, ledger, settings?.blendInputWeight, fxRate)
+    // 含缓存估算价的命中率：这条线路有真实的缓存命中样本（评分里记过逐单
+    // 命中率）就用它；没有才退回上面的先验参考值。展示的百分比和折算用的
+    // 必须是同一个数——否则「写着 85% 却按 95% 算」又是一种两处口径。
+    const score = scoreMap?.get(offer.id) || null
+    const hasActualHit = Number.isFinite(score?.cacheHitRate)
+    const lineHitRate = hasActualHit ? Math.min(Math.max(score.cacheHitRate, 0), 1) : estimatedHitRate
     // 含缓存估算价：并排展示的第二列，不参与排序（理由见 priceWithCache 注释）
-    const withCache = priceWithCache(price, cost, offer, estimatedHitRate)
+    const withCache = priceWithCache(price, cost, offer, lineHitRate)
     if (!byModel.has(key)) byModel.set(key, [])
-    byModel.get(key).push({ offer, cost, ledger, price, withCache })
+    byModel.get(key).push({
+      offer,
+      cost,
+      ledger,
+      price,
+      withCache,
+      cacheHitRate: lineHitRate,
+      cacheHitSource: hasActualHit ? 'actual' : 'prior',
+    })
   }
 
   const boards = []
@@ -612,8 +629,6 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
             rankPrice: r.price?.rankPrice ?? r.cost.blendedCnyPerMtok,
             sortPrice: r.price?.sortPrice ?? null,
             hasOffPeak: Boolean(r.cost?.hasOffPeak),
-            cacheHitRate: Number.isFinite(score?.cacheHitRate) ? score.cacheHitRate : CACHE_HIT_PRIOR,
-            cacheHitSource: Number.isFinite(score?.cacheHitRate) ? 'actual' : 'prior',
             suspicious:
               score?.status === 'unstable' ||
               (Array.isArray(score?.integrityFaults) && score.integrityFaults.length > 0),
@@ -627,6 +642,12 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
             priceWithCache: r.withCache?.price ?? null,
             cachePriceBasis: r.withCache?.basis ?? null,
             cachePriceNote: r.withCache?.note ?? null,
+            // 含缓存估算用的命中率与来源：prior（先验参考值）/ actual（真实样本）。
+            // 界面要把来源写出来——先验不能冒充实测。这里的值与 withCache 折算
+            // 用的是同一个数（见行构建处的 lineHitRate），不会出现「写着 85%
+            // 却按 95% 算」的两处口径。
+            cacheHitRate: r.cacheHitRate ?? null,
+            cacheHitSource: r.cacheHitSource ?? null,
             ledgerTokens: r.price?.ledger?.tokens ?? null,
             ledgerDays: r.price?.ledger?.days ?? null,
             ledgerThin: r.price?.ledger?.thin ?? null,

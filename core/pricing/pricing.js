@@ -138,7 +138,7 @@ export function resolveOfferPrice(offer, benchmarks = {}) {
  *            inCnyPerMtok:number|null, outCnyPerMtok:number|null, blendedCnyPerMtok:number|null,
  *            complete:boolean}}
  */
-export function offerCost(offer, settings = {}, benchmarks = {}) {
+export function offerCost(offer, settings = {}, benchmarks = {}, now = null) {
   // 汇率只有 fx 模块一个真源；settings.fxUsdCny 是兼容镜像，别再直接读
   const fx = Number(ensureFx(settings).rates.CNY) || DISPLAY_FX_DEFAULT
   const rawWeight = Number(settings.blendInputWeight)
@@ -285,7 +285,8 @@ export function offerCost(offer, settings = {}, benchmarks = {}) {
   // 以前这里只算一个「谷时展示价」，排序永远按峰价——于是谷时段实际能便宜一半的站
   // 排不到前面，选站结果和真实账单对不上。现在由 core/pricing/peak-slot.js 判时段，
   // 谷时段直接把谷价当主价（排序、有效成本、界面一起跟），峰价另存一份备查。
-  const slotInfo = slotAt(new Date(), settings)
+  // now 是可选注入：测试冻结到某个时刻跑，线上不传就走本机当前时间。
+  const slotInfo = slotAt(now instanceof Date ? now : new Date(), settings)
   const slotApplied =
     slotInfo.slot === 'offpeak' && hasOffPeak && offPeakBlendedUsdPerMtok !== null
   const primaryInUsd = slotApplied ? (offPeakInUsd ?? inUsdPerMtok) : inUsdPerMtok
@@ -397,13 +398,13 @@ function modelGroupKey(offer, aliases) {
   return identityKey(offer.modelKey || offer.upstreamName, aliases) || offer.modelKey || offer.upstreamName
 }
 
-export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = () => true) {
+export function rankByModel(offers, settings = {}, benchmarks = {}, isTrusted = () => true, now = null) {
   const groups = new Map()
   const unpriced = []
   const aliases = settings?.modelAliases || null
 
   for (const offer of offers) {
-    const cost = offerCost(offer, settings, benchmarks)
+    const cost = offerCost(offer, settings, benchmarks, now)
     const row = { offer, cost }
     // 按次计费：有单价的进正常分组（前端显示「/次」、不参与按 token 的
     // 最便宜判定——量纲不同没法比），没填单价的才算未定价
