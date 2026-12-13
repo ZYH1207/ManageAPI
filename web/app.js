@@ -3579,6 +3579,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           </div>
           <div class="prov-head-right">
             <span class="hint">${p.quotaUpdatedAt ? agoText(p.quotaUpdatedAt) : '还没同步过'}</span>
+            <span class="edit-warn prov-warn-head" data-act="edit-warn" data-provider="${esc(p.id)}"
+              title="${esc(t('余额阈值：全站统一一条线，按站内额度单位计；点击修改，0 = 关闭告警'))}">${t('阈值')} ${warnUsd > 0 ? `${priceSym()}${money(dispPrice(warnCny))}` : t('关')}</span>
             <span class="prov-pri" draggable="true" data-provider="${esc(p.id)}" title="${t('拖动这张卡片调整顺序')}">
               <span class="prov-pri-no">${rank}</span>
               <span class="prov-pri-grip">${icon('grip')}</span>
@@ -3592,7 +3594,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         <div class="prov-tiles prov-tiles--duo">
           <div class="prov-tile-duo" data-provider="${esc(p.id)}">
             <div>
-              <span class="k">${t('余额')}${
+              <span class="k">${t('余额')} ${statusBadge}${
                 balanceError
                   ? ` <span class="badge warn" title="${esc([
                       hasQuota ? '当前显示上次记录' : '余额未读取',
@@ -3603,10 +3605,6 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               }</span>
               <b class="edit-warn" data-act="prov-read-balance" data-provider="${esc(p.id)}" title="${esc(t('点这里重新读一次余额（充值后读完，探底离场的站当场回场）'))}">${hasQuota ? `${priceSym()}${money(dispAmount(p.quotaRemaining, p))}` : '—'}</b>
               ${giftHint}
-            </div>
-            <div>
-              <span class="k">${t('阈值')} ${statusBadge}</span>
-              <b><span class="edit-warn" data-act="edit-warn" data-provider="${esc(p.id)}" title="${esc(t('点击修改告警阈值（全站统一一条线，按这个站的额度单位计；0 = 关闭）'))}">${warnUsd > 0 ? `${priceSym()}${money(dispPrice(warnCny))}` : '—'}</span></b>
             </div>
           </div>
           <div>
@@ -3782,7 +3780,6 @@ function syncPanelHtml(data = monitorData || {}) {
           value="${esc(String(intervalValue))}" />
         <span class="sync-interval-unit">${t('分钟')}</span>
       </label>
-      <button class="primary" data-act="monitor-save-settings">保存</button>
     </div>`
 }
 
@@ -5560,6 +5557,27 @@ function paintGroupModels() {
 // 定价弹窗里的搜索：只过滤本弹窗的行，不动全局筛选。
 // 重画会丢焦点，画完把焦点和光标还回去，不然打一个字就得重新点输入框
 document.addEventListener('change', async (event) => {
+  if (event.target.id === 'monitor-interval') {
+    const raw = String(event.target.value || '').trim()
+    const interval = raw === '' ? MONITOR_INTERVAL_DEFAULT : Number(raw)
+    if (!Number.isFinite(interval) || interval < 0) {
+      toast(t('自动同步间隔要填 0（关闭）或正数（分钟）'), true)
+      return
+    }
+    if (interval > 1440) {
+      toast(t('自动同步间隔最大 1440 分钟（一天一次）；要关就填 0'), true)
+      return
+    }
+    try {
+      state = await api('PATCH', '/api/settings', { monitorIntervalMinutes: interval })
+      await loadMonitor(monitorDays)
+      render()
+      toast(t('已保存同步间隔'))
+    } catch (error) {
+      toast(error.message || String(error), true)
+    }
+    return
+  }
   if (event.target.id === 'default-unit-price') {
     const raw = String(event.target.value || '').trim()
     try {

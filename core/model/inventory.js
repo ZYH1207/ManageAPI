@@ -3479,7 +3479,8 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   const ev = evidence || {}
   const bl = (provider && provider.browserLogin) || {}
   const hardCaptchaTypes = ['image', 'slider', 'altcha']
-  const softCaptchaTypes = ['turnstile', 'none']
+  // 注意：none = 没有验证码，它不该把 refresh 可用的站从「完全自动」拉下来
+  const softCaptchaTypes = ['turnstile']
   // 用户手动标注（captchaKind）优先，其次自动登录时记录的 captchaType，最后历史验证码标记。
   const declared = provider && provider.captchaKind ? String(provider.captchaKind) : ''
   const detected = bl.captchaType ? String(bl.captchaType) : ''
@@ -3493,8 +3494,8 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
   if (noCreds && !refreshOk && !kind) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
   if (refreshOk && !hardCaptcha && !softCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
-  if (softCaptcha || (declared === 'turnstile')) {
-    return { tier4: 'background', reason4: '登录的验证码能自动通过：到期前后台自己重登一次，你无感' }
+  if (softCaptcha || declared === 'turnstile' || declared === 'none' || detected === 'none') {
+    return { tier4: 'background', reason4: '到期后台自己重登一次，你无感' }
   }
   if (!tokenDead && (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional')) {
     return { tier4: 'assisted', reason4: '现在靠 refresh 自续；refresh 失效那天需要你过一次验证码' }

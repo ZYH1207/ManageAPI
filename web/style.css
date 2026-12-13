@@ -1413,6 +1413,7 @@ button.sm { padding: 4px 9px; font-size: 12px; }
   font-size: 15px; font-weight: 600;
   max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.prov-warn-head { font-size: 11px; color: var(--muted); margin-right: 4px; white-space: nowrap; }
 .prov-head-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .prov-head-right .hint { margin: 0; font-size: 11px; }
 .icon-btn {
@@ -1448,7 +1449,7 @@ a.icon-btn:hover { text-decoration: none; }
    必须写在 .prov-tiles 基础规则之后：同优先级，后写者赢 */
 .prov-tiles--duo { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); }
 /* 余额 / 阈值两列：值底部对齐（一边多了状态徽章也不会上下错开），列间距拉开避免金额连在一起 */
-.prov-tiles .prov-tile-duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 14px; align-items: end; }
+.prov-tiles .prov-tile-duo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px 14px; align-items: end; }
 .prov-tile-duo > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .prov-tile-duo .k {
   font-size: 11px; color: var(--faint);
