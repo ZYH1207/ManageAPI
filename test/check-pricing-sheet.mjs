@@ -222,10 +222,10 @@ try {
   }
   if (!ready) throw new Error('站点卡一直没渲染出来')
 
-  // ------------------------------------------------ 3. 点「定价修改」开定价清单
-  console.log('[3] 点「定价修改」→ 定价清单')
+  // ------------------------------------------------ 3. 点「分组与价格」开定价清单
+  console.log('[3] 点「分组与价格」→ 定价清单')
   const tileText = await ev(`document.querySelector('.prov-card .tile-feature')?.textContent.replace(/\\s+/g, ' ').trim()`)
-  ok(/定价修改\s*2 \/ 3/.test(tileText), `tile 是「定价修改 + 2 / 3」（实际「${tileText}」）`)
+  ok(/分组与价格\s*2 \/ 3/.test(tileText), `tile 是「分组与价格 + 2 / 3」（实际「${tileText}」）`)
 
   await ev(`document.querySelector('.prov-card .tile-feature').click()`)
   const sheetOpen = async () =>

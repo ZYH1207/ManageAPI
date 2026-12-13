@@ -3604,8 +3604,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             </div>
           </div>
           <div>
-            <button class="tile-feature" data-act="open-pricing-sheet" data-provider="${esc(p.id)}" title="${esc(t('点这里改每个模型的价格：没定价的排最前面，点数字或横杠就能填'))}">
-              <span class="k">${t('定价修改')}</span>
+            <button class="tile-feature" data-act="open-pricing-sheet" data-provider="${esc(p.id)}" title="${esc(t('分组与价格：按分组看每个模型的单价和倍率，就地改价；也能从站点导入倍率'))}">
+              <span class="k">${t('分组与价格')}</span>
               <b>${priced.length} <span class="of">/ ${offers.length}</span></b>
             </button>
           </div>
@@ -3661,8 +3661,6 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <button data-act="open-login" title="获取官方长期管理令牌、导入后台令牌，或用账号登录启用自动续期">${icon('key')}长期令牌 / 续期</button>
           <button data-act="prov-sync-all" title="模型、分组、价格、密钥，一键同步">${icon('refresh')}一键同步</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
-          <button data-act="prov-panel" data-panel="rates">${icon('columns')}分组倍率</button>
-          <button data-act="open-group-picker" title="从站点读分组，选你买的那个，倍率自动填到下面所有模型">${icon('columns')}导入倍率</button>
           <button data-act="usage-check" title="用管理令牌拉站方用量，和我们的估算对比">${icon('receipt')}用量核对</button>
         </div>
 
@@ -5157,7 +5155,10 @@ function pricingSheetView() {
     !query ||
     String(o.upstreamName || '').toLowerCase().includes(query) ||
     String(o.group || '').toLowerCase().includes(query)
-  const base = filter === 'unpriced' ? unpriced : filter === 'priced' ? priced : all
+  const curGroup = String(modelsSheet.group || '')
+  const base = (filter === 'unpriced' ? unpriced : filter === 'priced' ? priced : all).filter(
+    (o) => !curGroup || (o.group || '') === curGroup,
+  )
   const models = base.filter(matchQ).sort((a, b) => {
     const pa = isPriced(a) ? 1 : 0
     const pb = isPriced(b) ? 1 : 0
@@ -5168,10 +5169,21 @@ function pricingSheetView() {
     `<button type="button" data-act="pricing-sheet-filter" data-filter="${id}" class="${
       filter === id ? 'active' : ''
     }">${label}<span class="seg-count">${n}</span></button>`
+  // 分组筛选：把「分组倍率 / 导入倍率 / 定价」收进同一个面板
+  const groupOpts = [...new Set(all.map((o) => o.group || ''))].filter(Boolean).sort()
+  const selGroup = String(modelsSheet.group || '')
+  const groupSel = `
+    <select id="pricing-sheet-group" aria-label="${esc(t('按分组筛选'))}" style="width:200px">
+      <option value="">${t('全部分组')}</option>
+      ${groupOpts.map((g) => `<option value="${esc(g)}"${g === selGroup ? ' selected' : ''}>${esc(g)}</option>`).join('')}
+    </select>`
+  const importBtn = `<button class="ghost tiny with-icon" data-act="open-group-picker" data-provider="${esc(providerId)}" title="${esc(t('从站点读取分组和倍率：选一个分组，倍率自动填到这个分组下所有模型'))}">${icon('download')}${t('从站点导入倍率')}</button>`
   const head = `
     <div class="gs-meta">
       <span class="hint">${t('点数字或横杠就地改，回车保存；倍率填了按倍率走，不填按输入/输出单价走')}</span>
       <span class="grow"></span>
+      ${groupSel}
+      ${importBtn}
       <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:180px" />
     </div>`
   const empty = `<div class="empty small"><p>${
@@ -5379,7 +5391,20 @@ function paintGroupModels() {
 
 // 定价弹窗里的搜索：只过滤本弹窗的行，不动全局筛选。
 // 重画会丢焦点，画完把焦点和光标还回去，不然打一个字就得重新点输入框
+document.addEventListener('change', (event) => {
+  if (event.target.id !== 'pricing-sheet-group') return
+  if (!modelsSheet || modelsSheet.kind !== 'pricing') return
+  modelsSheet.group = event.target.value || ''
+  paintGroupModels()
+})
+
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'pricing-sheet-group') {
+    if (!modelsSheet || modelsSheet.kind !== 'pricing') return
+    modelsSheet.group = event.target.value || ''
+    paintGroupModels()
+    return
+  }
   if (event.target.id !== 'pricing-sheet-search') return
   if (!modelsSheet || modelsSheet.kind !== 'pricing') return
   modelsSheet.q = event.target.value
@@ -13234,6 +13259,8 @@ if (chartSiteBtn) {
   }
 
   if (action === 'open-group-picker') {
+    // 从「分组与价格」面板里打开时，把分组选择器压到最上层（它在 DOM 里更靠前）
+    $('#group-modal')?.style.setProperty('z-index', '120')
     const providerId = actionButton.closest('[data-provider]').dataset.provider
     // 从 Key 那一行点进来的，就认准那把 Key；从卡片按钮点进来的没有 credentialId，
     // 后端会回落到第一把——但改的仍是「第一把」，不会波及别的 Key。
