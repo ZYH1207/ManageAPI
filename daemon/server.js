@@ -2594,6 +2594,11 @@ route('DELETE', /^\/api\/credentials\/([\w-]+)$/, async (ctx) => {
   return buildState()
 })
 
+// 面板是本地工具：已存的 Key 允许按需查看/复制全文（不随 state 下发，避免常驻内存）
+route('GET', /^\/api\/credentials\/([\w-]+)\/secret$/, async (ctx) => {
+  return { secret: await inv.revealSecret(ctx.params[0]) }
+})
+
 // ------------------------------------------------------- 同步模型 / 余额
 
 route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {

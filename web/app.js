@@ -674,17 +674,17 @@ function groupChipOf(providerId, groupName) {
               ? Number(o.inPrice) === 0 && Number(o.outPrice) === 0
               : Number(o.ratio) === 0,
         }))
-  if (rows.length === 0) return ''
+  if (rows.length === 0) return 'vchip-mixed'
   if (rows.every((r) => r.free)) return 'vchip-free'
   const chips = new Set()
   for (const r of rows) {
     const cls = vendorChipClass(r.name)
     if (cls) chips.add(cls)
   }
-  if (chips.size === 0) return ''
+  if (chips.size === 0) return 'vchip-mixed'
   if ([...chips].every((c) => c === 'vchip-cn')) return 'vchip-cn'
   if (chips.size === 1) return [...chips][0]
-  return ''
+  return 'vchip-mixed'
 }
 
 /**
@@ -3432,6 +3432,12 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       ...offers.map((o) => o.group || ''),
       ...keys.map((k) => k.group || '').filter(Boolean),
     ])]
+    // 同色的分组排在一起（颜色来自厂牌聚合），颜色内再按名字排
+    groupNames.sort(
+      (a, b) =>
+        String(groupChipOf(p.id, a) || '').localeCompare(String(groupChipOf(p.id, b) || '')) ||
+        a.localeCompare(b),
+    )
     const groupStats = new Map(groupNames.map((groupName) => {
       const groupOffers = offers.filter((o) => (o.group || '') === groupName)
       // 模型数取台账全量（含被忽略的）：这里显示的数要和「点开分组看到的清单」对得上，
@@ -3666,46 +3672,35 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         </div>
 
         <div class="prov-detail" hidden>
-        <div class="prov-changes" data-changes="${esc(p.id)}">
-          <span class="k">最近调价</span>
-          <div class="prov-changes-list"><span class="hint">展开时加载…</span></div>
-        </div>
         <div data-pane="keys">
         <div class="keylist">
           ${keys.length === 0 ? '<div class="hint">还没有 Key，加一个才能拉模型。</div>' : keys.map((k) => {
-            // 「总 / 忽略 / 可用」全部取台账全量（含被忽略的），和点开弹窗看到的清单同口径。
-            // 老服务端没有 modelsByCredential 时退回在役供给数（只是「可用」，总/忽略显示不出来）。
-            const keyModels = state.modelsByCredential?.[k.id]
-            const keyOffers = offers.filter((o) => o.credentialId === k.id)
-            const keyTotal = Array.isArray(keyModels) ? keyModels.length : keyOffers.length
-            const keyIgnored = Array.isArray(keyModels) ? keyModels.filter((m) => m.ignored).length : 0
-            const keyAvail = Math.max(0, keyTotal - keyIgnored)
-            const countBtn = (filter, label, n) => `<button class="gs-count" data-act="open-key-models" data-credential="${esc(k.id)}" data-filter="${filter}" title="${esc(
-              t('点开看这把 Key 的模型清单'),
-            )}">${label} <b>${n}</b></button>`
             return `
             <div class="keyrow" data-credential="${esc(k.id)}">
               <span>${esc(k.label)}</span>
-              <span class="tail">sk-••••${esc(k.tail || '????')}</span>
+              <button class="tail key-reveal" data-act="reveal-key" data-credential="${esc(k.id)}"
+                title="${esc(t('点一下复制完整 Key（不在界面上明文显示）'))}">sk-••••${esc(k.tail || '????')}</button>
               <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? esc(k.group === groupDisplay(p.id, k.group) ? t('这把 Key 属于这个分组，点这里换') : t('原名：{name} · 点这里换', { name: k.group })) : t('还没选分组，点这里选（会顺便把倍率填好）')}">
                 ${k.group ? t('分组 · {name}', { name: groupDisplay(p.id, k.group) }) : t('选分组')}
               </button>
-              <span class="key-models">${t('模型数')}${countBtn('all', t('总'), keyTotal)}${countBtn('ignored', t('忽略'), keyIgnored)}${countBtn('avail', t('可用'), keyAvail)}</span>
               <span class="grow"></span>
               <button class="ghost danger" data-act="del-key">删除</button>
             </div>`
           }).join('')}
-          <form class="inline-form" data-form="api-base" data-provider="${p.id}">
-            <input name="apiBase" value="${esc(p.apiBase || p.baseUrl || '')}" placeholder="https://api.example.com/v1"
-              style="flex:1" title="真正发请求的地址（多数中转站是网站地址 + /v1）。和 Key 无关，整站共用一个" />
-            <button type="submit">存端点</button>
-          </form>
-          <form class="inline-form" data-form="add-key">
+          <form class="inline-form" data-form="add-key" style="order:-2">
             <input name="label" placeholder="标签" />
             <input name="secret" placeholder="sk-... 粘贴完整 Key" autocomplete="off" required />
-            <input name="group" placeholder="分组（可选）" style="width:118px" title="这把 Key 属于站点的哪个分组，同步模型时会自动带上" />
             <button type="submit">添加 Key</button>
           </form>
+          <details class="token-advanced" style="order:-1;margin:6px 0 2px">
+            <summary>${t('高级：自定义 API 端点')}</summary>
+            <form class="inline-form" data-form="api-base" data-provider="${p.id}" style="margin-top:8px">
+              <input name="apiBase" value="${esc(p.apiBase || p.baseUrl || '')}" placeholder="https://api.example.com/v1"
+                style="flex:1" title="真正发请求的地址（多数中转站是网站地址 + /v1）。和 Key 无关，整站共用一个" />
+              <button type="submit">存端点</button>
+            </form>
+            <p class="hint" style="margin:6px 0 0">${t('只有站点「网站地址」和工作地址不同的时候才需要改；多数站保持默认即可。')}</p>
+          </details>
           ${p.hasAdminToken ? '' : `<div class="hint" style="margin-top:2px">
             ${t('「令牌」在站点卡片上（不在 Key 上）——它是站点后台的登录凭证，一个后台账号填一次，整站通用。获取：登录后台 → F12 → Network → 点任意 <code>/api/v1/</code> 请求 → 复制 Request Headers 里的 <code>Authorization</code>（去掉 <code>Bearer </code> 前缀）。令牌会过期，失效后重新复制。')}
           </div>`
@@ -4745,8 +4740,8 @@ function refreshCaptchaKindHint() {
   const sel = $('#captcha-kind-select')
   if (!sel) return
   const info = captchaKindInfo(sel.value)
-  const hint = $('#captcha-kind-hint')
-  if (hint) hint.textContent = info.note
+  // 说明不再单独占一行：悬浮在选择框上显示当前选项的简短说明
+  sel.title = info.note || ''
   const btn = $('#login-modal')?.querySelector('[data-act="browser-login"]')
   if (btn) {
     btn.title = captchaNeedsHuman(sel.value)
@@ -5278,8 +5273,14 @@ function pricingSheetView() {
     !query ||
     String(o.upstreamName || '').toLowerCase().includes(query) ||
     String(o.group || '').toLowerCase().includes(query)
+  const groupOpts = [...new Set(all.map((o) => o.group || ''))].filter(Boolean).sort()
+  const modelOpts = [...new Set(all.map((o) => o.upstreamName || ''))].filter(Boolean).sort()
+  const selGroup = String(modelsSheet.group || '')
+  const selModel = String(modelsSheet.model || '')
   const base = filter === 'unpriced' ? unpriced : filter === 'priced' ? priced : all
-  const models = base.filter(matchQ).sort((a, b) => {
+  const byGroupOrModel = (o) =>
+    selModel ? String(o.upstreamName || '') === selModel : !selGroup || (o.group || '') === selGroup
+  const models = base.filter(byGroupOrModel).filter(matchQ).sort((a, b) => {
     const pa = isPriced(a) ? 1 : 0
     const pb = isPriced(b) ? 1 : 0
     if (pa !== pb) return pa - pb
@@ -5289,11 +5290,23 @@ function pricingSheetView() {
     `<button type="button" data-act="pricing-sheet-filter" data-filter="${id}" class="${
       filter === id ? 'active' : ''
     }">${label}<span class="seg-count">${n}</span></button>`
+  const groupSel = `
+    <select id="pricing-sheet-group" aria-label="${esc(t('按分组看'))}" style="width:190px">
+      <option value="">${t('全部分组')}</option>
+      ${groupOpts.map((g) => `<option value="${esc(g)}"${g === selGroup ? ' selected' : ''}>${esc(g)}</option>`).join('')}
+    </select>`
+  const modelSel = `
+    <select id="pricing-sheet-model" aria-label="${esc(t('按模型看'))}" style="width:190px">
+      <option value="">${t('全部模型')}</option>
+      ${modelOpts.map((m) => `<option value="${esc(m)}"${m === selModel ? ' selected' : ''}>${esc(m)}</option>`).join('')}
+    </select>`
   const head = `
     <div class="gs-meta">
       <span class="hint">${t('点数字或横杠就地改，回车保存；倍率填了按倍率走，不填按输入/输出单价走')}</span>
       <span class="grow"></span>
-      <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:180px" />
+      ${groupSel}
+      ${modelSel}
+      <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:160px" />
     </div>`
   const empty = `<div class="empty small"><p>${
     all.length === 0 ? t('这个站还没有同步过模型。') : t('没有匹配的模型。')
@@ -5370,7 +5383,7 @@ function groupSheetView() {
     // 这一弹窗里所有行共用一个作用域：这个站 + 这个分组
     scope: { providerId, group: group || '' },
     title: group || t('未指定分组'),
-    meta: `${t('{n} 个模型', { n: models.length })}${
+    meta: `${t('总 {n}', { n: models.length })} · ${t('忽略 {n}', { n: ignoredCount })} · ${t('可用 {n}', { n: Math.max(0, models.length - ignoredCount) })}${
       keys.length ? ` · ${t('{n} 把 Key 在这个分组', { n: keys.length })}` : ''
     }`,
     models,
@@ -5502,6 +5515,20 @@ function paintGroupModels() {
 
 // 定价弹窗里的搜索：只过滤本弹窗的行，不动全局筛选。
 // 重画会丢焦点，画完把焦点和光标还回去，不然打一个字就得重新点输入框
+document.addEventListener('change', (event) => {
+  const id = event.target.id
+  if (id !== 'pricing-sheet-group' && id !== 'pricing-sheet-model') return
+  if (!modelsSheet || modelsSheet.kind !== 'pricing') return
+  if (id === 'pricing-sheet-group') {
+    modelsSheet.group = event.target.value || ''
+    modelsSheet.model = ''
+  } else {
+    modelsSheet.model = event.target.value || ''
+    modelsSheet.group = ''
+  }
+  paintGroupModels()
+})
+
 document.addEventListener('input', (event) => {
   if (event.target.id !== 'pricing-sheet-search') return
   if (!modelsSheet || modelsSheet.kind !== 'pricing') return
@@ -12706,6 +12733,20 @@ if (chartSiteBtn) {
           : `「${provider?.name || '站点'}」已恢复`)
       } catch (error) {
         toast(error.message, true)
+      }
+    })
+    return
+  }
+
+  if (action === 'reveal-key') {
+    const id = actionButton.dataset.credential
+    if (!id) return
+    await withBusy(actionButton, async () => {
+      try {
+        const r = await api('GET', `/api/credentials/${encodeURIComponent(id)}/secret`)
+        await copyWithFeedback(r.secret || '', t('完整 Key 已复制'), t('完整 Key'))
+      } catch (error) {
+        toast(error.message || String(error), true)
       }
     })
     return

@@ -178,10 +178,8 @@ console.log('[G] 列设置：勾掉的列必须「表头 / 单元格 / CSS」三
   ok(/function hitCell\(/.test(app), 'hitCell 存在（命中率带迷你比例条）')
 }
 
-// ── 站点页「最近调价」：按需加载 + 空态 + 行头小点 ──────────────────
-ok(/data-changes="\$\{esc\(p\.id\)\}"/.test(app), '站点展开区有「最近调价」容器（按站 id）')
-ok(app.includes('最近调价'), '展开区标题是「最近调价」')
-ok(app.includes('近 30 天无调价'), '空态文案存在（不给空白）')
+// ── 站点页「最近调价」：容器已从密钥面板移除（不属于基础 Key 管理），
+//    后台加载/行头小点逻辑保留，供其它入口复用 ──────────────────────────
 ok(/function loadPriceChanges\(/.test(app), 'loadPriceChanges 存在（展开时才拉，不进 /api/state）')
 ok(/api\('GET', `\/api\/price-changes\?providerId=/.test(app), '按站点过滤请求调价记录')
 ok(/data-drift="\$\{esc\(p\.id\)\}"/.test(app) && /price-drift-dot/.test(app), '行头有调价小点（默认 hidden）')
@@ -411,7 +409,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 
 // ── 一键验证捕获：打开站点 → 人机验证 → 自动导入（2026-12）──────────────
 {
-  ok(html.includes('data-act="capture-login"'), '登录弹窗有「打开站点完成验证并自动导入」按钮')
   ok(app.includes('/capture-login`'), 'POST 打到 /api/providers/:id/capture-login')
   ok(app.includes('/capture-login/status'), '优先轮询后端状态端点（权威口径）')
   ok(app.includes("api('GET', '/api/state'") && app.includes('allowStateFallback'), '状态端点缺失时用 /api/state 指纹兜底')
@@ -452,8 +449,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes("advanced.open = true"), '从详情跳「导入/长期令牌」时先展开折叠区（否则跳不过去）')
   ok(html.includes('已经拿到令牌？'), '折叠区标题说明「需要时再展开」')
   // 优先方式里紧跟一个轻量入口，不再占一大块
-  const iCapture = html.indexOf('data-act="capture-login"')
-  ok(iCapture > iLogin && iCapture < iAdv, '「打开站点完成验证并自动导入」紧随账号登录之后')
   const capBlock = html.slice(iLogin, iAdv)
   ok(!/padding:10px 12px;border:1px dashed/.test(capBlock), '验证入口不再是大边框块（一行小字+按钮）')
   // 输入框：2 行、不撑满
@@ -463,7 +458,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // 冗长说明收敛
   ok(!html.includes('如何取得登录响应'), '「如何取得登录响应」整段删掉')
   // 底部四个按钮仍在
-  for (const label of ['取消', '测试续期', '立即续期', '登录并启用续期']) {
+  for (const label of ['取消', '测试续期', '登录并启用续期']) {
     ok(capBlock.includes(label), `底部按钮还在：${label}`)
   }
   ok(app.includes("if (providerId) await runCaptureLogin(providerId, actionButton)") || app.includes('runCaptureLogin('), '验证入口仍走 capture-login')
@@ -501,8 +496,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 自动登录（后台浏览器）按钮（2026-12）────────────────────────────────
 {
   ok(html.includes('data-act="browser-login"'), '令牌弹窗有「自动登录（后台浏览器）」按钮')
-  ok(html.indexOf('data-act="browser-login"') < html.indexOf('data-act="capture-login"'),
-    '自动登录排在手动「打开站点完成验证」之前（首选）')
   ok(html.includes('自动登录（后台浏览器）'), '按钮文案就是用户看到的名字')
   ok(app.includes("action === 'browser-login'"), '按钮有处理器')
   ok(app.includes('/browser-login`'), 'POST 打到 /api/providers/:id/browser-login')
@@ -524,54 +517,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('后台浏览器登录超时（2 分钟）') && app.includes('手动过一次'),
     '超时文案说清怎么办')
   ok(app.includes('captureExpiryText(') && app.includes("result && result.expiresAt"), 'captured 的到期时间走同一套兜底（不出现「到期 —」）')
-}
-
-// ── 后台浏览器：清除配置 / 已关闭提示 / 新 phase 文案（2026-12）──────────
-{
-  ok(html.includes('data-act="clear-browser-profile"'), '有「清除浏览器配置」按钮')
-  const iAdv = html.indexOf('id="token-advanced"')
-  const iProf = html.indexOf('data-act="clear-browser-profile"')
-  const iDetailsEnd = html.indexOf('</details>', iAdv)
-  ok(iProf > iAdv && iProf < iDetailsEnd, '按钮收在高级折叠区里（不占主界面）')
-  ok(app.includes("api('DELETE', `/api/providers/${providerId}/browser-profile`)"), '走 DELETE /api/providers/:id/browser-profile')
-  ok(app.includes('清除这个站的后台浏览器配置'), '点之前有二次确认')
-  ok(app.includes('已清除，下次登录会重新建配置'), '成功提示说清后果')
-  ok(app.includes("action === 'clear-browser-profile'"), '按钮有处理器')
-  ok(app.includes('升级网关后可用') && app.includes('「清除浏览器配置」'), '404 时提示升级网关')
-
-  // 新 phase
-  ok(app.includes("phase === 'needs-credentials'"), 'needs-credentials 有分支')
-  ok(app.includes('请先填账号密码：输入框里没有，库里也没有保存过。'), 'needs-credentials 文案（两处都没有时）')
-  ok(app.includes("phase === 'timeout'") && app.includes('10 分钟内没检测到验证完成，已关闭窗口'), '人工接管超时文案')
-  ok(!app.includes('当前档位：${badge.label}'), '结果行仍保持一句话')
-
-  // 「后台浏览器已关闭」只在后端真关了之后才说
-  ok(app.includes('now.browserLogin && now.browserLogin.closed === true'), '只在 closed===true 时补这句')
-  ok(app.includes('，后台浏览器已关闭'), '结果行会补「后台浏览器已关闭」')
-  {
-    const iClosed = app.indexOf('const closedNote = (now)')
-    const seg = app.slice(iClosed, iClosed + 240)
-    ok(seg.includes('closed === true'), 'closed 判定用严格等于（避免 unknown 也被当成已关闭）')
-  }
-}
-
-// ── 清理后台浏览器（关进程，不删配置）（2026-12）──────────────────────────
-{
-  ok(html.includes('data-act="cleanup-browsers"'), '有「清理后台浏览器」按钮')
-  ok(html.includes('data-act="clear-browser-profile"'), '「清除浏览器配置」仍在（两者并列）')
-  const iClean = html.indexOf('data-act="cleanup-browsers"')
-  const iClear = html.indexOf('data-act="clear-browser-profile"')
-  ok(iClean > 0 && iClear > 0 && Math.abs(iClean - iClear) < 800, '两个按钮在同一块区域并列')
-  ok(app.includes("action === 'cleanup-browsers'"), '按钮有处理器')
-  ok(app.includes("api('POST', '/api/browser/cleanup'"), '调 POST /api/browser/cleanup')
-  ok(app.includes('已关闭 ${killed} 个后台浏览器进程'), 'N>0 文案「已关闭 N 个后台浏览器进程」')
-  ok(app.includes("'没有需要清理的'"), 'N=0 文案「没有需要清理的」')
-  ok(app.includes('只关进程，登录会话保留'), '确认框说清「只关进程不删会话」')
-  ok(app.includes('清理失败：'), '失败时显示原因')
-  ok(app.includes('升级网关后可用') && app.includes('「清理后台浏览器」'), '404 时提示升级网关')
-  // 按钮恢复：走 withBusy（内部 try/finally）
-  const seg = app.slice(app.indexOf("action === 'cleanup-browsers'"), app.indexOf("action === 'cleanup-browsers'") + 900)
-  ok(seg.includes('await withBusy(actionButton'), '用 withBusy 包住（成功/失败/404 都恢复按钮）')
 }
 
 // ── needs-manual 不再把人引去「站点验证」死路（2026-12）──────────────────
@@ -680,7 +625,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // ① 取消入口存在，且默认收起（不占常态版面）
   const cancelBtn = html.slice(html.indexOf('data-act="cancel-browser-login"'), html.indexOf('data-act="cancel-browser-login"') + 220)
   ok(!!cancelBtn && cancelBtn.includes('hidden'), '「取消后台登录」按钮在页面上、默认隐藏（运行中才出现）')
-  ok(/data-act="cancel-capture-login"[^>]*hidden/.test(html), '「取消等待」（站点验证）同样有取消入口')
 
   // ② 运行中把它显示出来，收尾时藏回去
   ok(app.includes('function setLongRunCancelVisible') && app.includes("btn.hidden = !visible"),
@@ -724,7 +668,6 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 库里有密码就填出来（用户：「库里有密码，就让它显示出来呀」）──
 {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  ok(html.includes('id="login-cred-hint"'), '密码框下方有提示行容器')
   ok(app.includes("api('GET', `/api/providers/${providerId}/login-credential`"),
     '打开弹窗会拉 GET /api/providers/:id/login-credential（单独接口，不进 /api/state）')
   ok(app.includes("fillSavedPassword(providerId, provider, form)"), 'openLoginModal 里真的发起了这次拉取')

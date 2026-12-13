@@ -1493,6 +1493,7 @@ a.icon-btn:hover { text-decoration: none; }
 .token-advanced textarea { resize:vertical; }
 
 /* 「长期令牌 / 续期」详情弹窗：分区罗列，排障时才点进来 */
+#login-modal .modal-body { overflow-x: hidden; }
 #longterm-modal .modal-body { display: flex; flex-direction: column; gap: 14px; }
 .lt-section { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .lt-section:last-of-type { padding-bottom: 0; border-bottom: 0; }
@@ -1583,6 +1584,7 @@ a.icon-btn:hover { text-decoration: none; }
   --vendor-free-soft: hsl(258 32% 19%);
   --vendor-free-border: hsl(258 30% 31%);
 }
+.vchip-mixed { --g-bg: var(--divider); --g-fg: var(--muted); --g-ring: var(--border); }
 .vchip-free { --g-bg: var(--vendor-free-soft); --g-fg: var(--vendor-free); --g-ring: var(--vendor-free-border); }
 .vchip-cn { --g-bg: hsl(226 70% 93%); --g-fg: hsl(226 70% 40%); --g-ring: hsl(226 60% 84%); }
 .vchip-openai { --g-bg: hsl(166 55% 92%); --g-fg: hsl(166 65% 26%); --g-ring: hsl(166 45% 82%); }

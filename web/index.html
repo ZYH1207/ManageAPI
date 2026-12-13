@@ -1094,34 +1094,28 @@
           <label>密码
             <input name="password" type="password" autocomplete="off" placeholder="留空 = 沿用已保存的密码" />
           </label>
-          <div class="hint" id="login-cred-hint" hidden style="margin:-4px 0 0"></div>
           <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>
-            <button type="button" class="ghost" data-act="capture-login" title="用系统浏览器打开该站登录页；你在浏览器里完成人机验证并登录后，这里每 2 秒读一次登录态，读到新令牌就自动导入并跑一次续期链，最多等 3 分钟">打开站点完成验证并自动导入</button>
-            <span class="hint" style="margin:0">先试左边；不行再手动过一次</span>
             <!-- 长流程必须能中途停下：误点、或者发现填错账号密码时不用干等 -->
             <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止这次后台登录：会立刻关掉那个独立 Chrome，令牌一个字节都不改">取消后台登录</button>
-            <button type="button" class="ghost" data-act="cancel-capture-login" hidden title="停止等待：不再读浏览器登录态，也不会写库">取消等待</button>
           </div>
           <div class="hint" id="capture-login-status" role="status" hidden></div>
           <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
-          <div id="captcha-kind-row" style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;border-top:1px solid var(--line);padding-top:10px">
-            <label style="margin:0;display:flex;flex-direction:row;align-items:center;gap:6px;flex:none;white-space:nowrap">验证码类型
-              <select id="captcha-kind-select" name="captchaKind" style="width:150px;min-width:0">
-                <option value="">自动探测（默认）</option>
-                <option value="none">没有验证码</option>
-                <option value="turnstile">等待即可自动过（Cloudflare Turnstile）</option>
-                <option value="image">图片 / 点选验证（需要人过）</option>
-                <option value="slider">滑块 / 拼图（需要人过）</option>
-                <option value="altcha">ALTCHA 计算（可自算）</option>
+          <div id="captcha-kind-row" style="border-top:1px solid var(--line);padding-top:10px">
+            <label style="margin:0;display:flex;flex-direction:column;align-items:flex-start;gap:6px">验证码类型
+              <select id="captcha-kind-select" name="captchaKind" style="width:240px;max-width:100%">
+                <option value="" title="每次登录时自动探测这个站有没有验证码">自动探测（默认）</option>
+                <option value="none" title="已标注为没有验证码，登录不再探测">没有验证码</option>
+                <option value="turnstile" title="Cloudflare Turnstile：等十几秒会自己过">等待即可自动过（Cloudflare Turnstile）</option>
+                <option value="image" title="图片 / 点选验证：需要人过，后台无法自动完成">图片 / 点选验证（需要人过）</option>
+                <option value="slider" title="滑块 / 拼图：需要人过，后台无法自动完成">滑块 / 拼图（需要人过）</option>
+                <option value="altcha" title="ALTCHA 计算题：可以自算通过">ALTCHA 计算（可自算）</option>
               </select>
             </label>
-            <span class="hint" id="captcha-kind-hint" style="margin:0;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
             <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
-            <button type="button" class="ghost" data-act="renew-site-token">立即续期</button>
             <button type="submit" class="primary">登录并启用续期</button>
           </div>
         </form>
@@ -1140,14 +1134,6 @@
               </label>
               <button type="submit" style="justify-self:start">验证并导入登录凭据</button>
             </form>
-            <div id="browser-profile-options" class="grid" style="grid-template-columns:1fr">
-              <b style="font-size:13px">后台浏览器</b>
-              <p class="hint" style="margin:0">「清理」只关进程、登录会话留着（下次更快）；「清除配置」才删数据，下次要重新登。</p>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="ghost" data-act="cleanup-browsers" title="关掉所有我们起的后台 Chrome 进程（不删登录会话），你自己的 Chrome 不受影响">清理后台浏览器</button>
-                <button type="button" class="ghost" data-act="clear-browser-profile" title="只删这个站的后台浏览器配置（profile），站点令牌与账号密码都不动">清除浏览器配置</button>
-              </div>
-            </div>
             <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr">
               <b style="font-size:13px">长期网站令牌</b>
               <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可生成不过期的管理令牌，会作废该账号的旧令牌。</p>
