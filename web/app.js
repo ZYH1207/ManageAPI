@@ -138,15 +138,14 @@ function colMenuHtml(page, cols) {
  * 常用的留在外面（搜索、两个准入开关、刷新、列设置），其余全进这个菜单——
  * 它们都是「设一次就不动」或「排障时才点」的东西，不该常驻。
  */
-function moreMenuHtml(mergeGroupCount, ignoredCount) {
+function moreMenuHtml() {
   return `
     <span class="colmenu moremenu">
-      <button class="ghost" data-act="moremenu" aria-haspopup="true" title="${esc(t('低频操作都在这里：测出口、重新累积、模型能力、合并、忽略、导出、重置'))}">${t('更多')} ▾</button>
+      <button class="ghost" data-act="moremenu" aria-haspopup="true" title="${esc(t('低频操作都在这里：测出口、重新累积、模型能力、导出、重置'))}">${t('更多')} ▾</button>
       <span class="colmenu-pop moremenu-pop" hidden>
         <button class="ghost" data-act="egress-probe" title="${esc(t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游。'))}">${icon('refresh')}${t('测出口')}</button>
         <button class="ghost" data-act="evidence-reset" title="${esc(t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。'))}">${icon('refresh')}${t('重新累积')}</button>
         <button class="ghost" data-act="open-model-caps" title="${esc(t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费）'))}">${icon('columns')}${t('模型能力')}</button>
-        <button class="ghost" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}</button>
         <button class="ghost" data-act="decision-export" title="${esc(t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开'))}">${icon('download')}${t('导出 CSV')}</button>
         <button class="ghost" data-act="decision-reset" title="${esc(t('清空搜索、恢复默认列显示并展开全部模型'))}">${t('重置')}</button>
       </span>
@@ -590,10 +589,15 @@ function tokenHealthSummary(providers) {
   return `长期验证：${silent} 完全自动 / ${background} 后台静默 / ${assisted} 需人工辅助 / ${manual} 需手动${expired ? ` / ${expired} 已过期` : ''}（共 ${list.length} 个站）`
 }
 
-function testRenewMessage(result) {
+function testRenewMessage(result, provider) {
   if (result?.ok) return `续期探测成功（${result.method === 'refresh' ? '官方刷新' : result.method || '刷新'}）${Number.isFinite(Date.parse(result.expiresAt)) ? `，新到期 ${fmtDateTime(result.expiresAt)}` : ''}`
   if (result?.reason === 'no-refresh-token') return '此站没有刷新令牌（当初只导入了访问令牌）——补导一次完整登录响应（含 refresh_token）才能自动续期'
-  return `续期探测失败：${result?.error || result?.reason || '未知原因'}`
+  const reason = result?.error || result?.reason || '未知原因'
+  const hasLogin = Boolean(provider?.autoLogin?.hasLoginCred || provider?.hasLoginCred)
+  if (hasLogin && /invalid.?refresh|refresh.?token.?invalid|登录已失效|请重新登录/i.test(String(reason))) {
+    return '刷新令牌已失效（这里只测刷新）。此站存了账号密码，续期链会自动改走账号登录，不用人工重登'
+  }
+  return `续期探测失败：${reason}`
 }
 
 /** 只取时分 HH:mm：给「截至 16:40」这类数据新鲜度用，日期部分没意义 */
@@ -3673,7 +3677,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <button data-act="prov-sync-all" title="模型、分组、价格、密钥，一键同步">${icon('refresh')}一键同步</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
           <button data-act="open-rate-check" data-provider="${esc(p.id)}" title="核对每个分组：站点公布的倍率 vs 你实际应用的倍率，是否一致、各有多少模型">${icon('columns')}倍率核对</button>
-          <button data-act="open-site-catalog" data-provider="${esc(p.id)}" title="站点定价：把站点公布的分组、模型和单价拉过来，按 厂家 → 分组 → 模型 浏览">${icon('table')}站点定价</button>
+          <button data-act="open-site-catalog" data-provider="${esc(p.id)}" title="站点定价：把站点公布的分组、模型和单价拉过来，按 平台 → 分组 → 模型 浏览">${icon('table')}站点定价</button>
           <button data-act="usage-check" title="用管理令牌拉站方用量，和我们的估算对比">${icon('receipt')}用量核对</button>
         </div>
 
@@ -5278,14 +5282,15 @@ function rateCheckView() {
 }
 
 /**
- * 站点定价（只读）：把站点公布的价目表按 厂家 → 分组 → 模型 展示。
+ * 站点定价（只读）：把站点公布的价目表按 平台 → 分组 → 模型 展示。
  * 数据来自 /api/providers/:id/site-pricing（可用渠道优先，回落模型广场）；
  * 本地缓存 7 天，打开先用缓存，点「重新读取」才强制刷新。
  */
-let siteCatalog = { providerId: '', data: null, error: '', loading: false, openVendor: '' }
+let siteCatalog = { providerId: '', data: null, error: '', loading: false, openPlatform: '', openGroup: '' }
 const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
 function siteCatalogCacheKey(providerId) {
-  return `manageapi.siteCatalog.${providerId}`
+  // v2：旧缓存没有平台字段，按厂家名猜出来的树会混进 ch 这类垃圾分类，直接弃用
+  return `manageapi.siteCatalog.v2.${providerId}`
 }
 function readSiteCatalogCache(providerId) {
   try {
@@ -5341,45 +5346,55 @@ function siteCatalogView() {
     if (!d) return `<div class="empty small"><p>${t('还没读取站点价目表')}</p></div>`
     const models = Array.isArray(d.models) ? d.models : []
     if (models.length === 0) return `<div class="empty small"><p>${t('站点没有公布任何模型价格')}</p></div>`
-    // 厂家 → 分组 → 模型
-    const vendors = new Map()
+    // 平台 → 分组 → 模型：平台用站点自己公布的口径（广场 groups.platform /
+    // 渠道 platform / new-api vendors），不再按模型名前缀猜厂家
+    const platforms = new Map()
     for (const m of models) {
-      const vendor = vendorKeyOf(m.name || '') || 'other'
-      if (!vendors.has(vendor)) vendors.set(vendor, new Map())
-      const groups = vendors.get(vendor)
+      const platform = String(m.platform || '').trim() || t('其它')
       const group = String(m.group || t('默认'))
-      if (!groups.has(group)) groups.set(group, [])
-      groups.get(group).push(m)
+      if (!platforms.has(platform)) platforms.set(platform, { groups: new Map(), modelCount: 0 })
+      const bucket = platforms.get(platform)
+      if (!bucket.groups.has(group)) bucket.groups.set(group, [])
+      bucket.groups.get(group).push(m)
+      bucket.modelCount += 1
     }
-    const rows = [...vendors.entries()]
-      .sort((a, b) => vendorKeyLabel(a[0]).localeCompare(vendorKeyLabel(b[0])))
-      .map(([vendor, groups]) => {
-        const open = siteCatalog.openVendor === vendor
-        const modelCount = [...groups.values()].reduce((sum, list) => sum + list.length, 0)
-        const groupHtml = [...groups.entries()]
-          .sort((a, b) => a[0].localeCompare(b[0]))
+    const priceOf = (m) =>
+      m.billingMode && m.billingMode !== 'token'
+        ? `${m.callPrice === null || m.callPrice === undefined ? '—' : m.callPrice}/次`
+        : `${m.inPrice === null || m.inPrice === undefined ? '—' : m.inPrice} / ${m.outPrice === null || m.outPrice === undefined ? '—' : m.outPrice}`
+    const rows = [...platforms.entries()]
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      .map(([platform, bucket]) => {
+        const open = siteCatalog.openPlatform === platform
+        const groupHtml = [...bucket.groups.entries()]
+          .sort((a, b) => {
+            const ra = Number(a[1][0]?.rate)
+            const rb = Number(b[1][0]?.rate)
+            if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb
+            return a[0].localeCompare(b[0])
+          })
           .map(([group, list]) => {
             const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
+            const groupOpen = siteCatalog.openGroup === `${platform}::${group}`
             const items = list
               .slice()
               .sort((a, b) => String(a.name).localeCompare(String(b.name)))
-              .map((m) => {
-                const price =
-                  m.billingMode && m.billingMode !== 'token'
-                    ? `${m.callPrice === null || m.callPrice === undefined ? '—' : m.callPrice}/次`
-                    : `${m.inPrice === null || m.inPrice === undefined ? '—' : m.inPrice} / ${m.outPrice === null || m.outPrice === undefined ? '—' : m.outPrice}`
-                return `<div class="rate-model"><span class="mono">${esc(m.name)}</span><span class="grow"></span><span>${esc(price)}</span></div>`
-              })
+              .map((m) => `<div class="rate-model"><span class="mono">${esc(m.name)}</span><span class="grow"></span><span>${esc(priceOf(m))}</span></div>`)
               .join('')
             return `<div class="catalog-group">
-              <div class="catalog-group-head"><b>${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}<span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span></div>
-              ${items}
+              <button type="button" class="catalog-group-head" data-act="catalog-toggle-group" data-platform="${esc(platform)}" data-group="${esc(group)}">
+                <b>${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
+                <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
+                <span class="pb-caret">${groupOpen ? '▾' : '▸'}</span>
+              </button>
+              ${groupOpen ? `<div class="rate-models">${items}</div>` : ''}
             </div>`
           })
           .join('')
-        return `<button class="rate-row" data-act="catalog-toggle-vendor" data-vendor="${esc(vendor)}">
-            <span class="rate-name">${esc(vendorKeyLabel(vendor))}</span>
-            <span class="badge">${t('{n} 个模型', { n: modelCount })}</span>
+        return `<button class="rate-row${open ? ' open' : ''}" data-act="catalog-toggle-platform" data-platform="${esc(platform)}">
+            <span class="rate-name">${esc(platform)}</span>
+            <span class="badge">${t('{n} 个分组', { n: bucket.groups.size })}</span>
+            <span class="badge">${t('{n} 个模型', { n: bucket.modelCount })}</span>
             <span class="grow"></span>
             <span class="pb-caret">${open ? '▾' : '▸'}</span>
           </button>
@@ -5393,12 +5408,21 @@ function siteCatalogView() {
     site: provider.name,
     seg: '',
     meta: siteCatalog.data
-      ? `${t('来源：{src}', { src: siteCatalog.data.source === 'channels' ? t('可用渠道') : t('模型广场') })}`
+      ? `${t('来源：{src}', {
+          src:
+            siteCatalog.data.source === 'channels'
+              ? t('可用渠道')
+              : siteCatalog.data.source === 'pricing'
+                ? t('公开价格表')
+                : siteCatalog.data.source === 'plaza+channels'
+                  ? t('模型广场 + 可用渠道')
+                  : t('模型广场'),
+        })}`
       : t('站点公布的分组与单价'),
     models: [],
     customBody: `
       <div class="gs-meta">
-        <span class="hint">${t('只读：按站点公布的价目表展示，按 厂家 → 分组 → 模型 浏览；点厂家展开。')}</span>
+        <span class="hint">${t('只读：按站点公布的价目表展示，按 平台 → 分组 → 模型 浏览；先点平台，再点分组。')}</span>
         <span class="grow"></span>
         <button class="ghost tiny" data-act="catalog-reload">${t('重新读取')}</button>
       </div>
@@ -5661,7 +5685,7 @@ function keySheetView() {
       filter === 'all'
         ? t('点站点卡的「一键同步」，会按这把 Key 拉一次模型列表。')
         : filter === 'avail'
-          ? t('去「忽略模型」里取消勾选，它们就会回到可用。')
+          ? t('去「放行总控」里取消勾选，它们就会回到可用。')
           : t('这把 Key 的模型都还在用，没有被忽略的。'),
     foot: '',
   }
@@ -6464,7 +6488,7 @@ function openIgnoredModels() {
   igGroupNames = new Map(groups.map((g) => [g.key, g.items.map((row) => row.id)]))
   // 搜索后选中的组可能被滤掉：滤没了就回落到未选中（右侧给提示）
   const selected = groups.find((g) => g.key === igSelected) || null
-  title.textContent = t('忽略模型')
+  title.textContent = t('放行总控')
   const exceptionOf = (row) => overrideOf(row, 'shown')
   const exceptionCount = rows.filter((row) => exceptionOf(row)).length
   const chipOf = (row) => {
@@ -6494,7 +6518,7 @@ function openIgnoredModels() {
       <button class="ghost tiny" data-ig-glob-run>${t('按此通配忽略')}</button>
       <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: shownRows.length })} · ${esc(exposeStateText())}</span>
     </div>
-    <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+    <div class="toolbar" style="margin-bottom:4px;flex-wrap:wrap;gap:6px">
       ${['all', 'ignored', 'allowed']
         .map(
           (key) =>
@@ -6503,9 +6527,14 @@ function openIgnoredModels() {
             }</button>`,
         )
         .join('')}
-      <span class="grow"></span>
+    </div>
+    <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
       <span class="hint" style="margin:0" data-ig-checked-count>${t('已勾选 {n} 个', { n: igChecked.size })}</span>
       <button class="ghost tiny" data-ig-bulk-checked="ignore" ${igChecked.size ? '' : 'disabled'}>${t('忽略所选（{n}）', { n: igChecked.size })}</button>
+      <button class="ghost tiny" data-ig-bulk-checked="show" ${igChecked.size ? '' : 'disabled'}>${t('恢复所选（{n}）', { n: igChecked.size })}</button>
+      <button class="ghost tiny" data-act="ignore-all-models">${t('忽略全部')}</button>
+      <button class="ghost tiny" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}</button>
+      <span class="grow"></span>
       <button class="ghost tiny" data-act="expose-reset">${t('恢复全部放行')}</button>
     </div>
     <div class="ig-split">
@@ -6616,6 +6645,28 @@ async function bulkIgnoreChecked(ignore) {
     toast(ignore ? `已忽略 ${ids.length} 个模型` : `已恢复 ${ids.length} 个模型`)
   } catch (error) {
     toast(String(error && error.message ? error.message : error), true)
+  }
+}
+
+/**
+ * 一次忽略榜单里的全部模型。
+ * 「恢复全部放行」的反向操作，同样要确认——改的是全局设置，不能静默执行。
+ */
+async function ignoreAllModels() {
+  const rows = knownModels().filter((row) => Number(row.sites) > 0)
+  if (!rows.length) return
+  const ids = rows.map((row) => row.id)
+  if (!confirm(`将忽略全部 ${ids.length} 个模型。\n它们会退出比价、决策、探针和网关；之后可以逐个或整组恢复。继续？`)) return
+  const current = new Set((state.settings?.ignoredModels || []).map(identityOf))
+  for (const id of ids) current.add(id)
+  try {
+    state = await api('PATCH', '/api/settings', { ignoredModels: [...current], enforceIgnored: ids })
+    igChecked = new Set()
+    render()
+    openIgnoredModels()
+    toast(`已忽略全部 ${ids.length} 个模型`)
+  } catch (error) {
+    toast(error.message || String(error), true)
   }
 }
 
@@ -6975,10 +7026,7 @@ function renderDecision() {
     return
   }
 
-  // 比价页并入了本页：这两个入口（同模型合并 / 忽略模型）是从比价工具栏搬来的
-  const ignoredCount = (state.settings?.ignoredModels || []).length
-  const mergeGroupCount = (state.modelMerge?.suggestions || []).length
-
+  // 同模型合并 / 放行总控都在顶栏「放行总控」里，决策页工具栏不再重复挂入口
   const filterText = filters.decision.trim().toLowerCase()
   // 搜索要能搜到任何一种写法：合并后 modelKey 是身份键，用户记住的多半是站上那个名字
   const matchedDecisions = decisions.filter((decision) => {
@@ -7327,7 +7375,7 @@ function renderDecision() {
   // 否则用户看到同一模型 8 条候选里有两套名字会以为是重复数据
   const mergedCount = decisions.filter((d) => (d.variants || []).length > 1).length
   const mergedHint = mergedCount
-    ? `<p class="hint" title="${esc(t('其中 {n} 个模型在不同站写法不一（少个 v、点写成横线等），已按同一个模型合并排序——候选里会标出「该站写作…」的那种少数派写法。要调整合并关系，点右上角「同模型合并」。', { n: mergedCount }))}">${t('{n} 个模型跨站写法不一，已合并排序。', { n: mergedCount })}</p>`
+    ? `<p class="hint" title="${esc(t('其中 {n} 个模型在不同站写法不一（少个 v、点写成横线等），已按同一个模型合并排序——候选里会标出「该站写作…」的那种少数派写法。要调整合并关系，点顶栏「放行总控」里的「同模型合并」。', { n: mergedCount }))}">${t('{n} 个模型跨站写法不一，已合并排序。', { n: mergedCount })}</p>`
     : ''
 
   view.innerHTML = `
@@ -7355,7 +7403,7 @@ function renderDecision() {
       <span class="grow"></span>
       <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
       ${colMenuHtml('decision', DECISION_COLS)}
-      ${moreMenuHtml(mergeGroupCount, ignoredCount)}
+      ${moreMenuHtml()}
     </div>
     ${mergedHint}
     ${blocks ||
@@ -8548,15 +8596,11 @@ function renderProbes() {
   )
   const intro = `
     <div class="card">
-      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <div style="font-weight:500">${t('主动探测')}</div>
-          <details class="probe-intro-more">
-            <summary>${t('方案与计费说明')}</summary>
-            <div class="hint" style="margin:4px 0 0">${t('手动探测可选：Lite 只发前 2 个（指纹+计费、截断），全量 4 个都发。定时/轮巡探测平时发 2 个，缓存数字满 2 小时过期的那一轮自动补成全量。自动路由开着时定时探针由轮巡接管，方案见下方。')}</div>
-          </details>
-        </div>
-        <div class="probe-run-col">
+      <div class="probe-top">
+        <div class="probe-top-main">
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            <div style="font-weight:500">${t('主动探测')}</div>
+            <div class="probe-run-col">
           <button class="primary" data-act="probe-all" ${probeTargets.length === 0 ? 'disabled' : ''}
             title="${esc(t('先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。'))}">${esc(probeBtn)}${probeModeOpen ? '' : ' ▾'}</button>
           ${probeModeOpen
@@ -8565,10 +8609,9 @@ function renderProbes() {
                 <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
               </div>`
             : ''}
-        </div>
-      </div>
-      <div class="probe-body">
-        <div class="probe-body-main">
+            </div>
+          </div>
+          <div class="probe-body-main">
           <div class="probe-filter-row">
             <span class="colmenu probe-filter-menu">
               <button class="ghost" data-act="colmenu" title="${esc(t('筛选探测范围：站点 / 分组 / 模型，可叠加'))}">${t('筛选')}${filterSummary ? `：${esc(filterSummary)}` : ''} ▾</button>
@@ -8602,6 +8645,7 @@ function renderProbes() {
               <button class="ghost tiny" data-act="add-pause-window">${icon('plus')}${t('添加时段')}</button>
             </div>
           </div>
+        </div>
         </div>
         ${probeSpendCardHtml()}
       </div>
@@ -12422,7 +12466,7 @@ if (chartSiteBtn) {
   if (action === 'open-site-catalog') {
     const providerId = actionButton.dataset.provider
     if (!providerId) return
-    siteCatalog = { providerId, data: null, error: '', loading: true, openVendor: '' }
+    siteCatalog = { providerId, data: null, error: '', loading: true, openPlatform: '', openGroup: '' }
     openModelsSheet({ kind: 'catalog', providerId })
     await loadSiteCatalog(providerId)
     return
@@ -12433,8 +12477,18 @@ if (chartSiteBtn) {
     return
   }
 
-  if (action === 'catalog-toggle-vendor') {
-    siteCatalog.openVendor = siteCatalog.openVendor === actionButton.dataset.vendor ? '' : actionButton.dataset.vendor
+  if (action === 'catalog-toggle-platform') {
+    const platform = actionButton.dataset.platform || ''
+    siteCatalog.openPlatform = siteCatalog.openPlatform === platform ? '' : platform
+    // 换平台就收起上一层的分组，第三层不会带着别家的分组名露出来
+    siteCatalog.openGroup = ''
+    paintGroupModels()
+    return
+  }
+
+  if (action === 'catalog-toggle-group') {
+    const key = `${actionButton.dataset.platform || ''}::${actionButton.dataset.group || ''}`
+    siteCatalog.openGroup = siteCatalog.openGroup === key ? '' : key
     paintGroupModels()
     return
   }
@@ -13657,7 +13711,8 @@ if (chartSiteBtn) {
     await withBusy(actionButton, async () => {
       try {
         const result = await api('POST', `/api/providers/${providerId}/test-renew`, {})
-        const line = testRenewMessage(result)
+        const provider = (state.providers || []).find((p) => p.id === providerId)
+        const line = testRenewMessage(result, provider)
         const box = $('#token-renew-result')
         if (box && !$('#login-modal')?.hidden) {
           box.hidden = false
@@ -15166,6 +15221,10 @@ document.addEventListener('click', (event) => {
   }
   if (event.target.closest?.('[data-act="expose-only-checked"]')) {
     void exposeOnlyChecked()
+    return
+  }
+  if (event.target.closest?.('[data-act="ignore-all-models"]')) {
+    void ignoreAllModels()
     return
   }
   if (event.target.closest?.('[data-act="expose-reset"]')) {

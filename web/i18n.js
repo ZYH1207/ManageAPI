@@ -1548,6 +1548,9 @@ Object.assign(EN, {
   '免费 {n}': 'Free {n}',
   '免费模型：{list}': 'Free models: {list}',
   '忽略模型': 'Ignored models',
+  '放行总控': 'Access control',
+  '放行总控：管理模型放行、忽略与同写法合并；全局生效，不参与比价、决策、路由和探针':
+    'Access control: manage model access, ignores and same-model merges; applies globally',
   '忽略后不再参与比价、智能决策、探针和网关': 'Ignored models are excluded from pricing, routing, probes and the gateway',
   '勾上的模型不再参与比价、智能决策、探针和网关；随时可以取消勾选恢复。':
     'Checked models are excluded from pricing, routing, probes and the gateway. Uncheck anytime to restore.',
@@ -1926,6 +1929,8 @@ Object.assign(EN, {
   '这把 Key 的模型全被忽略了。': 'Every model of this key is ignored.',
   '去「忽略模型」里取消勾选，它们就会回到可用。':
     'Untick them under "Ignored models" and they become available again.',
+  '去「放行总控」里取消勾选，它们就会回到可用。':
+    'Untick them under "Access control" and they become available again.',
 })
 
 // 模型行的币种「手选」标记：币种决定要不要折汇率，用户选过就不能被同步覆盖
@@ -2326,7 +2331,6 @@ Object.assign(EN, {
   '可疑供给': 'suspects',
   '放行': 'admitted',
   '拦下': 'blocked',
-  '方案与计费说明': 'Probe plans & billing',
   '每个模型最多发 4 个请求（指纹 + 计费、截断、缓存×2），结果进入评分，路由据此排除可疑的站。':
     'Up to 4 requests per model (fingerprint + billing, truncation, cache ×2). Results feed the score; routing avoids suspect sites.',
 })

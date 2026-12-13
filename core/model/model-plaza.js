@@ -125,6 +125,8 @@ export function flattenPlaza(groups) {
       const entry = {
         name: model.name,
         groupName: group.name,
+        // 站点的「平台」分类（openai / anthropic / gemini…）：站点定价面板按它分第一层
+        platform: group.platform || null,
         rateMultiplier: Number.isFinite(rate) ? rate : null,
         baseIn,
         baseOut,

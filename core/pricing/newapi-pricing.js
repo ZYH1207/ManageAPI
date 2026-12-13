@@ -149,6 +149,12 @@ export async function fetchNewApiPricing({ baseUrl, timeoutMs = 15000 }) {
 
   const ratioTable = json?.group_ratio && typeof json.group_ratio === 'object' ? json.group_ratio : {}
   const groups = Object.entries(ratioTable).map(([name, rate]) => ({ name, rate: num(rate) }))
+  // 厂家：new-api 的价格表里每个模型带 vendor_id，顶层 vendors 给出 id→名字。
+  // 没有它只能按模型名前缀猜，猜出来的「平台」会冒出 ch 之类的垃圾分类。
+  const vendorName = new Map()
+  for (const vendor of Array.isArray(json?.vendors) ? json.vendors : []) {
+    if (vendor && vendor.id !== undefined && vendor.name) vendorName.set(String(vendor.id), String(vendor.name))
+  }
   // 「auto」这种分组的 ratio 是字符串 'auto'：倍率未知，但分组本身要列出来
   for (const name of Object.keys(json?.usable_group || {})) {
     if (!groups.some((g) => g.name === name)) groups.push({ name, rate: null })
@@ -159,6 +165,7 @@ export async function fetchNewApiPricing({ baseUrl, timeoutMs = 15000 }) {
   for (const entry of list) {
     const model = toPricingModel(entry)
     if (!model) continue
+    model.platform = vendorName.get(String(entry.vendor_id ?? '')) || null
     models.push(model)
     // 分组维度：一个模型可能挂在多个分组里，界面按分组数模型/落价都要它
     for (const group of entry.enable_groups || []) {

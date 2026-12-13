@@ -147,9 +147,9 @@
           <button type="button" data-protocol-view="records">协议记录</button>
         </div>
           <button id="topbar-ignore" class="top-btn ignore-btn" type="button" data-act="ignored-models"
-            title="忽略模型：全局生效，不参与比价、决策、路由和探针">
+            title="放行总控：管理模型放行、忽略与同写法合并；全局生效，不参与比价、决策、路由和探针">
             <svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            <span>忽略模型</span>
+            <span>放行总控</span>
             <span id="topbar-ignore-count" class="badge" hidden></span>
           </button>
           <div class="notify-wrap">
@@ -1085,7 +1085,6 @@
 
         <!-- 首选方式：账号密码。原先它在最底下，翻到最后才知道有这功能 -->
         <form id="form-login" class="grid" style="grid-template-columns:1fr">
-          <p class="hint" style="margin:0">只在本机加密保存，仅发给该站完成登录；能自动续期就在到期前自己续。</p>
           <label>账号（邮箱或用户名）
             <input name="user" required autocomplete="off" />
           </label>

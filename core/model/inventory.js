@@ -2785,17 +2785,26 @@ async function renewProviderSession(providerId) {
         method = 'refresh'
       } catch (error) {
         // 仅在上游明确不支持或刷新凭据失效时重登；超时/限流/故障不追加登录请求。
-        if (imported) {
-          const denied = [400, 401, 403, 404, 405].includes(error.status)
-          throw new Error(denied
-            ? '网站刷新会话已失效或被拒绝，请在站点重新登录、完成人机验证后导入新的登录响应'
-            : '网站会话暂时无法刷新，请稍后重试；持续失败时请在站点重新登录并导入登录响应')
+        const denied = [400, 401, 403, 404, 405].includes(error.status)
+        if (!denied) {
+          throw new Error(imported
+            ? '网站会话暂时无法刷新，请稍后重试；持续失败时请在站点重新登录并导入登录响应'
+            : error.message || String(error))
         }
-        if (![400, 401, 403, 404, 405].includes(error.status) || !provider.loginCred) throw error
+        // 刷新被站点拒绝：只要存了账号密码就退回账号登录。session 导入的站
+        // 也可能另存了账号密码（秋实测 refresh 已失效、账号登录却可用），
+        // 以前这里见 imported 就直接判死，链永远停在「请重新登录」。
+        if (!provider.loginCred) {
+          throw new Error(imported
+            ? '网站刷新会话已失效或被拒绝，请在站点重新登录、完成人机验证后导入新的登录响应'
+            : error.message || String(error))
+        }
       }
     }
     if (!result) {
-      if (imported) throw new Error('网站会话无法刷新，请在站点重新登录并导入登录响应')
+      if (!provider.loginCred) {
+        throw new Error(imported ? '网站会话无法刷新，请在站点重新登录并导入登录响应' : '没有登录凭据，请重新登录')
+      }
       const plain = JSON.parse(await decryptSecret(provider.loginCred))
       result = await providers.loginProvider({
         baseUrl: provider.baseUrl, kind: provider.kind === 'relay' ? undefined : provider.kind,
