@@ -10,7 +10,7 @@
   --border-strong: #d4d4d9;
   --text: #14161a;
   --muted: #616a76;
-  --faint: #949ba6;
+  --faint: #68707c;
   --accent: #0f766e;
   --accent-soft: #ecfdf5;
   --accent-mid: #99f6e4;
@@ -45,7 +45,7 @@
   --alarm-fg-dim: rgba(255, 255, 255, 0.76);
   --alarm-row-bg: rgba(255, 255, 255, 0.15);
   /* 字阶：全站只有这 5 档 */
-  --fs-1: 11px;
+  --fs-1: 12px;
   --fs-2: 12px;
   --fs-3: 13px;
   --fs-4: 15px;
@@ -70,7 +70,7 @@
   --border-strong: #333c46;
   --text: #e8edf3;
   --muted: #98a4b3;
-  --faint: #6b7787;
+  --faint: #76828f;
   --accent: #34d399;
   --accent-soft: rgba(52, 211, 153, 0.10);
   --accent-mid: rgba(52, 211, 153, 0.40);
@@ -1583,7 +1583,7 @@ a.icon-btn:hover { text-decoration: none; }
 .modal-body .prov-detail [data-pane] > *:first-child { margin-top: 0 !important; padding-top: 0 !important; border-top: none !important; }
 
 /* ------------------------------------------------------------ 次级说明字 */
-.sub { font-size: 11px; color: var(--faint); margin-top: 2px; font-weight: 400; white-space: nowrap; }
+.sub { font-size: 12px; color: var(--faint); margin-top: 2px; font-weight: 400; white-space: nowrap; }
 
 /* 表格里的操作按钮不换行 */
 .table-wrap td:last-child { white-space: nowrap; }
@@ -1775,7 +1775,7 @@ a.icon-btn:hover { text-decoration: none; }
 
 .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .badge {
-  font-size: 11px;
+  font-size: 12px;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--divider);
@@ -2026,12 +2026,16 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 
 /* ---------------------------------------------------------------- tables */
 /* 宽表横向滚动而不是裁掉：以前 overflow:hidden 会把比价表右侧整列裁没 */
-.table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; margin-bottom: 16px; }
+.table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; max-height: min(76vh, 820px); margin-bottom: 16px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
+/* 表头吸顶：大表（决策 11 列、探针 9 列）滚到中间时仍知道哪列是什么。
+   吸顶需要「有纵向滚动的容器」：.table-wrap 同时管横向滚动与最大高度，
+   表头才能相对它停住；短表没到 max-height，不会出现多余的滚动条。 */
 thead th {
-  text-align: left; font-weight: 500; color: var(--faint); font-size: 11px;
+  position: sticky; top: 0; z-index: 2;
+  text-align: left; font-weight: 500; color: var(--faint); font-size: 12px;
   letter-spacing: 0.4px;
-  padding: 9px 14px; background: none; border-bottom: 1px solid var(--border);
+  padding: 9px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 tbody td { padding: 11px 14px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
@@ -2171,7 +2175,7 @@ button.group-chip:hover { color: var(--accent); }
 .pricing-table td input[type='number'] { width: 64px; padding: 4px 6px; }
 .pricing-table td input.group-input { width: 84px; }
 .pricing-table .seg-mini button { padding: 0 6px; }
-.pricing-table .sub { font-size: 11px; }
+.pricing-table .sub { font-size: 12px; }
 /* 币种下拉 + 只读的计费单位标记（单位由站点计费形式识别，不在比价页手选） */
 .pricing-table .unit-cell { display: inline-flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .pricing-table .unit-badge { font-variant-numeric: tabular-nums; }
@@ -2190,7 +2194,9 @@ button.group-chip:hover { color: var(--accent); }
 /* 上游模型名 + 状态标签：标签可能有好几枚（又慢又可疑又不稳），所以名字单独一行
    走省略号，标签换到第二行——以前标签和名字挤在同一行，被 max-width 一起裁掉，
    一条供给同时有三个毛病时后两个根本看不见 */
-.pricing-table td.mono { max-width: 220px; overflow: hidden; }
+.pricing-table td.mono {
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .pricing-table td.mono .offer-name {
   display: block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -4996,14 +5002,14 @@ body.prov-dragging .drop-zone { display: flex; }
 .table-wrap tr.muted > td { color: var(--faint); }
 
 /* ---------------------------------------------------------- 数据比价（priceboard）
-   密度设计：折叠态一行一个模型，但压到 ~34px 高，一屏能看 20+ 个；
-   厂牌卡把同厂模型聚在一起，一眼能扫「OpenAI 有哪些、Anthropic 有哪些」。
-   展开才出线路表——106 个模型全展开是没法看的。 */
+   版式（2026-12-13，照朋友那版）：每个模型一张标准表格（table-wrap +
+   group-head + pricing-table），表格默认铺开、可收起。表格本身不在这里
+   定义样式——全部复用全局 table 规则，和全站其它表格同一套外观。
+   本页只保留自己独有的部件：统计范围、厂牌筛选、手动价格对比、页脚。 */
 .pb-scope { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .pb-scope-label { font-size: 12px; color: var(--faint); }
 .pb-scope .viewswitch-seg { padding: 2px 11px; }
 .pb-summary { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
-.pb-vendors { display: flex; flex-direction: column; gap: 8px; }
 
 /* 筛选条：一排厂牌标签，多选。空选 = 全部 */
 .pb-filter {
@@ -5027,87 +5033,15 @@ body.prov-dragging .drop-zone { display: flex; }
 .pb-chip-count { font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .pb-filter-clear { flex: none; }
 
-/* 厂牌分节（不是平铺：每家一节，节头一行） */
-.pb-vendor { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; }
-.pb-vendor + .pb-vendor { margin-top: 8px; }
-.pb-vendor-head {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 12px; background: var(--surface-2);
-}
-.pb-vendor-chip { font-size: 11px; }
-.pb-vendor-count { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.pb-vendor-body { display: flex; flex-direction: column; }
-
-/* 折叠态：一行一个模型，紧凑排布 */
-.pb-row { border-top: 1px solid var(--divider); }
-.pb-row:first-child { border-top: none; }
-.pb-row.open { background: var(--accent-soft); }
-.pb-row-head {
-  display: grid;
-  /* 模型名 / 站·分组 / 价格 / 领先 / 实测 / 线数 / 箭头 */
-  grid-template-columns: minmax(140px, 1.5fr) minmax(130px, 1.3fr) 76px 62px 74px 54px 14px;
-  gap: 10px; align-items: center;
-  width: 100%; padding: 6px 12px;
-  border: none; background: none; font-family: inherit; text-align: left; cursor: pointer;
-  font-size: 12px; line-height: 1.5;
-}
-.pb-row-head:hover { background: var(--hover); }
-.pb-row.open .pb-row-head:hover { background: var(--accent-soft); }
-
-.pb-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pb-where { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--muted); }
-.pb-where-group { font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pb-price { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
-.pb-lead-cell { text-align: right; }
-.pb-lead { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.pb-lead b { font-weight: 600; }
-.pb-lead.big { color: var(--success); }
-.pb-lead.big b { color: var(--success); }
-.pb-lead.small { color: var(--faint); }
-.pb-lead.none { color: var(--faint); font-size: 11px; }
-.pb-ev-cell { text-align: right; }
-.pb-evidence { font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
-.pb-evidence.none { color: var(--faint); border-style: dashed; }
-.pb-evidence.has { color: var(--accent); border-color: var(--accent-mid); background: var(--accent-soft); }
-.pb-linecount { font-size: 10.5px; color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
 .pb-caret { font-size: 10px; color: var(--faint); text-align: center; }
-
-/* 展开态：全部线路表 */
-.pb-lines { padding: 0 12px 10px; }
-.pb-lines-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-.pb-lines-table th {
-  font-size: 10px; font-weight: 500; color: var(--faint); text-align: left;
-  padding: 3px 6px; border-bottom: 1px solid var(--divider);
-}
-.pb-lines-table td { padding: 3px 6px; border-bottom: 1px dashed var(--divider); vertical-align: middle; }
-.pb-lines-table tr:last-child td { border-bottom: none; }
-.pb-l-rank { width: 20px; color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; }
-.pb-l-site { width: 68px; }
-.pb-l-group { color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pb-l-price { width: 96px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
-.pb-l-delta { margin-left: 5px; font-size: 10px; font-weight: 400; color: var(--faint); }
-.pb-l-io { width: 118px; text-align: right; font-variant-numeric: tabular-nums; color: var(--faint); font-size: 10.5px; }
-.pb-l-ev { width: 74px; text-align: right; }
-.pb-lines-table tr.pb-line-best td { color: var(--text); }
-.pb-lines-table tr.pb-line-best .pb-l-price { font-weight: 600; color: var(--accent); }
 
 .pb-foot { margin-top: 12px; font-size: 11px; line-height: 1.7; color: var(--faint); }
 
-/* 窄屏：折叠态压成两行——模型名+价格一行，站·领先+实测一行 */
+/* 窄屏：筛选条竖排，清除按钮靠右，不挤在标签堆里 */
 @media (max-width: 980px) {
-  .pb-row-head { grid-template-columns: minmax(0, 1.4fr) 76px 62px 14px; row-gap: 2px; }
-  .pb-where { grid-column: 1 / -1; grid-row: 2; font-size: 11px; }
-  .pb-ev-cell { grid-row: 2; grid-column: 2; }
-  .pb-linecount { display: none; }
-  .pb-lines-table th:nth-child(5), .pb-lines-table td:nth-child(5) { display: none; }
-  .pb-l-group { max-width: 120px; }
+  .pb-filter { flex-direction: column; align-items: stretch; }
+  .pb-filter-clear { align-self: flex-end; }
 }
-
-/* ---- 比价页「含缓存」列（2026-11-12）----------------------------------
-   和 pb-l-io 同宽级，但多一行徽章，所以给一点上边距让数字与邻列对齐。 */
-.pb-l-cache { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pb-l-cache .pb-l-delta { font-size: 11px; color: var(--ok, #2a7); margin-left: 4px; }
-.pb-l-cache .cell-subline { margin-top: 2px; font-size: 11px; }
 
 /* ---- 比价页：手动价格对比（2026-11-12）-------------------------------
    纯价格表，刻意不画证据数/线路数/含缓存列——用户明确说「只看价格」。 */

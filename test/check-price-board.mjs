@@ -330,11 +330,12 @@ console.log('[I] 前端：按需拉取，不塞进 /api/state')
     '只有存成 routed 才收窄，其余回落全站',
   )
   ok(app.includes("if (action === 'set-price-board-scope')"), '有口径切换处理器')
-  ok(app.includes("if (action === 'toggle-price-board')"), '有展开明细处理器')
+  // 模型表格常显、可收起：复用全局 toggle-panel（collapsedPanels），不另起一套开合状态
+  ok(app.includes('data-act="toggle-panel"') && app.includes('`priceboard:${board.modelKey}`'), '模型表格可收起（复用全局折叠）')
+  ok(app.includes('class="table-wrap"') && app.includes('class="group-head"'), '每个模型一张标准表格卡')
   ok(app.includes("if (action === 'reload-price-board')"), '有重试处理器')
   ok(app.includes('data-act="set-price-board-scope"'), '开关按钮带 data-act')
   ok(app.includes('data-scope="all"') && app.includes('data-scope="routed"'), '两档都有按钮')
-  ok(app.includes('function priceBoardLeadText('), '领先幅度文案有独立函数（语义只写一处）')
   // 厂牌分类必须复用 free-relay.js 那一份，不许在本页另写前缀表
   ok(/import \{[^}]*vendorOf[^}]*\} from '\.\/free-relay\.js'/.test(app), '厂牌判定从 free-relay.js 导入（不另写一份）')
   ok(app.includes('function priceBoardVendorGroups('), '有厂牌分组函数')
@@ -348,7 +349,6 @@ console.log('[I] 前端：按需拉取，不塞进 /api/state')
   ok(/if \(priceBoardVendorPicked\.size === 0\) return boards/.test(app), '空选返回全部（不是空列表）')
   ok(/data-act="pick-price-board-vendor"/.test(app), '筛选标签带 pick 动作')
   ok(/data-act="clear-price-board-vendor"/.test(app), '有清除筛选按钮')
-  ok(app.includes('function priceBoardEvidenceHtml('), '实测标签有独立函数')
   // 不进轮询：render() 里要调用，但 HEAVY_TABS / state 里不该出现
   ok(/function render\(\) \{[\s\S]{0,400}renderPriceBoard\(\)/.test(app), 'render() 会画这一页')
   ok(!/HEAVY_TABS = new Set\(\[[^\]]*priceboard/.test(app), '不需要进 HEAVY_TABS（本页不吃 decisions）')
@@ -367,14 +367,14 @@ console.log('[J] 入口、样式与文案')
   ok(html.includes('data-tab="priceboard"'), 'nav 有数据比价入口')
   ok(html.includes('id="view-priceboard"'), '有对应 view 容器')
   ok(/id="view-priceboard"[^>]*hidden/.test(html), '默认隐藏（切页才显示）')
-  for (const cls of ['.pb-row', '.pb-price', '.pb-lead', '.pb-evidence', '.pb-vendor', '.pb-lines-table', '.pb-l-group', '.pb-chip', '.pb-filter']) {
+  for (const cls of ['.pb-scope', '.pb-summary', '.pb-filter', '.pb-chip', '.pb-compare']) {
     ok(css.includes(cls), `CSS 有 ${cls}`)
   }
   ok(/\.pb-chip\.on \{[^}]*background: var\(--accent\)/.test(css), '选中态是实心强调色（和未选中一眼分得开）')
   ok(css.includes('@media (max-width: 980px)'), '窄屏有适配')
-  // 密度：折叠态必须是紧凑行，不能又变回整屏一行
-  ok(/\.pb-row-head \{[^}]*grid-template-columns/.test(css), '折叠态是网格紧凑行（不是整屏一行）')
-  ok(/\.pb-vendors \{[^}]*flex-direction: column/.test(css), '厂牌卡纵向堆叠')
+  // 版式：表格复用全局 table / group-head / pricing-table，本页不再自造一套行样式
+  ok(css.includes('.group-head {') && css.includes('.pricing-table {'), '模型表格复用全局表格样式')
+  ok(css.includes('.pb-filter-chips'), '厂牌筛选条有样式')
   ok(i18n.includes("'数据比价'"), '英文词典有「数据比价」')
   ok(i18n.includes("'全站'"), '英文词典有「全站」')
   ok(i18n.includes("'未实测'"), '英文词典有「未实测」')

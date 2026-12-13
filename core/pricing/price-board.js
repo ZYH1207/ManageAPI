@@ -389,6 +389,8 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
   // 后者是默认参考。但当前 UI 只有「0 = 关闭」这一种表达，且 0 会让
   // 含缓存列恒等于挂牌价（没有信息量），所以这里统一按 0.95 展示，
   // 并在界面注明「这是参考值，不改排序」。
+  // 这个值只是**先验兜底**：某条线路在评分里有真实缓存命中样本时，
+  // 用实测命中率（见下面 lineHitRate），两者在界面上分「实测 / 先验」标明。
   const rawHit = Number(settings?.blendCacheHitRate)
   const hitProvided = Number.isFinite(rawHit) && rawHit > 0
   const estimatedHitRate = hitProvided ? Math.min(rawHit, 1) : 0.95
@@ -428,10 +430,24 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
     const rawName = offer.modelKey || offer.upstreamName
     const key = modelIdentityKey(rawName, aliases) || rawName
     const price = resolveLinePrice(cost, ledger, settings?.blendInputWeight, fxRate)
+    // 含缓存估算价的命中率：这条线路有真实的缓存命中样本（评分里记过逐单
+    // 命中率）就用它；没有才退回上面的先验参考值。展示的百分比和折算用的
+    // 必须是同一个数——否则「写着 85% 却按 95% 算」又是一种两处口径。
+    const score = scoreMap?.get(offer.id) || null
+    const hasActualHit = Number.isFinite(score?.cacheHitRate)
+    const lineHitRate = hasActualHit ? Math.min(Math.max(score.cacheHitRate, 0), 1) : estimatedHitRate
     // 含缓存估算价：并排展示的第二列，不参与排序（理由见 priceWithCache 注释）
-    const withCache = priceWithCache(price, cost, offer, estimatedHitRate)
+    const withCache = priceWithCache(price, cost, offer, lineHitRate)
     if (!byModel.has(key)) byModel.set(key, [])
-    byModel.get(key).push({ offer, cost, ledger, price, withCache })
+    byModel.get(key).push({
+      offer,
+      cost,
+      ledger,
+      price,
+      withCache,
+      cacheHitRate: lineHitRate,
+      cacheHitSource: hasActualHit ? 'actual' : 'prior',
+    })
   }
 
   const boards = []
@@ -599,6 +615,10 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
             priceWithCache: r.withCache?.price ?? null,
             cachePriceBasis: r.withCache?.basis ?? null,
             cachePriceNote: r.withCache?.note ?? null,
+            // 含缓存估算用的命中率与来源：prior（先验参考值）/ actual（真实样本）。
+            // 界面要把来源写出来——先验不能冒充实测。
+            cacheHitRate: r.cacheHitRate ?? null,
+            cacheHitSource: r.cacheHitSource ?? null,
             ledgerTokens: r.price?.ledger?.tokens ?? null,
             ledgerDays: r.price?.ledger?.days ?? null,
             ledgerThin: r.price?.ledger?.thin ?? null,

@@ -7048,8 +7048,6 @@ let pbCompareOpen = false
 
 let priceBoardLoading = null
 let priceBoardError = null
-/** 展开过明细的模型（记 modelKey），轮询重绘后保持展开 */
-const priceBoardExpanded = new Set()
 /**
  * 选中的厂牌（多选筛选）。**空集合 = 全部显示**。
  *
@@ -7092,38 +7090,6 @@ async function loadPriceBoard({ force = false } = {}) {
     }
   })()
   return priceBoardLoading
-}
-
-/**
- * 一行里那句「便宜多少」。
- *
- * 只有一个站供货时**不写 0%**：0 会被读成「打平」，而真相是「没得比」。
- * 这是本页最容易出错的语义，所以判定只在这里写一次。
- */
-function priceBoardLeadText(board) {
-  if (!board.comparable) {
-    return `<span class="pb-lead none">只有一家供货</span>`
-  }
-  const pct = board.leadPct
-  // 领先幅度分档只影响颜色深浅，不改文案口径
-  const tone = pct !== null && pct >= 20 ? 'big' : pct !== null && pct >= 5 ? 'mid' : 'small'
-  const pctText = pct === null ? '—' : `${pct}%`
-  // 折叠态只给百分比：一行里再塞绝对值会挤掉模型名。绝对值在展开的线路表里
-  // 能自己看出来（第一名和后面的价差），不需要在摘要行重复一遍。
-  const absTip = t('比第二名便宜 {pct}，每百万 token 省 {abs}', {
-    pct: pctText,
-    abs: priceText(board.leadAbsCny),
-  })
-  return `<span class="pb-lead ${tone}" title="${esc(absTip)}">-<b>${esc(pctText)}</b></span>`
-}
-
-/** 实测情况：只陈述「测过几次」，不下「可信/可疑」的判定——那是探针页的结论 */
-function priceBoardEvidenceHtml(evidence) {
-  if (!evidence || evidence.samples === 0) {
-    return `<span class="pb-evidence none" title="${esc(t('这条供给还没有任何探针或真实流量证据，价格是站方标价'))}">${t('未实测')}</span>`
-  }
-  const tip = t('探针 {p} 次 · 真实流量 {t} 次', { p: evidence.probeSamples, t: evidence.trafficSamples })
-  return `<span class="pb-evidence has" title="${esc(tip)}">${esc(evidence.label)}</span>`
 }
 
 /**
@@ -7179,86 +7145,76 @@ function priceBoardFilteredBoards(boards) {
   return boards.filter((board) => priceBoardVendorPicked.has(priceBoardVendorOf(board)))
 }
 
-/** 展开后的「全部线路」表：站 / 分组 / 价格 / 输入 / 输出 / 实测 */
 /**
- * 含缓存价这一列的渲染，以及「缓存价从哪来」的标记。
+ * 展开后的「全部线路」表：一行一条线路（站 × 分组），按价格升序。
  *
- * 四种来源必须分开显示——前两种是确定的，后两种是「不知道」，混在一起
- * 会让用户以为「这家缓存贵」，实际只是站点没公布或压根没有价格接口。
+ * 版式（2026-12-13，照朋友那版重做）：标准表格，首行淡绿高亮 = 最便宜，
+ * 列依次是 站点 / 上游模型名 / 缓存 / 分组 / 输入价 / 输出价 / 倍率 /
+ * 标价折算 / 实测成本 / 价差。价格列全部右对齐、等宽数字。
  *
- *   site-reported  站点报了缓存单价        → 正常显示
- *   explicit-zero  站点明确报 0（真免费）    → 显示实际估算值，标「无缓存费」
- *   site-silent    站点接口通了但没这字段    → 显示挂牌价，标「未公布」
- *   no-source      站点没有价格接口         → 显示挂牌价，标「无接口」
+ * 「实测成本」= 按这条线路自己的缓存命中率折算后的成本，**只做参考，不参与排序**。
+ * 命中率有真实样本就用实测，没有才用先验参考值——来源必须写在单元格里，
+ * 先验不能冒充实测。
  */
-const cacheCellHtml = (line) => {
-  const basis = line.cachePriceBasis
-  const est = line.priceWithCache
-  const plain = line.blendedCnyPerMtok
-  if (est === null || est === undefined) return `<span style="color:var(--faint)">—</span>`
-  const pct = plain > 0 ? Math.round((1 - est / plain) * 100) : null
-  const badge = (() => {
-    if (basis === 'explicit-zero') {
-      return `<span class="badge ok" title="${esc(t('站点明确无缓存费：命中缓存的 token 不收费'))}">${t('无缓存费')}</span>`
-    }
-    if (basis === 'site-silent') {
-      return `<span class="badge" style="opacity:.6" title="${esc(t('站点价格接口没有缓存单价字段。这里按输入价算——不是「缓存贵」，是「不知道」'))}">${t('未公布')}</span>`
-    }
-    if (basis === 'no-source') {
-      return `<span class="badge" style="opacity:.6" title="${esc(t('该站没有价格接口（实测 rapid / 秋 的 /api/pricing 全 404）。缓存价只能靠账单校准或手填'))}">${t('无接口')}</span>`
-    }
-    if (basis === 'site-reported') {
-      return `<span class="badge ok" style="opacity:.75" title="${esc(t('站点公布了缓存单价，这一列是按 95% 命中的估算'))}">${t('已公布')}</span>`
-    }
-    return ''
-  })()
-  const delta = pct !== null && Math.abs(pct) >= 2
-    ? `<span class="pb-l-delta">${pct > 0 ? `-${pct}%` : `+${-pct}%`}</span>`
-    : ''
-  return `${priceText(est)}${delta}<div class="cell-subline">${badge}</div>`
-}
-
 function priceBoardLinesHtml(board) {
   const lines = board.allLines || []
   if (lines.length === 0) return ''
   const cheapestPrice = lines[0].blendedCnyPerMtok
   const rows = lines
     .map((line, i) => {
-      // 差距表达：3 倍以内给百分比，超过 3 倍改说倍数。
-      // 实测 deepseek-4-pro 最低线 $0.056、最贵线 $1.13，百分比是 +1920%——
-      // 数学没错，但没人能读；说「贵 20 倍」一眼就懂。
-      let delta = null
-      if (cheapestPrice > 0 && line.blendedCnyPerMtok > cheapestPrice) {
-        const times = line.blendedCnyPerMtok / cheapestPrice
-        delta = times >= 3 ? t('贵 {n} 倍', { n: Math.round(times) }) : t('+{p}%', { p: Math.round((times - 1) * 100) })
-      }
-      return `<tr class="${i === 0 ? 'pb-line-best' : ''}">
-        <td class="pb-l-rank">${i + 1}</td>
-        <td class="pb-l-site">${esc(line.providerName || '—')}</td>
-        <td class="pb-l-group">${esc(line.group || t('默认'))}</td>
-        <td class="pb-l-price">${priceText(line.blendedCnyPerMtok)}${
-          delta === null ? '' : `<span class="pb-l-delta">${esc(delta)}</span>`
+      const isCheapest = i === 0
+      // 价差照朋友那版一律给百分比（不换「N 倍」的说法），和手动对比面板的
+      // 「贵 N 倍」口径分开：这里只求一眼扫出各条线的相对价位。
+      const deltaPct =
+        cheapestPrice > 0 ? Math.round((line.blendedCnyPerMtok / cheapestPrice - 1) * 100) : null
+      const delta = deltaPct === null ? '' : `${deltaPct > 0 ? '+' : ''}${deltaPct}%`
+      // 缓存命中率：实测（这条线路记过逐单命中率）或先验（没样本时的参考值）
+      const hitPct = Number.isFinite(line.cacheHitRate) ? Math.round(line.cacheHitRate * 100) : null
+      const hitSource =
+        line.cacheHitSource === 'prior'
+          ? t('先验')
+          : line.cacheHitSource === 'probe'
+            ? t('探针')
+            : t('实测')
+      const hitTitle =
+        line.cacheHitSource === 'prior'
+          ? t('这条线路还没有缓存命中样本，按先验参考值折算——不是实测，别当准数')
+          : t('命中率来自这条线路的逐单记账与探针样本')
+      const groupCell = line.group
+        ? `<span class="group-chip-cell">${groupChipHtml(line.providerId, line.group)}</span>`
+        : `<span style="color:var(--faint)" title="${esc(t('该行的 Key 没有分组'))}">${t('默认')}</span>`
+      const withCache = Number.isFinite(line.priceWithCache) ? priceText(line.priceWithCache) : '—'
+      return `<tr class="${isCheapest ? 'cheapest' : ''}">
+        <td>${esc(line.providerName || '—')}</td>
+        <td class="mono">${esc(line.upstreamName || line.modelKey || '—')}</td>
+        <td class="num sub-cell">${hitPct === null ? '—' : `<span title="${esc(hitTitle)}">${hitPct}%</span>`}</td>
+        <td class="pb-l-group">${groupCell}</td>
+        <td class="num">${priceText(line.inCnyPerMtok)}</td>
+        <td class="num">${priceText(line.outCnyPerMtok)}</td>
+        <td class="num">${line.ratio === null || line.ratio === undefined ? '—' : esc(line.ratio)}</td>
+        <td class="num">${priceText(line.blendedCnyPerMtok)}</td>
+        <td class="num">${withCache}${
+          hitPct === null ? '' : `<div class="sub" title="${esc(hitTitle)}">${hitPct}% ${hitSource}</div>`
         }</td>
-        <td class="pb-l-io">${priceText(line.inCnyPerMtok)} / ${priceText(line.outCnyPerMtok)}</td>
-        <td class="pb-l-cache">${cacheCellHtml(line)}</td>
-        <td class="pb-l-ev">${priceBoardEvidenceHtml(line.evidence)}</td>
+        <td class="num">${isCheapest ? `<span class="badge ok">${t('最便宜')}</span>` : esc(delta)}</td>
       </tr>`
     })
     .join('')
-  return `<div class="pb-lines">
-    <table class="pb-lines-table">
+  return `<table class="pricing-table">
       <thead><tr>
-        <th class="pb-l-rank"></th>
         <th>${t('站点')}</th>
+        <th>${t('上游模型名')}</th>
+        <th class="num" title="${esc(t('按逐单记账加权的缓存命中率；没有样本时用先验参考值'))}">${t('缓存')}</th>
         <th>${t('分组')}</th>
-        <th class="pb-l-price">${t('混合价')}</th>
-        <th class="pb-l-io">${t('输入 / 输出')}</th>
-        <th class="pb-l-cache" title="${esc(t('按 95% 缓存命中估算的混合价；只做参考，不参与排序'))}">${t('含缓存')}</th>
-        <th class="pb-l-ev">${t('实测')}</th>
+        <th class="num">${t('输入价')}</th>
+        <th class="num">${t('输出价')}</th>
+        <th class="num" title="${esc(t('站点自己标的分组倍率；空值=按站点申报的单价直接算'))}">${t('倍率')}</th>
+        <th class="num" title="${esc(t('按输入/输出权重折算的混合价，就是这一轮的排序口径'))}">${t('标价折算')}<div class="sub">${t('{sym}/M', { sym: priceSym() })}</div></th>
+        <th class="num" title="${esc(t('按这条线路自己的缓存命中率折算后的成本；只做参考，不参与排序'))}">${t('实测成本')}<div class="sub">${t('{sym}/M · 含缓存', { sym: priceSym() })}</div></th>
+        <th class="num">${t('价差')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
-    </table>
-  </div>`
+    </table>`
 }
 
 /**
@@ -7419,44 +7375,31 @@ function renderPriceBoard() {
       ${picked.size > 0 ? `<button class="ghost tiny pb-filter-clear" data-act="clear-price-board-vendor">${t('清除筛选')}</button>` : ''}
     </div>`
 
-  // 按厂牌分节展示（不是平铺）：选中的厂牌各一节，节内是紧凑模型行。
-  // 只画被选中的那些节——这就是「点哪个出哪个」。
-  const sections = groups
+  // 模型表格（照朋友那版）：一个模型一张标准表格卡（table-wrap + group-head），
+  // 表格默认铺开、点标题前的箭头可收起——不再藏在「一行摘要」后面。
+  // 只画选中厂牌下的模型；厂牌筛选、统计范围、手动对比都是本页自己的功能。
+  const cards = groups
     .filter((group) => picked.size === 0 || picked.has(group.key))
-    .map((group) => {
-      const rows = group.items
-        .map((board) => {
-          const open = priceBoardExpanded.has(board.modelKey)
-          const cheap = board.cheapest
-          const lineCount = (board.allLines || []).length
-          return `
-          <div class="pb-row${open ? ' open' : ''}" data-model="${esc(board.modelKey)}">
-            <button class="pb-row-head" data-act="toggle-price-board" data-model="${esc(board.modelKey)}"
-              title="${esc(t('点开看这个模型的全部线路'))}">
-              <span class="pb-name">${esc(board.display || board.modelKey)}</span>
-              <span class="pb-where">${esc(cheap.providerName || '—')}${
-                cheap.group ? `<span class="pb-where-group">${esc(cheap.group)}</span>` : ''
-              }</span>
-              <span class="pb-price">${priceText(cheap.blendedCnyPerMtok)}</span>
-              <span class="pb-lead-cell">${priceBoardLeadText(board)}</span>
-              <span class="pb-ev-cell">${priceBoardEvidenceHtml(cheap.evidence)}</span>
-              <span class="pb-linecount">${lineCount > 1 ? t('{n} 条线', { n: lineCount }) : ''}</span>
-              <span class="pb-caret">${open ? '▾' : '▸'}</span>
-            </button>
-            ${open ? priceBoardLinesHtml(board) : ''}
-          </div>`
-        })
-        .join('')
+    .flatMap((group) => group.items)
+    .map((board) => {
+      const lines = board.allLines || []
+      const panelKey = `priceboard:${board.modelKey}`
+      const isCollapsed = collapsedPanels.has(panelKey)
+      // 「价差」= 同一模型最贵与最便宜线路的差幅（朋友那版标题行的写法）
+      const prices = lines.map((l) => l.blendedCnyPerMtok).filter((v) => Number.isFinite(v) && v > 0)
+      const spreadPct =
+        prices.length > 1 ? Math.round((Math.max(...prices) / Math.min(...prices) - 1) * 100) : null
       return `
-        <section class="pb-vendor">
-          <div class="pb-vendor-head">
-            <span class="badge ${group.chip || ''} pb-vendor-chip">${esc(group.label)}</span>
-            <span class="pb-vendor-count">${t('{n} 个模型', { n: group.items.length })}${
-              group.comparable ? ` · ${t('{n} 个可比', { n: group.comparable })}` : ''
-            }</span>
+        <div class="table-wrap">
+          <div class="group-head">
+            <button class="ghost tiny" data-act="toggle-panel" data-panel="${esc(panelKey)}"
+              title="${esc(t('收起 / 展开这个模型的表格'))}" aria-label="${esc(t('收起 / 展开这个模型的表格'))}">${isCollapsed ? '▸' : '▾'}</button>
+            <span class="model mono">${esc(board.display || board.modelKey)}</span>
+            ${spreadPct === null ? '' : `<span class="spread">${t('价差')} ${spreadPct}%</span>`}
+            <span class="count">${t('{n} 个站', { n: board.siteCount })} · ${t('{n} 条供给', { n: lines.length })}</span>
           </div>
-          <div class="pb-vendor-body">${rows}</div>
-        </section>`
+          ${isCollapsed ? '' : priceBoardLinesHtml(board)}
+        </div>`
     })
     .join('')
 
@@ -7469,9 +7412,9 @@ function renderPriceBoard() {
     <div class="pb-summary">${esc(summary?.text || '')}${picked.size > 0 ? ` · ${t('已筛 {n} 家', { n: picked.size })}` : ''}</div>
     ${priceBoardCompareHtml(priceBoardData, boards)}
     ${filterBar}
-    <div class="pb-vendors">${sections}${emptyFiltered}</div>
+    ${cards}${emptyFiltered}
     <div class="pb-foot">
-      ${t('价格是「每百万 token 混合价」（输入 {w}% / 输出 {r}%），按站方标价与倍率换算，与比价页同一套算法。点任意一行看这个模型的全部线路。', {
+      ${t('价格是「每百万 token 混合价」（输入 {w}% / 输出 {r}%），按站方标价与倍率换算。每个模型的表格默认展开，点标题前的箭头可收起。', {
         w: Math.round((Number(state.settings?.blendInputWeight) || 0.25) * 100),
         r: Math.round((1 - (Number(state.settings?.blendInputWeight) || 0.25)) * 100),
       })}
@@ -12377,7 +12320,9 @@ document.addEventListener('click', async (event) => {
     if (!key) return
     // 简洁版里同一颗按钮的方向是反的：记的是「点开了哪些」，不是「收起了哪些」。
     // 两套状态各存一份，切档位互不干扰。
-    if (decisionSimple()) {
+    // 比价页的模型表格不属于决策页档位，永远走 collapsedPanels——否则在默认的
+    // 简洁版下折叠会被记进 simpleExpanded，比价页那边永远收不起来。
+    if (decisionSimple() && !key.startsWith('priceboard:')) {
       if (simpleExpanded.has(key)) simpleExpanded.delete(key)
       else simpleExpanded.add(key)
     } else if (collapsedPanels.has(key)) collapsedPanels.delete(key)
@@ -12471,16 +12416,6 @@ document.addEventListener('click', async (event) => {
 
   if (action === 'clear-price-board-vendor') {
     priceBoardVendorPicked.clear()
-    renderPriceBoard()
-    translateDom($('#view-priceboard') || document.body)
-    return
-  }
-
-  if (action === 'toggle-price-board') {
-    const modelKey = actionButton.dataset.model
-    if (!modelKey) return
-    if (priceBoardExpanded.has(modelKey)) priceBoardExpanded.delete(modelKey)
-    else priceBoardExpanded.add(modelKey)
     renderPriceBoard()
     translateDom($('#view-priceboard') || document.body)
     return
