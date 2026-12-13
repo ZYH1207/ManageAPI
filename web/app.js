@@ -3683,10 +3683,24 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
 
         <div class="prov-detail" hidden>
         <div data-pane="keys">
+        ${
+          keys.length === 0
+            ? ''
+            : (() => {
+                const checked = keys.filter((k) => keyChecked.has(k.id)).length
+                return `<div class="key-bulkbar">
+                  <label class="hint"><input type="checkbox" data-key-check-all ${checked === keys.length ? 'checked' : ''} /> ${t('全选')}</label>
+                  <span class="hint" data-key-checked-count>${t('已选 {n} 把', { n: checked })}</span>
+                  <button class="ghost tiny" data-act="del-keys-selected" ${checked ? '' : 'disabled'}>${t('删除所选')}</button>
+                  <button class="ghost tiny danger" data-act="del-keys-all">${t('全部删除')}</button>
+                </div>`
+              })()
+        }
         <div class="keylist">
           ${keys.length === 0 ? '<div class="hint">还没有 Key，加一个才能拉模型。</div>' : keys.map((k) => {
             return `
             <div class="keyrow" data-credential="${esc(k.id)}">
+              <input type="checkbox" class="key-check" data-key-check="${esc(k.id)}" ${keyChecked.has(k.id) ? 'checked' : ''} aria-label="${esc(t('选中这把 Key'))}" />
               <span class="key-cdk">
                 <button class="tail key-reveal" data-act="reveal-key" data-credential="${esc(k.id)}"
                   title="${esc(t('点一下复制完整 Key（不在界面上明文显示）'))}">sk-••••${esc(k.tail || '????')}</button>
@@ -3802,8 +3816,18 @@ function syncActionsHtml() {
  * 分组胶囊按实际高度自动收放：放得下就全铺，放不下就把多出来的折进「还有 N 个」。
  * 依赖 DOM 布局（宽度定了才知道一行能放几个），所以必须在 innerHTML 之后跑。
  */
+// 字体晚到、窗口改宽、网格行高变化都会让第一次量出来的高度不准；
+// 折叠后再量一遍，避免胶囊被裁掉却没有「还有 N 个」入口。
+let groupChipsRefitTimer = null
+function refitGroupChipsSoon(root = document) {
+  clearTimeout(groupChipsRefitTimer)
+  groupChipsRefitTimer = setTimeout(() => fitGroupChips(root), 120)
+}
+
 function fitGroupChips(root) {
   for (const box of root.querySelectorAll('.prov-group-chips')) {
+    // 还没完成布局（display:none / 高度为 0）时不要下结论：等下一轮再量
+    if (!box.getClientRects().length || box.clientHeight === 0) continue
     const more = box.querySelector('.group-chip-more')
     const chips = [...box.querySelectorAll('.group-chip:not(.group-chip-more)')]
     if (!chips.length) continue
@@ -3841,6 +3865,17 @@ function fitGroupChips(root) {
   }
 }
 
+// 窗口宽度变化会改变胶囊换行；字体加载完也会改行高——两处都补一次量高。
+// 页面在后台/隐藏时首次量高会拿到 0，必须在重新可见/切回站点页时再量一次。
+window.addEventListener('resize', () => refitGroupChipsSoon())
+window.addEventListener('focus', () => refitGroupChipsSoon())
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refitGroupChipsSoon()
+})
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => refitGroupChipsSoon()).catch(() => {})
+}
+
 /** 只重画监控页里的站点卡（搜索、翻页时用，不重新拉数据） */
 function refreshSiteCards() {
   const host = $('#monitor-sites-host')
@@ -3848,6 +3883,7 @@ function refreshSiteCards() {
   host.innerHTML = providersHtml({ withForm: false, panel: syncPanelHtml(), actions: syncActionsHtml() })
   fitGroupChips(host)
   injectFeedCards(host)
+  refitGroupChipsSoon(host)
   bindSiteSearch()
   translateDom(host)
 }
@@ -5358,10 +5394,24 @@ function siteCatalogView() {
       bucket.groups.get(group).push(m)
       bucket.modelCount += 1
     }
-    const priceOf = (m) =>
-      m.billingMode && m.billingMode !== 'token'
-        ? `${m.callPrice === null || m.callPrice === undefined ? '—' : m.callPrice}/次`
-        : `${m.inPrice === null || m.inPrice === undefined ? '—' : m.inPrice} / ${m.outPrice === null || m.outPrice === undefined ? '—' : m.outPrice}`
+    // 站点标价的原样展示：数字收敛到 6 位小数，别把 0.7999999999999999 这种浮点尾巴带出来
+    const num = (v) => (v === null || v === undefined ? '—' : String(Math.round(Number(v) * 1e6) / 1e6))
+    const priceOf = (m) => {
+      if (m.billingMode && m.billingMode !== 'token') return `${num(m.callPrice)} / 次`
+      const parts = [`入 ${num(m.inPrice)}`, `出 ${num(m.outPrice)}`]
+      if (m.cacheReadPrice !== null && m.cacheReadPrice !== undefined) parts.push(`缓读 ${num(m.cacheReadPrice)}`)
+      if (m.cacheWritePrice !== null && m.cacheWritePrice !== undefined) parts.push(`缓写 ${num(m.cacheWritePrice)}`)
+      return `${parts.join(' · ')} /M`
+    }
+    // 平台和分组都用站点分组胶囊那套厂牌颜色，不再是整片白
+    const platformChip = (platform) => {
+      const key = String(platform || '').toLowerCase()
+      if (key === 'openai') return 'vchip-openai'
+      if (key === 'anthropic') return 'vchip-anthropic'
+      if (key === 'gemini' || key === 'google') return 'vchip-google'
+      if (['deepseek', 'kimi', 'moonshot', 'zhipu', 'glm', 'domestic', 'qwen', 'minimax', 'hunyuan', 'doubao', 'typesafe'].includes(key)) return 'vchip-cn'
+      return vendorChipClass(key) || 'vchip-mixed'
+    }
     const rows = [...platforms.entries()]
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
       .map(([platform, bucket]) => {
@@ -5379,11 +5429,11 @@ function siteCatalogView() {
             const items = list
               .slice()
               .sort((a, b) => String(a.name).localeCompare(String(b.name)))
-              .map((m) => `<div class="rate-model"><span class="mono">${esc(m.name)}</span><span class="grow"></span><span>${esc(priceOf(m))}</span></div>`)
+              .map((m) => `<div class="rate-model catalog-model"><span class="mono catalog-model-name">${esc(m.name)}</span><span class="grow"></span><span class="catalog-price">${esc(priceOf(m))}</span></div>`)
               .join('')
             return `<div class="catalog-group">
               <button type="button" class="catalog-group-head" data-act="catalog-toggle-group" data-platform="${esc(platform)}" data-group="${esc(group)}">
-                <b>${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
+                <b class="catalog-group-name group-chip ${groupChipOf(providerId, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
                 <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
                 <span class="pb-caret">${groupOpen ? '▾' : '▸'}</span>
               </button>
@@ -5392,7 +5442,7 @@ function siteCatalogView() {
           })
           .join('')
         return `<button class="rate-row${open ? ' open' : ''}" data-act="catalog-toggle-platform" data-platform="${esc(platform)}">
-            <span class="rate-name">${esc(platform)}</span>
+            <span class="rate-name"><span class="group-chip ${platformChip(platform)}">${esc(platform)}</span></span>
             <span class="badge">${t('{n} 个分组', { n: bucket.groups.size })}</span>
             <span class="badge">${t('{n} 个模型', { n: bucket.modelCount })}</span>
             <span class="grow"></span>
@@ -5422,7 +5472,7 @@ function siteCatalogView() {
     models: [],
     customBody: `
       <div class="gs-meta">
-        <span class="hint">${t('只读：按站点公布的价目表展示，按 平台 → 分组 → 模型 浏览；先点平台，再点分组。')}</span>
+        <span class="hint">${t('只读：按站点公布的价目表展示，平台 → 分组 → 模型；价格单位是站点标价 / 百万 token（缓读/缓写同），按次模型标 / 次。')}</span>
         <span class="grow"></span>
         <button class="ghost tiny" data-act="catalog-reload">${t('重新读取')}</button>
       </div>
@@ -6356,13 +6406,6 @@ function exposedModelKeys() {
   return (ex.rules || []).filter((r) => r && r.type === 'model').map((r) => r.modelKey)
 }
 
-function exposeStateText() {
-  const keys = exposedModelKeys()
-  const base = keys === null ? t('对外输出：全部放行') : t('对外输出：只放行 {n} 个模型', { n: keys.length })
-  const manual = Object.values(state.settings?.modelOverrides || {}).filter((v) => v === 'shown').length
-  return manual ? `${base} · ${t('手动放行 {n} 个', { n: manual })}` : base
-}
-// 分组名 → 该组下的模型身份键（渲染时登记，供「整组忽略 / 全部显示」用）
 let igGroupNames = new Map()
 // 左栏当前选中的模型组（重画面板后保持选中）
 let igSelected = null
@@ -6516,7 +6559,9 @@ function openIgnoredModels() {
       <input id="ig-search" class="search" type="search" placeholder="${t('搜索模型名…')}" value="${esc(ignoredQuery)}" />
       <input id="ig-glob" class="search" type="text" placeholder="${t('通配：qwen* 或 *-preview')}" value="${esc(igGlob)}" style="max-width:180px" />
       <button class="ghost tiny" data-ig-glob-run>${t('按此通配忽略')}</button>
-      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: shownRows.length })} · ${esc(exposeStateText())}</span>
+      <button class="ghost tiny" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}</button>
+      <span class="grow"></span>
+      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: shownRows.length })}</span>
     </div>
     <div class="toolbar" style="margin-bottom:4px;flex-wrap:wrap;gap:6px">
       ${['all', 'ignored', 'allowed']
@@ -6533,7 +6578,6 @@ function openIgnoredModels() {
       <button class="ghost tiny" data-ig-bulk-checked="ignore" ${igChecked.size ? '' : 'disabled'}>${t('忽略所选（{n}）', { n: igChecked.size })}</button>
       <button class="ghost tiny" data-ig-bulk-checked="show" ${igChecked.size ? '' : 'disabled'}>${t('恢复所选（{n}）', { n: igChecked.size })}</button>
       <button class="ghost tiny" data-act="ignore-all-models">${t('忽略全部')}</button>
-      <button class="ghost tiny" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}</button>
       <span class="grow"></span>
       <button class="ghost tiny" data-act="expose-reset">${t('恢复全部放行')}</button>
     </div>
@@ -6659,12 +6703,15 @@ async function ignoreAllModels() {
   if (!confirm(`将忽略全部 ${ids.length} 个模型。\n它们会退出比价、决策、探针和网关；之后可以逐个或整组恢复。继续？`)) return
   const current = new Set((state.settings?.ignoredModels || []).map(identityOf))
   for (const id of ids) current.add(id)
+  // 勾选可以压过忽略（「我单独勾的必须收到流量」），不清掉的话决策页会留下已勾选的那几条
+  const pinned = (state.decisions || []).filter((d) => d.pinnedOfferId).length
   try {
+    if (pinned > 0) await api('POST', '/api/decisions/clear-pins', {})
     state = await api('PATCH', '/api/settings', { ignoredModels: [...current], enforceIgnored: ids })
     igChecked = new Set()
     render()
     openIgnoredModels()
-    toast(`已忽略全部 ${ids.length} 个模型`)
+    toast(`已忽略全部 ${ids.length} 个模型${pinned ? `，并清除了 ${pinned} 个手动勾选` : ''}`)
   } catch (error) {
     toast(error.message || String(error), true)
   }
@@ -11388,6 +11435,7 @@ function renderMonitor() {
     sitesHost.innerHTML = providersHtml({ withForm: false, panel: syncPanel, actions: syncActions })
     injectFeedCards(sitesHost)
     fitGroupChips(sitesHost)
+    refitGroupChipsSoon(sitesHost)
   }
   bindSiteSearch()
   paintTopSpend()
@@ -11565,6 +11613,8 @@ const GROUP_CHIP_LIMIT = 6
 
 /** 哪几个站点卡已经被点开了全部分组（存 providerId）；不落库，刷新页面即复位 */
 const openGroupChips = new Set()
+/** 密钥面板里勾选的 Key id：批量删除用，重画面板后仍保留勾选 */
+const keyChecked = new Set()
 
 /** 免费页当前栏：'relay'（中转站免费模型）| 'platform'（平台积分） */
 let freePane = 'relay'
@@ -11714,8 +11764,23 @@ function setTab(name) {
     routeViewMod.routeDisconnect()
   }
 
-  // 监控数据比 state 重，按需拉：第一次进这个页才请求
-  if (name === 'monitor' && !monitorData) void loadMonitor(monitorDays)
+  // 监控数据比 state 重，按需拉：第一次进这个页才请求。
+  // 切回站点页时补一次胶囊量高：首次 render 发生在这个 view 还 hidden 的时候，
+  // 量出来是 0，胶囊会暂时被 90px 窗口裁掉、没有「还有 N 个」，等下一次重绘才恢复。
+  if (name === 'monitor') {
+    // 先同步量一次（此时 view 已取消 hidden），再补一次防字体/布局晚到
+    const chipsHost = $('#monitor-sites-host')
+    if (chipsHost) fitGroupChips(chipsHost)
+    refitGroupChipsSoon(chipsHost || document)
+    if (!monitorData) void loadMonitor(monitorDays)
+  }
+  // 数据比价：首次 render() 时这个 view 还是 hidden，数据到了也不会重画自己，
+  // 于是切进来会一直停在「正在统计…」等下一轮 15 秒轮询。进页就重画一次。
+  if (name === 'priceboard') {
+    renderPriceBoard()
+    translateDom($('#view-priceboard') || document.body)
+    void ensurePriceBoard()
+  }
   // 诊断系统页按需拉：结论、账本、故障上报、空回合守卫四份数据
   if (name === 'diagnosis') {
     void loadDiagnosis()
@@ -13124,9 +13189,30 @@ if (chartSiteBtn) {
     const inModal = Boolean(actionButton.closest('#prov-modal-body'))
     await withBusy(actionButton, async () => {
       state = await api('DELETE', `/api/credentials/${credentialId}`)
+      keyChecked.delete(credentialId)
       render()
       if (inModal) reopenProvPanel(actionButton, 'keys')
       toast('Key 已删除')
+    })
+    return
+  }
+
+  if (action === 'del-keys-selected' || action === 'del-keys-all') {
+    const pane = actionButton.closest('[data-pane="keys"]')
+    if (!pane) return
+    const allIds = [...pane.querySelectorAll('[data-credential]')].map((row) => row.dataset.credential)
+    const ids = action === 'del-keys-all' ? allIds : allIds.filter((id) => keyChecked.has(id))
+    if (!ids.length) return
+    if (!confirm(action === 'del-keys-all'
+      ? `删除这个站点下的全部 ${ids.length} 把 Key？`
+      : `删除选中的 ${ids.length} 把 Key？`)) return
+    const inModal = Boolean(actionButton.closest('#prov-modal-body'))
+    await withBusy(actionButton, async () => {
+      for (const id of ids) state = await api('DELETE', `/api/credentials/${id}`)
+      ids.forEach((id) => keyChecked.delete(id))
+      render()
+      if (inModal) reopenProvPanel(actionButton, 'keys')
+      toast(`已删除 ${ids.length} 把 Key`)
     })
     return
   }
@@ -15232,6 +15318,31 @@ document.addEventListener('click', (event) => {
     return
   }
 }, true)
+
+// 密钥面板：勾选 / 全选，就地更新计数与按钮可用态
+document.addEventListener('change', (event) => {
+  const allBox = event.target.closest?.('[data-key-check-all]')
+  const box = event.target.closest?.('[data-key-check]')
+  if (!allBox && !box) return
+  const pane = event.target.closest('[data-pane="keys"]')
+  if (!pane) return
+  if (allBox) {
+    pane.querySelectorAll('[data-key-check]').forEach((rowBox) => {
+      rowBox.checked = allBox.checked
+      if (allBox.checked) keyChecked.add(rowBox.dataset.keyCheck)
+      else keyChecked.delete(rowBox.dataset.keyCheck)
+    })
+  } else if (box.checked) keyChecked.add(box.dataset.keyCheck)
+  else keyChecked.delete(box.dataset.keyCheck)
+  const ids = [...pane.querySelectorAll('[data-key-check]')].map((rowBox) => rowBox.dataset.keyCheck)
+  const n = ids.filter((id) => keyChecked.has(id)).length
+  const counter = pane.querySelector('[data-key-checked-count]')
+  if (counter) counter.textContent = t('已选 {n} 把', { n })
+  const checkAll = pane.querySelector('[data-key-check-all]')
+  if (checkAll) checkAll.checked = n > 0 && n === ids.length
+  const del = pane.querySelector('[data-act="del-keys-selected"]')
+  if (del) del.disabled = n === 0
+})
 
 // 勾选框：变化时记住，并就地更新「已勾选 N / 按钮可用态」，不重画整块（免得滚动位置乱跳）
 document.addEventListener('change', (event) => {

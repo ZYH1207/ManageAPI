@@ -445,6 +445,17 @@ input:focus, select:focus {
 .rate-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rate-kv { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .catalog-vendor-body { padding: 4px 10px 10px 22px; border-bottom: 1px solid var(--divider); }
+/* 站点定价：平台/分组沿用厂牌胶囊配色，模型行给完整单价（入/出/缓存读写） */
+.catalog-group-name {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 1px 6px; border: 1px solid transparent; border-radius: 6px;
+  font-size: 12px; font-weight: 500; line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.catalog-group-name[class*='vchip-'] { background: var(--g-bg); color: var(--g-fg); border-color: var(--g-ring); }
+.catalog-model { align-items: flex-start; gap: 10px; }
+.catalog-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-price { flex: none; margin-left: auto; text-align: right; color: var(--faint); font-size: 11px; line-height: 1.6; }
 .catalog-group { margin-top: 8px; }
 .catalog-group-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
@@ -456,6 +467,14 @@ input:focus, select:focus {
 .rate-models { padding: 4px 10px 10px 26px; border-bottom: 1px solid var(--divider); }
 .rate-model { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 12px; color: var(--muted); }
 
+/* 「全部 / 只看已忽略 / 只看已放行」的当前选中态：常规分段按钮的阴影 + 主色，
+   否则点完筛选看不出自己在哪一档，以为没反应 */
+.toolbar button[data-ig-filter].is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent), 0 1px 2px rgba(0, 0, 0, 0.08);
+}
 .gs-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .gs-meta .hint { margin: 0; font-size: 11px; }
 /* Key 弹窗顶部那组「总 / 忽略 / 可用」：和免费池的分段控件同一款式 */
@@ -2026,6 +2045,11 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 
 /* -------------------------------------------------------------- key list */
 .keylist { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
+/* 密钥批量操作：全选 / 删除所选 / 全部删除 */
+.key-bulkbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 4px; }
+.key-bulkbar .hint { margin: 0; }
+.key-bulkbar label.hint { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.keyrow .key-check { flex: none; width: 13px; height: 13px; margin: 0; }
 .keyrow {
   display: flex; align-items: center; gap: 10px;
   padding: 6px 0;

@@ -546,7 +546,7 @@ try {
         else { failed += 1; console.log(`  ✗ tier4 ${label}: 期望 ${expect} 得到 ${got.tier4}`) }
       }
       t('silent(refresh ok)', { kind: 'sub2api', refreshTokenEnc: 'x' }, { refresh: 'ok' }, 'auto', 'silent')
-      t('background(turnstile)', { kind: 'sub2api', loginCred: 'x', browserLogin: { captchaType: 'turnstile' } }, { browser: 'found-valid' }, 'manual', 'background')
+      t('background(turnstile)', { kind: 'sub2api', loginCred: 'x', refreshTokenEnc: 'x', browserLogin: { captchaType: 'turnstile' } }, { refresh: 'ok' }, 'manual', 'background')
       t('assisted(image)', { kind: 'sub2api', refreshTokenEnc: 'x', browserLogin: { captchaType: 'image' } }, { refresh: 'ok' }, 'manual', 'assisted')
       t('manual(无凭据)', {}, {}, 'manual', 'manual')
       // 用户手动标注 captchaKind 优先于自动探测的 browserLogin.captchaType

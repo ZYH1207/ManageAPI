@@ -3803,6 +3803,19 @@ route('POST', /^\/api\/decisions\/([^/]+)\/pick$/, async (ctx) => {
 })
 
 /**
+ * 清空所有手动勾选。
+ *
+ * 勾选按设计可以压过忽略（用户定过：「我单独勾的必须收到流量」），所以
+ * 「忽略全部」如果不先清勾选，决策页会留下已勾选的那几条，看起来像忽略没生效。
+ */
+route('POST', /^\/api\/decisions\/clear-pins$/, async () => {
+  await store.mutate((db) => {
+    if (db.pinnedOffer) delete db.pinnedOffer
+  })
+  return buildState()
+})
+
+/**
  * 比价分组的手动拖拽顺序：用户拖完的整表顺序落库（身份键数组）。
  * 只存这个数组本身，不改任何价格/评分口径；没拖过的键跟在后面按默认顺序。
  */

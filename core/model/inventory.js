@@ -3497,22 +3497,34 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   const hardCaptcha = hardCaptchaTypes.includes(kind)
     || (Boolean(provider && provider.tokenCaptchaAt) && !softCaptchaTypes.includes(kind))
   const softCaptcha = softCaptchaTypes.includes(kind)
-  // 令牌已被站点作废时，probe 里「refresh 曾 ok」是旧证据，不算「现在能自续」。
-  const tokenDead = Boolean(provider && provider.tokenStatus === 'invalid')
-  const refreshOk = !tokenDead && (ev.refresh === 'ok' || (legacyTier === 'auto' && !hardCaptcha))
+  // 令牌过期 / 被站点作废后，旧 probe 里的「refresh 曾 ok」不再算数：
+  // 完全自动的口径是「现在这条链就能自己跑」，不是「以前跑通过一次」。
+  const expiresRaw = provider && provider.adminTokenExpiresAt
+  const expiresAt = expiresRaw ? Date.parse(expiresRaw) : NaN
+  const expired = Number.isFinite(expiresAt) && expiresAt <= Date.now()
+  const tokenDead = Boolean(provider && provider.tokenStatus === 'invalid') || expired
+  // 最近一次续期链的结果是「全链验证」的直接证据；链刚失败就不能再标完全自动，
+  // 哪怕旧 probe 记过 refresh ok（格子云就是拿旧证据盖住了过期与登录失败）。
+  const chain = provider && provider.renewChain
+  const chainFailed = Boolean(chain && chain.final === 'failed')
+  const chainOk = Boolean(chain && chain.final === 'renewed')
+  const renewError = String((provider && provider.tokenRenewError) || '').trim()
+  const refreshOk = !tokenDead && !renewError && ev.refresh === 'ok'
+  const loginOk = !tokenDead && !renewError && ev.login === 'ok'
+  const verified = !chainFailed && (refreshOk || loginOk || (chainOk && !tokenDead))
   const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
-  if (noCreds && !refreshOk && !kind) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
-  if (refreshOk && !hardCaptcha && !softCaptcha) return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
+  // 已经过期/失效：以前验证得多好都不叫完全自动，先让用户确认一次
+  if (tokenDead) {
+    return { tier4: 'manual', reason4: '令牌已过期或失效，续期链还没接上，需要你确认一次' }
+  }
+  if (noCreds && !verified) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
+  // 有凭据 ≠ 跑通：没实测过的账号密码不能标完全自动
+  if (!verified) return { tier4: 'assisted', reason4: '有凭据但还没实测跑通，先跑一次续期链验证' }
+  if (hardCaptcha) return { tier4: 'assisted', reason4: '现在能自续；refresh 失效那天需要你过一次验证码' }
   if (softCaptcha || declared === 'turnstile' || declared === 'none' || detected === 'none') {
     return { tier4: 'background', reason4: '到期后台自己重登一次，你无感' }
   }
-  if (!tokenDead && (refreshOk || legacyTier === 'auto' || legacyTier === 'conditional')) {
-    return { tier4: 'assisted', reason4: '现在靠 refresh 自续；refresh 失效那天需要你过一次验证码' }
-  }
-  if (tokenDead && kind) {
-    return { tier4: 'manual', reason4: '令牌已失效，且登录需要人机验证，得你手动重登一次' }
-  }
-  return { tier4: 'manual', reason4: '既没有可用 refresh，也没有能自动完成的登录路径' }
+  return { tier4: 'silent', reason4: '凭据实测可用，到期会自己续，不需要你' }
 }
 
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */

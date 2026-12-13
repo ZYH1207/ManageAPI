@@ -782,7 +782,9 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(sigSrc.includes('tokenStatus'), '余额判据含 tokenStatus（令牌恢复也算已更新）')
 
   // ④ visibilitychange：关掉自动刷新时，刚登录过（5 分钟内）也补刷
-  const iVis = app.indexOf("document.addEventListener('visibilitychange'")
+  // 页面里有两处 visibilitychange：分组胶囊量高（靠前）与登录补刷（靠后）。
+  // 这里要验的是登录补刷那一处，取最后一次出现。
+  const iVis = app.lastIndexOf("document.addEventListener('visibilitychange'")
   const visSrc = app.slice(iVis, iVis + 500)
   ok(visSrc.includes('lastLoginSuccessAt.values()') && visSrc.includes('5 * 60 * 1000'),
     '切回页面时：5 分钟内登录过就补一次静默刷新（关掉自动刷新也生效）')
@@ -992,8 +994,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('data-ig-glob-run') && app.includes('按此通配忽略'), '有通配输入与「按此通配忽略」按钮')
   ok(app.includes("data-ig-filter=\"ignored\"") || app.includes("'只看已忽略'"), '有「只看已忽略」筛选')
   ok(app.includes("'只看已放行'"), '有「只看已放行」筛选')
-  ok(app.includes('function exposedModelKeys()') && app.includes('对外输出：只放行') && app.includes('对外输出：全部放行'),
-    '面板显示当前是「全部放行」还是「只放行 N 个」')
+  ok(app.includes('function exposedModelKeys()') && !app.includes('exposeStateText'),
+    '面板头不再重复显示「对外输出：全部放行」（用户要求删掉）')
   ok(/const hitFilter =[\s\S]{0,220}igFilter === 'ignored'/.test(app), '筛选与搜索叠加（hitSearch && hitFilter）')
 }
 
