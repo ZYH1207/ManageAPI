@@ -1268,9 +1268,21 @@ export function normalizeGatewayModelAccess(value) {
     if (input.length > 2000) throw new Error(`${label}最多选择 2000 项`)
     return [...new Set(input.map((item) => String(item).trim()).filter(Boolean))]
   }
+  // scopes：行级范围（站点 + 分组 + 模型）。同一模型名在不同分组下是两个独立入口，
+  // 只按名字存会让「勾这个分组的 gpt-x」把别的分组的同名模型一起放行——用户实测踩到。
+  const scopes = Array.isArray(value.scopes)
+    ? value.scopes
+        .map((item) => ({
+          providerId: String(item?.providerId || '').trim(),
+          group: String(item?.group ?? '').trim(),
+          model: String(item?.model || '').trim(),
+        }))
+        .filter((item) => item.providerId && item.model)
+    : []
   return {
     enabled: value.enabled === true,
     models: strings(value.models || [], '模型'),
+    scopes: scopes.slice(0, 2000),
   }
 }
 
@@ -1284,7 +1296,17 @@ export function gatewayOffersForKey(offers, access, modelIds, aliases = null) {
   const offerModelId = (offer) => modelIdentityKey(offer.modelKey || offer.upstreamName, aliases)
   const decisionOffers = (offers || []).filter((offer) => eligible.has(offerModelId(offer)))
   const models = new Set(access.models || [])
-  return decisionOffers.filter((offer) => models.has(offerModelId(offer)))
+  // 行级范围：站点 + 分组 + 模型。命中任意一条即放行——
+  // 这样「只勾某个分组的 gpt-x」不会连累同名模型在别的分组里一起放行。
+  const scopes = Array.isArray(access.scopes) ? access.scopes : []
+  const hitScope = (offer) =>
+    scopes.some(
+      (scope) =>
+        scope.providerId === offer.providerId &&
+        String(scope.group || '') === String(offer.group || '') &&
+        scope.model === offerModelId(offer),
+    )
+  return decisionOffers.filter((offer) => models.has(offerModelId(offer)) || hitScope(offer))
 }
 
 export async function deleteGatewayKey(id) {
@@ -1415,7 +1437,13 @@ export function filterOffersByExpose(offers, expose, {
       if (!key) continue
       const access = key.modelAccess
       if (!access || access.enabled !== true) { keyAll = true; validMatcher = true }
-      else for (const model of Array.isArray(access.models) ? access.models : []) keyModels.add(identity(model))
+      else {
+        for (const model of Array.isArray(access.models) ? access.models : []) keyModels.add(identity(model))
+        // 行级范围同样并进「这把 Key 允许的模型」集合（只用于 /v1/models 展示）
+        for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
+          if (scope?.model) keyModels.add(identity(scope.model))
+        }
+      }
       if (keyModels.size > 0) validMatcher = true
     }
   }

@@ -1105,9 +1105,9 @@
           </div>
           <div class="hint" id="capture-login-status" role="status" hidden></div>
           <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
-          <div id="captcha-kind-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px">
-            <label style="margin:0;display:flex;align-items:center;gap:8px">验证码类型
-              <select id="captcha-kind-select" name="captchaKind" style="min-width:220px">
+          <div id="captcha-kind-row" style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;border-top:1px solid var(--line);padding-top:10px">
+            <label style="margin:0;display:flex;flex-direction:row;align-items:center;gap:6px;flex:none;white-space:nowrap">验证码类型
+              <select id="captcha-kind-select" name="captchaKind" style="width:150px;min-width:0">
                 <option value="">自动探测（默认）</option>
                 <option value="none">没有验证码</option>
                 <option value="turnstile">等待即可自动过（Cloudflare Turnstile）</option>
@@ -1116,7 +1116,7 @@
                 <option value="altcha">ALTCHA 计算（可自算）</option>
               </select>
             </label>
-            <span class="hint" id="captcha-kind-hint" style="margin:0"></span>
+            <span class="hint" id="captcha-kind-hint" style="margin:0;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>

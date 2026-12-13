@@ -3418,10 +3418,16 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
     const hasQuota = typeof p.quotaRemaining === 'number'
     // 余额是站点级「额度数值」，折真实人民币只乘站点单价（充值汇率），不乘市场汇率
     const quota = hasQuota ? p.quotaRemaining * siteUnitCny(p) : 0
-    const balanceError = p.balanceSyncError || (p.tokenStatus === 'invalid'
-      ? '后台令牌已失效，余额可能停留在上次记录；请重新登录或更换令牌后同步。' : '')
+    const tokenDead = p.tokenStatus === 'invalid'
+    const balanceError = p.balanceSyncError || tokenDead
     const balanceNotice = balanceError
-      ? `<p class="hint" data-balance-error style="color:var(--warn);margin:8px 0" role="status">${esc(hasQuota ? '余额未更新，当前显示上次记录。' : '余额未读取。')}${esc(balanceError)}${p.quotaUpdatedAt ? ` 上次成功：${esc(fmtDateTime(p.quotaUpdatedAt))}` : ''}</p>` : ''
+      ? `<p class="hint" data-balance-error style="color:var(--warn);margin:8px 0" role="status"
+        title="${esc([
+          hasQuota ? '当前显示上次记录' : '余额未读取',
+          p.balanceSyncError || (tokenDead ? '后台令牌已失效' : ''),
+          p.quotaUpdatedAt ? `上次成功：${fmtDateTime(p.quotaUpdatedAt)}` : '',
+        ].filter(Boolean).join('；'))}"
+      >${esc(tokenDead ? '登录令牌已失效' : '余额未更新')}</p>` : ''
 
     // 中转站的倍率按「分组」定，不是按模型——所以按分组给一个批量入口。
     // 倍率归并结果（统一/混合/站点值）算一次，分组胶囊与「分组倍率」弹窗共用，两边口径一致。
@@ -3449,10 +3455,11 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         chipClass: groupChipOf(p.id, groupName),
       }]
     }))
-    // 分组胶囊一屏只放前 GROUP_CHIP_LIMIT 个：分组动辄十几个，全铺开会把站点卡撑到两屏高。
-    // 剩下的折成「还有 N 个」按钮，点开看全部——之前它是死文字，多出来的分组在界面上等于不存在。
+    // 分组胶囊按卡片可用高度自动收放：放得下就全铺，放不下就折成「还有 N 个」。
+    // 固定 3 行高度（见 .prov-group-chips 的 max-height），下面的 6 个操作按钮
+    // 永远贴在卡片底部，不再被分组数量把位置顶来顶去。
     const chipsOpen = openGroupChips.has(p.id)
-    const chipsShown = chipsOpen ? groupNames : groupNames.slice(0, GROUP_CHIP_LIMIT)
+    const chipsShown = groupNames
     const chipOf = (g) => {
       const st = groupStats.get(g) || {}
       // 倍率统一才敢标（混合分组标「混合」，未填只显示名字）——数字色是折扣语义
@@ -3477,17 +3484,12 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           : ''
       }</span>`
     }
-    const hiddenGroupCount = groupNames.length - chipsShown.length
-    // 展开后给一个「收起」，否则点开就回不去了（折叠状态不落库，刷新页面自然复位）
-    const moreChipHtml = hiddenGroupCount > 0
+    // 数量和是否显示由渲染后的 fitGroupChips 按实际高度算（这里先放一个占位）
+    const moreChipHtml = groupNames.length
       ? `<button class="group-chip group-chip-more" data-act="toggle-group-chips" data-provider="${esc(p.id)}" title="${esc(
-          t('点开看全部 {n} 个分组', { n: groupNames.length }),
-        )}">${t('还有 {n} 个', { n: hiddenGroupCount })}</button>`
-      : chipsOpen && groupNames.length > GROUP_CHIP_LIMIT
-        ? `<button class="group-chip group-chip-more" data-act="toggle-group-chips" data-provider="${esc(p.id)}" title="${esc(
-            t('收起，只显示前 {n} 个', { n: GROUP_CHIP_LIMIT }),
-          )}">${t('收起')}</button>`
-        : ''
+          t('点开看全部分组'),
+        )}" hidden>${t('还有 0 个')}</button>`
+      : ''
     const groupRows = [...groupStats.entries()].map(([groupName, st]) => {
       const { uniform, mixed, siteRatio, custom } = st
       return `
@@ -3619,27 +3621,34 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           const reasonFull = [badge.reason, longTermRootCauseText(p), p.longTerm?.action, badge.note, captchaMark].filter(Boolean).join(' / ')
           return `<div class="prov-tiles">
           <div class="lt-wide" title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组；长期验证这一行是结论，细节点「详情」'))}">
-            <span class="k">长期验证</span>
+            <span class="k lt-head">${t('长期验证')}${
+              expiry.when
+                ? `<span class="lt-when-inline" title="${esc(t('站点后台令牌到期时间'))}">${esc(expiry.when)}${expiry.state === 'expiring' || expiry.state === 'expired' ? ` · ${esc(expiry.label)}` : ''}</span>`
+                : `<span class="lt-when-inline">${esc(expiry.label)}</span>`
+            }</span>
             <b class="lt-summary">
-              <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
-              ${expiry.when ? `<span class="lt-when" title="${esc(t('站点后台令牌到期时间'))}">${esc(expiry.when)}${expiry.state === 'expiring' || expiry.state === 'expired' ? ` · ${esc(expiry.label)}` : ''}</span>` : `<span class="lt-when">${esc(expiry.label)}</span>`}
-              <span class="badge ${badge.cls}" title="${esc(t('长期验证档位：完全自动 / 后台静默登录 / 需人工辅助 / 需手动'))}">${esc(badge.label)}</span>
-              <span class="lt-reason" title="${esc(reasonFull || badge.reason)}">${esc(shortText(badge.reason || reasonFull))}</span>
+              <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}" title="${esc(p.hasAdminToken ? (p.tokenStatus === 'invalid' ? t('令牌已失效：在「详情」里重新登录或更换令牌') : t('令牌已填写')) : t('还没填站点令牌'))}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
+              <span class="badge ${badge.cls}" title="${esc(
+                badge.tier === 'silent'
+                  ? t('完全自动：到期前后台自动续期，无需操作')
+                  : badge.tier === 'background'
+                    ? t('后台静默登录：能静默续期；浏览器会话过期后需重新登录一次')
+                    : badge.tier === 'assisted'
+                      ? t('需人工辅助：部分续期步骤要人工确认')
+                      : t('需手动：登录需要人过验证码，到期后手动重登一次'),
+              )}">${esc(badge.label)}</span>
               <button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button>
               <button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
               <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="根因、怎么变绿、续期链每步结果、账号登录与导入都在这里">详情</button>
+              <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(`${browserSyncText(p)}　—　让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）`)}">立即同步</button>
             </b>
           </div>
         </div>`
         })()}
 
-        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--muted)">
-          <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(`${browserSyncText(p)}　—　让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）`)}">立即同步</button>
-        </div>
-
         <div class="prov-groups">
           <span class="k">${groupNames.length ? `${groupNames.length} 个分组` : '还没有分组'}</span>
-          <span class="prov-group-chips">
+          <span class="prov-group-chips${chipsOpen ? ' is-open' : ''}">
             ${chipsShown.map(chipOf).join('')}
             ${moreChipHtml}
           </span>
@@ -3787,11 +3796,55 @@ function syncActionsHtml() {
     <span class="export-wrap"><button data-act="export-menu" title="${esc(t('导出用量 / 路由历史 / 故障 / 探针 / 供给（CSV 或 JSON）'))}">${icon('table')}${t('导出')}</button></span>`
 }
 
+/**
+ * 分组胶囊按实际高度自动收放：放得下就全铺，放不下就把多出来的折进「还有 N 个」。
+ * 依赖 DOM 布局（宽度定了才知道一行能放几个），所以必须在 innerHTML 之后跑。
+ */
+function fitGroupChips(root) {
+  for (const box of root.querySelectorAll('.prov-group-chips')) {
+    const more = box.querySelector('.group-chip-more')
+    const chips = [...box.querySelectorAll('.group-chip:not(.group-chip-more)')]
+    if (!chips.length) continue
+    const open = box.classList.contains('is-open')
+    for (const chip of chips) chip.hidden = false
+    if (open) {
+      if (more) {
+        more.hidden = false
+        more.textContent = '收起'
+      }
+      continue
+    }
+    if (more) more.hidden = true
+    let hidden = 0
+    const fits = () => box.scrollHeight <= box.clientHeight + 1
+    for (let i = chips.length - 1; i >= 0 && !fits(); i -= 1) {
+      chips[i].hidden = true
+      hidden += 1
+    }
+    if (hidden === 0) continue
+    if (more) {
+      more.hidden = false
+      more.textContent = `还有 ${hidden} 个`
+      let guard = 0
+      // 「还有 N 个」自己也可能放不下：再收掉最后一条，直到整块装进 3 行
+      while (!fits() && guard < chips.length) {
+        const last = [...chips].reverse().find((chip) => !chip.hidden)
+        if (!last) break
+        last.hidden = true
+        hidden += 1
+        more.textContent = `还有 ${hidden} 个`
+        guard += 1
+      }
+    }
+  }
+}
+
 /** 只重画监控页里的站点卡（搜索、翻页时用，不重新拉数据） */
 function refreshSiteCards() {
   const host = $('#monitor-sites-host')
   if (!host) return
   host.innerHTML = providersHtml({ withForm: false, panel: syncPanelHtml(), actions: syncActionsHtml() })
+  fitGroupChips(host)
   injectFeedCards(host)
   bindSiteSearch()
   translateDom(host)
@@ -4138,8 +4191,12 @@ function startBrowserLoginPoll(providerId, baseline) {
     if (fresh) state = fresh
     if (provider) {
       const bl = provider.browserLogin || {}
+      // 余额也变了同样算登录成功：交人接管那条路是后端每 2 秒读令牌并顺手同步余额，
+      // 令牌字段有时（同尾号/同到期）看不出变化，只盯指纹会一直干等。
+      const balanceMoved = providerBalanceSignature(provider) !== balanceBaseline
       const captured = captureLoginFingerprint(provider) !== baseline.fingerprint
         || (bl.phase === 'captured' && String(bl.at || '') !== baseline.browserLoginAt)
+        || balanceMoved
       if (captured) {
         const form = document.querySelector('#form-login')
         if (form?.elements?.password) form.elements.password.value = ''
@@ -5978,7 +6035,9 @@ function openIgnoredModels() {
   // 用户不会区分它们存在哪个设置里。
   const isAllowedRow = (row) =>
     (exposedSet ? exposedSet.has(row.id) : true) || overrideShownIds.has(row.id)
-  const shown = rows.filter((row) => {
+  // 已不在榜单里的行默认不展示：后台忽略记录保留，模型回榜后自动重新出现
+  const shownRows = rows.filter((row) => Number(row.sites) > 0)
+  const shown = shownRows.filter((row) => {
     const hitSearch =
       !q ||
       row.display.toLowerCase().includes(q) ||
@@ -6021,7 +6080,7 @@ function openIgnoredModels() {
       <input id="ig-search" class="search" type="search" placeholder="${t('搜索模型名…')}" value="${esc(ignoredQuery)}" />
       <input id="ig-glob" class="search" type="text" placeholder="${t('通配：qwen* 或 *-preview')}" value="${esc(igGlob)}" style="max-width:180px" />
       <button class="ghost tiny" data-ig-glob-run>${t('按此通配忽略')}</button>
-      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: rows.length })} · ${esc(exposeStateText())}</span>
+      <span class="hint" style="margin:0">${t('{n} / {total} 个模型', { n: shown.length, total: shownRows.length })} · ${esc(exposeStateText())}</span>
     </div>
     <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
       ${['all', 'ignored', 'allowed']
@@ -7523,14 +7582,23 @@ function pauseToast(pause) {
   return pause.next ? `已保存：现在照常探测，${pause.next} 起暂停` : '已保存'
 }
 
-/** 探针筛选后的目标：三个条件取交集，与表格展示同一份 state.offers（在役供给），口径一致 */
+/**
+ * 探针筛选后的目标：三个条件取交集，与表格展示同一份 state.offers（在役供给），口径一致。
+ * 没有手动筛选时，默认只探测「对外放行」的模型——没放出来给客户端用的供给不主动花钱探；
+ * 要探别的，打开筛选器选站点/分组/模型即可。
+ */
 function probeFilteredOffers() {
-  return state.offers.filter(
-    (o) =>
+  const hasFilter = probeFilters.providerId || probeFilters.group || probeFilters.model
+  const exposed = exposedModelKeys()
+  const exposedSet = exposed ? new Set(exposed.map(identityOf)) : null
+  return state.offers.filter((o) => {
+    if (!hasFilter && exposedSet && !exposedSet.has(identityOf(o.upstreamName || o.modelKey))) return false
+    return (
       (!probeFilters.providerId || o.providerId === probeFilters.providerId) &&
       (!probeFilters.group || (o.group || '') === probeFilters.group) &&
-      (!probeFilters.model || o.upstreamName === probeFilters.model),
-  )
+      (!probeFilters.model || o.upstreamName === probeFilters.model)
+    )
+  })
 }
 
 /**
@@ -8034,6 +8102,11 @@ function renderProbes() {
   const probeTargets = probeFilteredOffers()
   const probeFiltered = probeFilters.providerId || probeFilters.group || probeFilters.model
   const probeBtn = probeFiltered ? t('探测所选（{n} 个）', { n: probeTargets.length }) : t('探测全部（{n} 个）', { n: probeTargets.length })
+  const filterSummary = probeFiltered
+    ? [probeFilters.providerId && providersWithOffers.find((p) => p.id === probeFilters.providerId)?.name, probeFilters.group, probeFilters.model]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
   const filterSelect = (field, allLabel, options, current) => `
     <select data-probe-filter="${field}" aria-label="${esc(t('探针筛选：{field}', { field }))}">
       <option value="">${esc(allLabel)}</option>
@@ -8058,35 +8131,14 @@ function renderProbes() {
   )
   const intro = `
     <div class="card">
-      <div style="display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap">
-        <div style="flex:1;min-width:240px">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="font-weight:500">${t('主动探测')}</div>
-          <div class="hint" style="margin:4px 0 0">${t('每个模型最多发 4 个请求（指纹 + 计费、截断、缓存×2），结果进入评分，路由据此排除可疑的站。')}</div>
           <details class="probe-intro-more">
             <summary>${t('方案与计费说明')}</summary>
             <div class="hint" style="margin:4px 0 0">${t('手动探测可选：Lite 只发前 2 个（指纹+计费、截断），全量 4 个都发。定时/轮巡探测平时发 2 个，缓存数字满 2 小时过期的那一轮自动补成全量。自动路由开着时定时探针由轮巡接管，方案见下方。')}</div>
           </details>
         </div>
-        <div class="probe-run-col">
-          <button class="primary" data-act="probe-all" ${probeTargets.length === 0 ? 'disabled' : ''}
-            title="${esc(t('先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。'))}">${esc(probeBtn)}${probeModeOpen ? '' : ' ▾'}</button>
-          ${probeModeOpen
-            ? `<div class="probe-run-modes">
-                <button class="primary" data-act="probe-all-lite" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(liteTip)}">${esc(t('Lite 探测（{n} 个）', { n: probeTargets.length }))}</button>
-                <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
-              </div>`
-            : ''}
-        </div>
-      </div>
-      <div class="probe-body">
-        <div class="probe-body-main">
-          <div class="probe-filter-row">
-            <span class="hint" style="white-space:nowrap">筛选（可叠加，取交集）：</span>
-            ${filterSelect('providerId', t('全部站点'), providersWithOffers.map((p) => ({ v: p.id, label: p.name })), probeFilters.providerId)}
-            ${filterSelect('group', t('全部分组'), groupOpts.map((g) => ({ v: g, label: g })), probeFilters.group)}
-            ${filterSelect('model', t('全部模型'), modelOpts.map((m) => ({ v: m, label: m })), probeFilters.model)}
-            <span class="hint">选站点=整站；站点+分组=该分组；只选模型=所有站里的这个模型</span>
-          </div>
           <div class="probe-settings">
             <label class="field-inline">自动探测
               ${autoRouteOn ? `<span class="badge" title="${esc(autoRouteProbeSchemeText())}">${t('已由自动路由接管')}</span>` : ''}
@@ -8107,7 +8159,32 @@ function renderProbes() {
               <button class="ghost tiny" data-act="add-pause-window">${icon('plus')}${t('添加时段')}</button>
             </div>
           </div>
-          <div class="probe-scheme-note" title="${esc(t('这是当前生效的探测节奏（数字随服务端配置走）'))}">${icon('refresh')}<span>${esc(scheduledProbeSchemeText(interval))}</span></div>
+        <div class="probe-run-col">
+          <button class="primary" data-act="probe-all" ${probeTargets.length === 0 ? 'disabled' : ''}
+            title="${esc(t('先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。'))}">${esc(probeBtn)}${probeModeOpen ? '' : ' ▾'}</button>
+          ${probeModeOpen
+            ? `<div class="probe-run-modes">
+                <button class="primary" data-act="probe-all-lite" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(liteTip)}">${esc(t('Lite 探测（{n} 个）', { n: probeTargets.length }))}</button>
+                <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
+              </div>`
+            : ''}
+        </div>
+      </div>
+      <div class="probe-body">
+        <div class="probe-body-main">
+          <div class="probe-filter-row">
+            <span class="colmenu probe-filter-menu">
+              <button class="ghost" data-act="colmenu" title="${esc(t('筛选探测范围：站点 / 分组 / 模型，可叠加'))}">${t('筛选')}${filterSummary ? `：${esc(filterSummary)}` : ''} ▾</button>
+              <span class="colmenu-pop" hidden>
+                <div class="probe-filter-pop">
+                  ${filterSelect('providerId', t('全部站点'), providersWithOffers.map((p) => ({ v: p.id, label: p.name })), probeFilters.providerId)}
+                  ${filterSelect('group', t('全部分组'), groupOpts.map((g) => ({ v: g, label: g })), probeFilters.group)}
+                  ${filterSelect('model', t('全部模型'), modelOpts.map((m) => ({ v: m, label: m })), probeFilters.model)}
+                  ${probeFiltered ? `<button class="ghost tiny" data-act="clear-probe-filter">${t('清除筛选')}</button>` : ''}
+                </div>
+              </span>
+            </span>
+          </div>
         </div>
         ${probeSpendCardHtml()}
       </div>
@@ -8488,6 +8565,12 @@ function renderGateway() {
       <div class="hint">关闭后列表里只显示尾号，仍可通过「复制」取回。</div>
     </div>`
 
+  // 局域网访问：默认关。开关放在「网关入口」卡右下角；关闭时下面不再占一整张卡
+  const lan = state.lan || {}
+  const lanToken = String(lan.token || '')
+  const lanUrl = lan.url || (lan.address ? `http://${lan.address}:${location.port || 4319}/` : null)
+  const lanLink = lan.enabled && lanToken && lanUrl ? `${lanUrl}?token=${encodeURIComponent(lanToken)}` : null
+
   const entryCard = `
     <div class="card">
       <div class="card-head">
@@ -8496,9 +8579,6 @@ function renderGateway() {
           <div class="meta">客户端填这个地址和任意一把 Key，就能访问全部站点</div>
         </div>
         <div class="card-actions">
-          <button class="ghost" data-goto="usage" title="${esc(
-            t('用量面板：按天 / Key / 模型 / 站点统计与清空'),
-          )}">${icon('chart')}${t('用量统计')}</button>
           <button data-act="toggle-gateway">${gateway.enabled ? '关闭网关' : '开启网关'}</button>
         </div>
       </div>
@@ -8516,35 +8596,25 @@ function renderGateway() {
             ? `<span class="badge ${okCount === routing.length ? 'ok' : 'warn'}" title="${t('最近经过网关的请求里，正常返回的单数（客户端自己断开的不算失败）')}">${t('近期')} ${okCount}/${routing.length} ${t('成功')}</span>`
             : ''
         }
+        <button data-act="toggle-lan" style="margin-left:auto" class="${lan.enabled ? '' : 'primary'}">${lan.enabled ? t('关闭局域网访问') : t('开启局域网访问')}</button>
       </div>
     </div>`
 
-  // 局域网访问：默认关。面板没有账号体系，开关打开后靠一把令牌守门，
-  // 所以「仅限局域网 / 公网务必关闭」必须写在开关旁边，而不是藏进文档
-  const lan = state.lan || {}
-  const lanToken = String(lan.token || '')
-  const lanUrl = lan.url || (lan.address ? `http://${lan.address}:${location.port || 4319}/` : null)
-  const lanLink = lan.enabled && lanToken && lanUrl ? `${lanUrl}?token=${encodeURIComponent(lanToken)}` : null
-  const lanCard = `
+  // 局域网访问：默认关。开关在「网关入口」卡右下角；关闭时下面不占一张卡。
+  // 面板没有账号体系，打开后靠一把令牌守门（令牌说明在下面这张卡的 title / 提示里）。
+  const lanCard = !lan.enabled
+    ? ''
+    : `
     <div class="card">
       <div class="card-head">
         <div>
           <h3>${t('局域网访问')}</h3>
-          <div class="meta">${t('让手机 / 平板 / 另一台电脑也能打开这个面板，并把本机当网关用')}</div>
-        </div>
-        <div class="card-actions">
-          <button data-act="toggle-lan" class="${lan.enabled ? '' : 'primary'}">${lan.enabled ? t('关闭局域网访问') : t('开启局域网访问')}</button>
+          <div class="meta">${t('同一局域网内的设备可以用下面的地址打开面板')}</div>
         </div>
       </div>
-      <div style="border-left:3px solid var(--warn,#d08700);background:var(--warn-soft,rgba(208,135,0,.08));padding:10px 12px;border-radius:8px;margin-bottom:14px;line-height:1.65"
-        title="${esc(t('面板没有账号体系，局域网访问只靠下面这串令牌守门——令牌被人拿到，就等于交出全部上游 Key。'))}">
-        <b>${t('仅在局域网内使用；公网部署请务必关闭。')}</b>
-      </div>
-      ${!lan.enabled
-        ? `<p class="hint" title="${esc(t('关闭时 daemon 根本不在局域网网卡上监听，别的设备连端口都握不上手。打开后立刻生效，不用重启。'))}">${t('关闭时局域网内连不上（端口不监听），打开立刻生效。')}</p>`
-        : !lan.open
-          ? `<p class="hint">${esc(lan.error || t('监听器没起来：可能需要指定网卡（--lan 192.168.x.x）'))}</p>`
-          : `
+      ${!lan.open
+        ? `<p class="hint">${esc(lan.error || t('监听器没起来：可能需要指定网卡（--lan 192.168.x.x）'))}</p>`
+        : `
       <div class="keyrow">
         <span style="width:52px;color:var(--muted)">${t('地址')}</span>
         <span class="mono grow">${esc(lanUrl || '')}</span>
@@ -8588,7 +8658,6 @@ function renderGateway() {
         <td class="num">
           <button class="ghost" data-act="edit-gwkey-models" title="${esc(t('设置此 Key 可见的模型'))}">${icon('filter')}${access?.enabled ? t('{n} 个模型', { n: accessCount }) : t('全部模型')}</button>
           <button class="ghost" data-act="copy-gwkey">复制</button>
-          <button class="ghost" data-act="rotate-gwkey">轮换</button>
           <button class="ghost danger" data-act="del-gwkey">删除</button>
         </td>
       </tr>`
@@ -8597,6 +8666,12 @@ function renderGateway() {
   const keyBlock = `
     <h3 class="section-title">API Keys</h3>
     <div class="table-wrap">
+      <form class="inline-form" data-form="add-gwkey"
+        style="margin:0;padding:10px 12px;border:0;border-bottom:1px solid var(--divider);border-radius:0;background:var(--surface-2)">
+        <input name="name" placeholder="Key 名称，如 Cherry Studio" required style="max-width:300px" />
+        <input name="monthlyTokenLimit" type="number" min="0" placeholder="月 token 限额（可空）" style="width:180px" />
+        <button type="submit" class="primary">新建 Key</button>
+      </form>
       <table>
         <thead><tr>
           <th>Key</th>
@@ -8605,13 +8680,7 @@ function renderGateway() {
         </tr></thead>
         <tbody>${keyRows}</tbody>
       </table>
-    </div>
-    <form class="inline-form" data-form="add-gwkey"
-      style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;margin-bottom:20px">
-      <input name="name" placeholder="Key 名称，如 Cherry Studio" required style="max-width:300px" />
-      <input name="monthlyTokenLimit" type="number" min="0" placeholder="月 token 限额（可空）" style="width:180px" />
-      <button type="submit" class="primary">新建 Key</button>
-    </form>`
+    </div>`
 
   // ---- 最近请求：参考调用日志页的富行版式 ----
   // 主行身份（Key/模型/站点），次行细节（上游模型、换站过程）；TOKEN 与延迟两列
@@ -8710,10 +8779,8 @@ function renderGateway() {
         <input id="gwlog-search" class="search" type="search" placeholder="${t('搜模型 / Key / 站点…')}" value="${esc(filters.gwlog)}" />
         <button class="ghost tiny with-icon" data-act="gwlog-refresh" title="${t('重新载入最近请求（含明细字段）')}">${icon('refresh')}${t('刷新')}</button>
         ${colMenuHtml('gwlog', GWLOG_COLS)}
-        <a class="ghost tiny with-icon" href="/api/export/routing?format=csv" download title="${esc(t('导出路由历史全字段（最近 500 单；逐条明细走「详细用量」），CSV 可用 Excel 打开'))}" style="text-decoration:none;display:inline-flex;align-items:center;gap:4px">${icon('download')}${t('导出 CSV')}</a>
-        <button class="ghost tiny" data-act="open-usage-detail" title="${esc(
-          t('每次请求的 token、缓存读/写、首字、生成速度、换站原因'),
-        )}">${icon('table')}${t('详细用量')}</button>
+        <button class="ghost tiny with-icon" data-act="gwlog-export" title="${esc(t('导出路由历史全字段（最近 500 单），CSV 可用 Excel 打开'))}">${icon('download')}${t('导出 CSV')}</button>
+
       </div>
       <table>
         <thead><tr>
@@ -8737,6 +8804,10 @@ function renderGateway() {
 
 function gatewayAccessModelIds(access, sites) {
   const selected = new Set(access.models || [])
+  // 行级范围（站点 + 分组 + 模型）：计数按模型名去重，按钮上显示「N 个模型」
+  for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
+    if (scope?.model) selected.add(scope.model)
+  }
   const providers = new Set(access.providerIds || [])
   const groups = new Set((access.groups || []).map((group) => JSON.stringify([group.providerId, group.name])))
   for (const site of sites) {
@@ -8755,18 +8826,37 @@ function openGatewayModelAccess(id) {
   const options = state.gateway.modelOptions || { sites: [] }
   const sites = options.sites || []
   const access = record.modelAccess || { enabled: false, models: [] }
-  const modelIdsOf = (groups) => [...new Set(groups.flatMap((group) => (group.models || []).map((model) => model.id)))]
-  const availableModels = new Set(sites.flatMap((site) => modelIdsOf(site.groups || [])))
-  const selectedModels = new Set([...gatewayAccessModelIds(access, sites)].filter((modelId) => availableModels.has(modelId)))
+  // 行级选择：一条 = 站点 + 分组 + 模型。同名模型在别的分组是另一行，互不联动
+  const rowKeyOf = (site, group, model) => JSON.stringify([site.id, group.name, model.id])
+  const rowsOf = (groups, site) =>
+    groups.flatMap((group) => (group.models || []).map((model) => rowKeyOf(site, group, model)))
+  const selectedRows = new Set()
+  for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
+    selectedRows.add(JSON.stringify([scope.providerId, scope.group || '', scope.model]))
+  }
+  // 旧数据（模型名级名单）展开成所有同名行：取消勾选才真的能取消
+  const legacyModels = new Set(access.models || [])
+  if (legacyModels.size) {
+    for (const site of sites) {
+      for (const group of site.groups || []) {
+        for (const model of group.models || []) {
+          if (legacyModels.has(model.id)) selectedRows.add(rowKeyOf(site, group, model))
+        }
+      }
+    }
+  }
   const treeHtml = sites.map((site) => {
     const siteGroups = site.groups || []
     const groupHtml = siteGroups.map((group) => {
       const groupKey = JSON.stringify([site.id, group.name])
-      const modelHtml = (group.models || []).map((model) => `
+      const modelHtml = (group.models || []).map((model) => {
+        const rowKey = rowKeyOf(site, group, model)
+        return `
         <label class="gw-model-option gw-model-leaf">
-          <input type="checkbox" name="models" value="${esc(model.id)}" data-gw-model-kind="model" data-model-id="${esc(model.id)}">
+          <input type="checkbox" name="modelRows" value="${esc(rowKey)}" data-gw-model-kind="model" data-row-key="${esc(rowKey)}">
           <span>${esc(model.name)}</span>
-        </label>`).join('') || `<div class="hint">${t('暂无可选项')}</div>`
+        </label>`
+      }).join('') || `<div class="hint">${t('暂无可选项')}</div>`
       return `
         <div class="gw-model-node gw-model-group">
           <div class="gw-model-row">
@@ -8802,8 +8892,7 @@ function openGatewayModelAccess(id) {
       <div class="modal-head"><h3>${esc(record.name)} · ${t('模型')}</h3><button type="button" class="ghost" data-act="close-gw-model-access">${t('关闭')}</button></div>
       <div class="modal-body">
         <div class="gw-model-toolbar">
-          <label class="gw-model-enable"><input type="checkbox" name="enabled"${access.enabled ? ' checked' : ''}>${t('启用自选模型')}</label>
-          <strong><span data-gw-selected-count>${selectedModels.size}</span> ${t('个模型')}</strong>
+          <strong><span data-gw-selected-count>${selectedRows.size}</span> ${t('个模型')}</strong>
         </div>
         <p class="hint" title="${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}">${t('只列未忽略的模型')}</p>
         <div class="gw-model-tree">${treeHtml}</div>
@@ -8814,26 +8903,26 @@ function openGatewayModelAccess(id) {
   const selectedCount = wrap.querySelector('[data-gw-selected-count]')
   const syncTree = () => {
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="model"]')) {
-      input.checked = selectedModels.has(input.dataset.modelId)
+      input.checked = selectedRows.has(input.dataset.rowKey)
     }
-    const updateCheckbox = (input, ids) => {
-      const count = ids.reduce((sum, modelId) => sum + Number(selectedModels.has(modelId)), 0)
-      input.checked = ids.length > 0 && count === ids.length
-      input.indeterminate = count > 0 && count < ids.length
-      return { count, total: ids.length }
+    const updateCheckbox = (input, rowKeys) => {
+      const count = rowKeys.reduce((sum, key) => sum + Number(selectedRows.has(key)), 0)
+      input.checked = rowKeys.length > 0 && count === rowKeys.length
+      input.indeterminate = count > 0 && count < rowKeys.length
+      return { count, total: rowKeys.length }
     }
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="group"]')) {
       const site = sites.find((item) => item.id === input.dataset.siteId)
       const group = site?.groups.find((item) => item.name === input.dataset.groupName)
-      const counts = updateCheckbox(input, modelIdsOf(group ? [group] : []))
+      const counts = updateCheckbox(input, group && site ? rowsOf([group], site) : [])
       input.closest('.gw-model-group').querySelector('.gw-model-count').textContent = `${counts.count}/${counts.total}`
     }
     for (const input of wrap.querySelectorAll('[data-gw-model-kind="site"]')) {
       const site = sites.find((item) => item.id === input.dataset.siteId)
-      const counts = updateCheckbox(input, modelIdsOf(site?.groups || []))
+      const counts = updateCheckbox(input, site ? rowsOf(site.groups || [], site) : [])
       input.closest('.gw-model-site').querySelector('.gw-model-count').textContent = `${counts.count}/${counts.total}`
     }
-    selectedCount.textContent = String(selectedModels.size)
+    selectedCount.textContent = String(selectedRows.size)
   }
   syncTree()
   wrap.addEventListener('click', (event) => {
@@ -8857,19 +8946,19 @@ function openGatewayModelAccess(id) {
     const input = event.target.closest('[data-gw-model-kind]')
     if (!input) return
     const kind = input.dataset.gwModelKind
-    let ids = []
-    if (kind === 'model') ids = [input.dataset.modelId]
+    let rowKeys = []
+    if (kind === 'model') rowKeys = [input.dataset.rowKey]
     else if (kind === 'site') {
       const site = sites.find((item) => item.id === input.dataset.siteId)
-      ids = modelIdsOf(site?.groups || [])
+      rowKeys = site ? rowsOf(site.groups || [], site) : []
     } else {
       const site = sites.find((item) => item.id === input.dataset.siteId)
       const group = site?.groups.find((item) => item.name === input.dataset.groupName)
-      ids = modelIdsOf(group ? [group] : [])
+      rowKeys = site && group ? rowsOf([group], site) : []
     }
-    for (const modelId of ids) {
-      if (input.checked) selectedModels.add(modelId)
-      else selectedModels.delete(modelId)
+    for (const key of rowKeys) {
+      if (input.checked) selectedRows.add(key)
+      else selectedRows.delete(key)
     }
     syncTree()
   })
@@ -10831,6 +10920,7 @@ function renderMonitor() {
   if (sitesHost) {
     sitesHost.innerHTML = providersHtml({ withForm: false, panel: syncPanel, actions: syncActions })
     injectFeedCards(sitesHost)
+    fitGroupChips(sitesHost)
   }
   bindSiteSearch()
   paintTopSpend()
@@ -13804,6 +13894,14 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'clear-probe-filter') {
+    probeFilters.providerId = ''
+    probeFilters.group = ''
+    probeFilters.model = ''
+    render()
+    return
+  }
+
   if (action === 'probe-all') {
     // 不直接开跑：先把 Lite / 全量 两个方案摊开让人选。
     // 两种方案的钱差一倍，默默按其中一种跑等于替用户决定花多少钱。
@@ -13957,7 +14055,8 @@ if (chartSiteBtn) {
       return
     }
     await withBusy(actionButton, async () => {
-      state = await api('PATCH', '/api/settings', { lanPanel: next })
+      // 用户当面确认过「仅局域网」，显式开启要带上 force（后端会记住「有人关过它」）
+      state = await api('PATCH', '/api/settings', next ? { lanPanel: true, lanPanelForce: true } : { lanPanel: false })
       render()
       if (!next) {
         toast('已关闭局域网访问')
@@ -14123,11 +14222,19 @@ document.addEventListener('submit', async (event) => {
     if (submit?.disabled) return
     if (submit) submit.disabled = true
     const values = new FormData(modelAccessForm)
+    // 行级范围：每条 = [站点, 分组, 模型]。同名模型在不同分组互不联动。
+    const scopes = [...new Set(values.getAll('modelRows'))].map((key) => {
+      const [providerId, group, model] = JSON.parse(key)
+      return { providerId, group, model }
+    })
     try {
       state = await api('PATCH', `/api/gateway/keys/${modelAccessForm.dataset.keyId}`, {
         modelAccess: {
-          enabled: values.has('enabled'),
-          models: [...new Set(values.getAll('models'))],
+          // 勾选模型本身就是「启用自选」——不再单独要一个开关；
+          // 一个都没勾 = 回到「全部模型」
+          enabled: scopes.length > 0,
+          models: [],
+          scopes,
         },
       })
       $('#gateway-model-access-modal')?.remove()

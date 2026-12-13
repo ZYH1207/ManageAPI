@@ -1232,7 +1232,12 @@ async function buildState({ light = false } = {}) {
           modelAccess: access,
           // 概要：插件那条 provider 会被这把 Key 的模型范围限制成什么样
           modelAccessSummary: access && access.enabled
-            ? { enabled: true, models: Array.isArray(access.models) ? access.models.length : 0 }
+            ? {
+                enabled: true,
+                models:
+                  (Array.isArray(access.models) ? access.models.length : 0) +
+                  (Array.isArray(access.scopes) ? access.scopes.length : 0),
+              }
             : { enabled: false, models: null },
           note: k.note || '',
           createdAt: k.createdAt,
