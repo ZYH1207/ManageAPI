@@ -5412,6 +5412,12 @@ function siteCatalogView() {
       if (['deepseek', 'kimi', 'moonshot', 'zhipu', 'glm', 'domestic', 'qwen', 'minimax', 'hunyuan', 'doubao', 'typesafe'].includes(key)) return 'vchip-cn'
       return vendorChipClass(key) || 'vchip-mixed'
     }
+    // 分组配色：本地台账能认出这一组的厂牌就用它；认不出（站点新分组还没同步到本地）
+    // 就退回平台色，别整片灰——站点定价是只读浏览，不该受本地是否导入过影响
+    const groupChip = (platform, group) => {
+      const local = groupChipOf(providerId, group)
+      return local && local !== 'vchip-mixed' ? local : platformChip(platform)
+    }
     const rows = [...platforms.entries()]
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
       .map(([platform, bucket]) => {
@@ -5433,7 +5439,7 @@ function siteCatalogView() {
               .join('')
             return `<div class="catalog-group">
               <button type="button" class="catalog-group-head" data-act="catalog-toggle-group" data-platform="${esc(platform)}" data-group="${esc(group)}">
-                <b class="catalog-group-name group-chip ${groupChipOf(providerId, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
+                <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
                 <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
                 <span class="pb-caret">${groupOpen ? '▾' : '▸'}</span>
               </button>
