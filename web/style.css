@@ -1156,6 +1156,13 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
    挪进 probe-body 左栏顶部，横线改在下方，把筛选和自动探测隔开 */
 .probe-filter-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px dashed var(--border); }
 .probe-filter-row select { width: auto; padding: 4px 8px; font-size: 12px; max-width: 220px; }
+/* 筛选收进一个下拉：三个选择器竖排，按钮上显示当前筛选摘要 */
+.probe-filter-menu { position: relative; }
+/* 筛选按钮在行首：弹层左对齐，不再往左伸出卡片把设置盖住 */
+.probe-filter-menu .colmenu-pop { right: auto; left: 0; }
+.probe-filter-pop { display: flex; flex-direction: column; gap: 6px; min-width: 240px; padding: 8px; }
+.probe-filter-pop select { width: 100%; max-width: none; }
+.probe-filter-menu .colmenu-pop { padding: 4px; }
 
 /* ------------------------------------------------ 定时关闭检测（探针页）
    和「自动探测 / 评分有效期」同一行：一行一段窗口，+ 加段、× 删段。
@@ -1426,12 +1433,17 @@ a.icon-btn:hover { text-decoration: none; }
    内部左右两半：左余额、右阈值，正常/告警徽章挂在阈值标签行（在数值上方）。
    这两项本来就是同一件事——余额离阈值还有多远，不值得各占一张卡。
    必须写在 .prov-tiles 基础规则之后：同优先级，后写者赢 */
-.prov-tiles--duo { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.prov-tiles .prov-tile-duo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; }
+.prov-tiles--duo { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); }
+/* 余额 / 阈值两列：值底部对齐（一边多了状态徽章也不会上下错开），列间距拉开避免金额连在一起 */
+.prov-tiles .prov-tile-duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 14px; align-items: end; }
 .prov-tile-duo > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.prov-tile-duo .k { font-size: 11px; color: var(--faint); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; row-gap: 2px; }
+.prov-tile-duo .k {
+  font-size: 11px; color: var(--faint);
+  display: flex; align-items: center; gap: 4px;
+  flex-wrap: nowrap; white-space: nowrap; min-height: 17px;
+}
 /* 数值比别的格小一号：半列只有 ~40px，15px 的「$9.54」会撑破 */
-.prov-tile-duo b { font-size: 13px; font-weight: 600; letter-spacing: -0.2px; display: flex; align-items: center; gap: 6px; }
+.prov-tile-duo b { font-size: 13px; font-weight: 600; letter-spacing: -0.2px; display: flex; align-items: center; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* 徽章比全局小一号：半列塞不下「阈值 + 正常」就折到独行，仍在数值上方 */
 .prov-tile-duo .badge { font-size: 10px; padding: 1px 4px; }
 /* 令牌 tile：徽章和「更换/填写」挤在同一个 b 里，窄列下按钮文字会被压成竖排 */
@@ -1439,10 +1451,19 @@ a.icon-btn:hover { text-decoration: none; }
 /* 长期验证整成一行结论：单独占满一整行（原来挤在三列里的一列，只能糊成一堵墙），
    窄列里宁可截断 + title 放全文，也不许换行 */
 .prov-tiles .lt-wide { grid-column: 1 / -1; }
+/* 到期时间并进标题行：给下面的徽章与操作按钮腾地方，测试续期不再被挤出去 */
+.lt-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.lt-head .lt-when-inline {
+  font-size: 11px; font-weight: 400; color: var(--faint);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .prov-tiles b.lt-summary {
   font-size: 12px; font-weight: 500; letter-spacing: 0;
-  flex-wrap: nowrap; overflow: hidden; min-width: 0;
+  flex-wrap: wrap; row-gap: 4px; column-gap: 3px; overflow: hidden; min-width: 0;
 }
+/* 这一行要塞下「状态 + 档位 + 4 个按钮」：按钮压紧一点，尽量保持一行 */
+.lt-summary .ghost.tiny { padding: 1px 4px; font-size: 11px; }
+.lt-summary .badge { font-size: 10px; padding: 1px 5px; }
 .lt-summary .lt-when {
   flex: none; white-space: nowrap;
   color: var(--muted); font-variant-numeric: tabular-nums;
@@ -1493,7 +1514,14 @@ a.icon-btn:hover { text-decoration: none; }
 /* 分组：上面一行「N 个分组」，chips 另起一行（和 upstream-ops 一样，不挤在一行里） */
 .prov-groups { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 10px; }
 .prov-groups .k { font-size: 12px; color: var(--faint); flex: none; }
-.prov-group-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+/* 分组胶囊：固定最多 3 行高，放不下由 fitGroupChips 折成「还有 N 个」。
+   这样卡片下半部分的 6 个操作按钮永远贴底，不被分组数量顶来顶去。 */
+.prov-group-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-height: 90px; overflow: hidden; }
+.prov-group-chips.is-open { max-height: none; overflow: visible; }
+/* 卡片改纵向 flex：分组区吃剩余高度，操作按钮 margin-top:auto 固定在底部 */
+.prov-card { display: flex; flex-direction: column; }
+.prov-card > .prov-groups { flex: 1 1 auto; min-height: 0; }
+.prov-card > .prov-actions { margin-top: auto; padding-top: 12px; }
 /* 分组胶囊：浅底无边框（对齐 upstream-ops 的 tint 一栏），hover 才显出边 */
 .prov-group-chips .group-chip {
   font-size: 11px; padding: 1.5px 7px; line-height: 1.5;
@@ -1580,6 +1608,8 @@ a.icon-btn:hover { text-decoration: none; }
    没带（未指定、混合厂商、未识别、「还有 N 个」）保持原中性样式 */
 .group-chip[class*='vchip-'] { background: var(--g-bg); color: var(--g-fg); border-color: var(--g-ring); }
 .badge[class*='vchip-'] { background: var(--g-bg); color: var(--g-fg); }
+/* 比价表格里的分组胶囊照朋友那版用 12px；其它地方的徽章维持 11px，别把站点/网关的徽章撑大 */
+.pricing-table .badge { font-size: 12px; }
 /* 站点系别徽章（ID_PROVIDER_KIND）：vendor=免费紫（特殊类）、三系中转统一蓝灰。
    刻意不复用 .vchip-* 厂商品牌色——系别是软件系，套厂商色会语义误导 */
 .badge.kindchip-vendor { background: var(--vendor-free-soft); color: var(--vendor-free); }
@@ -1824,7 +1854,7 @@ a.icon-btn:hover { text-decoration: none; }
 
 .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .badge {
-  font-size: 12px;
+  font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--divider);
