@@ -496,7 +496,8 @@ function longTermBadge(p) {
   const note = lt.note || ''
   // 颜色即结论：绿=完全自动、蓝=后台静默登录、黄=需人工辅助、橙=需手动（红留给「已失效」，不混用）
   if (tier === 'silent') return { label: hasTier4 ? '完全自动' : '长期自动', cls: 'ok', tier, reason, rootCause: null, note }
-  if (tier === 'background') return { label: '后台静默登录', cls: 'background', tier, reason, rootCause, note }
+  // 后台自动重登同样不需要人工：统一标「完全自动」，具体靠 refresh 还是重登在详情里说明
+  if (tier === 'background') return { label: '完全自动', cls: 'ok', tier, reason, rootCause, note }
   if (tier === 'assisted') return { label: hasTier4 ? '需人工辅助' : '半自动', cls: 'warn', tier, reason, rootCause, note }
   return { label: '需手动', cls: 'manual', tier, reason, rootCause, note }
 }
@@ -3636,9 +3637,9 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
               <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}" title="${esc(p.hasAdminToken ? (p.tokenStatus === 'invalid' ? t('令牌已失效：在「详情」里重新登录或更换令牌') : t('令牌已填写')) : t('还没填站点令牌'))}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
               <span class="badge ${badge.cls}" title="${esc(
                 badge.tier === 'silent'
-                  ? t('完全自动：到期前后台自动续期，无需操作')
+                  ? t('完全自动：有可用的 refresh 令牌，到期后台自动续期，无需操作')
                   : badge.tier === 'background'
-                    ? t('后台静默登录：能静默续期；浏览器会话过期后需重新登录一次')
+                    ? t('完全自动：没有可用 refresh，但到期后台会用保存的账号密码自动重登一次，同样无需你操作')
                     : badge.tier === 'assisted'
                       ? t('需人工辅助：部分续期步骤要人工确认')
                       : t('需手动：登录需要人过验证码，到期后手动重登一次'),
@@ -3681,10 +3682,11 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
                 <button class="chip-x key-del" data-act="del-key" title="${esc(t('删除这把 Key'))}">${icon('trash')}</button>
               </span>
               <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? esc(k.group === groupDisplay(p.id, k.group) ? t('这把 Key 属于这个分组，点这里换') : t('原名：{name} · 点这里换', { name: k.group })) : t('还没选分组，点这里选（会顺便把倍率填好）')}">
-                ${k.group ? t('分组 · {name}', { name: groupDisplay(p.id, k.group) }) : t('选分组')}
+                ${k.group ? esc(groupDisplay(p.id, k.group)) : t('选分组')}
               </button>
               <span class="grow"></span>
-              <span class="key-label" title="${esc(k.label)}">${esc(k.label)}</span>
+              <button class="key-label key-label-edit" data-act="edit-key-label" data-credential="${esc(k.id)}"
+                data-label="${esc(k.label || '')}" title="${esc(t('点击改这把 Key 的名字'))}">${esc(k.label || '默认')}</button>
             </div>`
           }).join('')}
           <form class="inline-form" data-form="add-key" style="order:-2">
@@ -4045,9 +4047,9 @@ function openLongTermModal(providerId) {
       fail: `站点登录需要人过验证码（${captchaKindInfo(provider.captchaKind).label}），后台无法自动完成`,
     },
     {
-      ok: Boolean(probeOk || chainRefreshOk),
-      label: 'refresh 实测可用（到期自动续，不用重登）',
-      fail: 'refresh 不可用：到期只能走账号重登（若账号密码已保存且无验证码，仍可后台自动重登）',
+      ok: Boolean(probeOk || chainRefreshOk || (credOk && !captchaHard)),
+      label: '到期能自动续：refresh 可用，或账号密码可自动重登（二选一即可）',
+      fail: 'refresh 不可用，也没有可自动完成的后台登录路径',
     },
     {
       ok: tokenOk,
@@ -13015,6 +13017,29 @@ if (chartSiteBtn) {
         toast(error.message, true)
       }
     })
+    return
+  }
+
+  if (action === 'edit-key-label') {
+    const id = actionButton.dataset.credential
+    if (!id) return
+    const current = actionButton.dataset.label || ''
+    const input = prompt(t('给这把 Key 起个名字（留空 = 默认）'), current)
+    if (input === null) return
+    const label = input.trim() || '默认'
+    try {
+      const updated = await api('PATCH', `/api/credentials/${encodeURIComponent(id)}`, { label })
+      if (updated && Array.isArray(updated.credentials)) state = updated
+      else {
+        const cred = (state.credentials || []).find((c) => c.id === id)
+        if (cred) cred.label = label
+      }
+      actionButton.dataset.label = label
+      actionButton.textContent = label
+      toast(t('已改名为「{name}」', { name: label }))
+    } catch (error) {
+      toast(error.message || String(error), true)
+    }
     return
   }
 

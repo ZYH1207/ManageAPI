@@ -2043,7 +2043,12 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 }
 .key-cdk .key-del svg { width: 9px; height: 9px; }
 .key-cdk .key-del:hover { opacity: 1; }
-.key-label { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.keyrow { flex-wrap: wrap; }
+/* Key 行里的分组名与名称：显示全名，允许占满剩余宽度并折行，不再省略号 */
+.keyrow .group-chip { max-width: none; white-space: normal; word-break: break-all; }
+.key-label { color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.key-label-edit { border: 0; background: none; padding: 1px 4px; border-radius: 5px; font: inherit; cursor: pointer; color: var(--muted); }
+.key-label-edit:hover { color: var(--accent); background: var(--hover); }
 /* 「N 个模型」是入口：点开看这组里具体有哪些模型 */
 .keyrow .gs-count {
   padding: 0 6px; margin-right: -6px;
@@ -2993,9 +2998,11 @@ body.prov-dragging .drop-zone { display: flex; }
    信息卡内容多时卡内滚，不把所在行撑太高 */
 .site-cards .monitor-notice-card { grid-column: -2; grid-row: 1; }
 .site-cards .monitor-flow-card { grid-column: -2; grid-row: 2; }
-/* 信息卡不跟随行高拉伸：内容多少就多高，不再留一大块空白 */
+/* 信息卡跟随行高拉伸，白出的高度全部用来多显示条目（列表内部滚动，不再留白） */
 .site-cards .monitor-notice-card,
-.site-cards .monitor-flow-card { align-self: start; }
+.site-cards .monitor-flow-card { align-self: stretch; display: flex; flex-direction: column; }
+.site-cards .monitor-flow-list,
+.site-cards .monitor-notice-card .monitor-feed-scroll { max-height: none; flex: 1 1 auto; min-height: 0; }
 .site-cards .monitor-flow-list { max-height: 200px; }
 .site-cards .monitor-notice-card .monitor-feed-scroll { max-height: 180px; }
 /* 右窄栏的倍率变动列表：太高自己滚，不把右栏拉到天上去 */
