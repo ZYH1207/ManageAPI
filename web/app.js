@@ -47,18 +47,11 @@ const MONITOR_INTERVAL_DEFAULT = 10
 const DECISION_ONLY_ADMITTED_KEY = 'manageapi.decisionOnlyAdmitted'
 let decisionOnlyAdmitted = localStorage.getItem(DECISION_ONLY_ADMITTED_KEY) === '1'
 /**
- * 决策页视图档位：'simple' 结论优先（默认）/ 'full' 明细。
+ * 「结论优先」档已删除（2026-12-12 用户要求）。
  *
- * 用户的诉求是「页面塞的东西太多、对想省心的人不友好」，要的是**同一个页面的两种密度**，
- * 不是另开一页——所以做成页顶二段切换，切换只改渲染分支，不改任何路由/准入逻辑。
- * 选择记在本地（和「只显示可使用」同款），刷新、切页回来都还在。
- * 默认 simple：这页是「今天派哪儿」的决策页，先给结论；排障的人自己切明细。
+ * 原来的设想是两个密度：结论优先 / 明细。实测结论优先里显示的东西和明细页几乎一样多，
+ * 甚至更啰嗦——多一个切换只是多一份要维护的渲染分支。现在只有一种页面。
  */
-const DECISION_VIEW_KEY = 'manageapi.decisionView'
-let decisionView = localStorage.getItem(DECISION_VIEW_KEY) === 'full' ? 'full' : 'simple'
-const decisionSimple = () => decisionView === 'simple'
-/** 简洁版里点开过明细的模型（服务端 key 与完整版折叠共用 collapsedPanels，语义相反） */
-const simpleExpanded = new Set()
 // 这两个页签要看评分/候选明细，轮询时走完整 state；其它页只要轻量那份省带宽
 // （比价页已并入智能决策，见 renderDecision）
 const HEAVY_TABS = new Set(['decision'])
@@ -69,14 +62,22 @@ const HEAVY_TABS = new Set(['decision'])
 const COLS_STORE_KEY = 'manageapi.cols'
 // 各页可隐藏的列：键与 th/td 上的 data-col 一一对应，CSS 里有配套的 hide-col-<键> 规则
 const DECISION_COLS = [
-  ['group', '分组'],
+  ['ttft', '首字'],
+  ['tps', '输出速度'],
   ['price', '价格'],
   ['quality', '质量'],
+  ['sortkey', '排序键'],
+  ['cachehit', '命中率'],
   ['effective', '有效成本'],
-  ['latency', '延迟'],
-  ['score', '排序分'],
+  ['score', '排序依据'],
   ['status', '状态'],
 ]
+// 这两列默认收起：它们解释「分数怎么算的」，属于排障时才需要的细节，
+// 常驻会把表格撑宽、把主数字挤小（用户 2026-12-12 的反馈：太挤）。
+// 命中率也默认收起：这一版是按「保守价」选站的，缓存命中率不参与排序，
+// 而且逐单样本还很稀疏（实测 22 条候选里只有 1 条有值），常驻就是一列「—」。
+// 需要看的时候在「列设置」里打开，有真样本会显示百分比，没有就写「无样本」。
+const DECISION_DEFAULT_HIDDEN = ['effective', 'score', 'cachehit']
 const GWLOG_COLS = [
   ['key', 'Key'],
   ['model', '模型'],
@@ -89,9 +90,12 @@ const GWLOG_COLS = [
 let hiddenCols = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(COLS_STORE_KEY) || '{}')
-    return typeof raw === 'object' && raw ? raw : {}
+    const base = typeof raw === 'object' && raw ? raw : {}
+    // 没存过决策页的列设置时，先按默认收起那两列细节
+    if (!base.decision) base.decision = DECISION_DEFAULT_HIDDEN.slice()
+    return base
   } catch {
-    return {}
+    return { decision: DECISION_DEFAULT_HIDDEN.slice() }
   }
 })()
 
@@ -122,6 +126,30 @@ function colMenuHtml(page, cols) {
           <label><input type="checkbox" data-colset="${esc(page)}" data-col="${esc(key)}" ${hidden.has(key) ? '' : 'checked'} /> ${esc(label)}</label>`,
           )
           .join('')}
+      </span>
+    </span>`
+}
+
+/**
+ * 决策页工具栏的「更多」菜单。
+ *
+ * 用户 2026-12-12：「这块东西实在太多太乱了，都把字挤去了。」工具栏原来并排十颗按钮，
+ * 窄屏下「重置」被压成竖排两字。这里按使用频率分家：
+ * 常用的留在外面（搜索、两个准入开关、刷新、列设置），其余全进这个菜单——
+ * 它们都是「设一次就不动」或「排障时才点」的东西，不该常驻。
+ */
+function moreMenuHtml(mergeGroupCount, ignoredCount) {
+  return `
+    <span class="colmenu moremenu">
+      <button class="ghost" data-act="moremenu" aria-haspopup="true" title="${esc(t('低频操作都在这里：测出口、重新累积、模型能力、合并、忽略、导出、重置'))}">${t('更多')} ▾</button>
+      <span class="colmenu-pop moremenu-pop" hidden>
+        <button class="ghost" data-act="egress-probe" title="${esc(t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游。'))}">${icon('refresh')}${t('测出口')}</button>
+        <button class="ghost" data-act="evidence-reset" title="${esc(t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。'))}">${icon('refresh')}${t('重新累积')}</button>
+        <button class="ghost" data-act="open-model-caps" title="${esc(t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费）'))}">${icon('columns')}${t('模型能力')}</button>
+        <button class="ghost" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}</button>
+        <button class="ghost" data-act="ignored-models" title="${esc(t('忽略后不再参与比价、智能决策、探针和网关'))}">${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}</button>
+        <button class="ghost" data-act="decision-export" title="${esc(t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开'))}">${icon('download')}${t('导出 CSV')}</button>
+        <button class="ghost" data-act="decision-reset" title="${esc(t('清空搜索、恢复默认列显示并展开全部模型'))}">${t('重置')}</button>
       </span>
     </span>`
 }
@@ -174,7 +202,10 @@ function fileStamp() {
 const REAL_TTFT_MIN = 5
 function ttftCell(candidate, stale) {
   if (stale) {
-    return `<span class="badge" title="${esc(t('评分已过期：超过有效期没重新探测，首字是旧证据，不作数'))}">${esc(t('评分过期'))}</span>`
+    // 悬浮里直接给这一行的真实原因（后面那串备注原来另起一行写，把整列挤宽了）
+    const why = String(candidate?.statusReason || '').trim()
+    const tip = why || t('评分已过期：超过有效期没重新探测，首字是旧证据，不作数')
+    return `<span class="badge" title="${esc(tip)}">${esc(t('评分过期'))}</span>`
   }
   const probe = Number.isFinite(candidate?.ttftMs) ? candidate.ttftMs : null
   const real = Number.isFinite(candidate?.realTtftMs) ? candidate.realTtftMs : null
@@ -2135,6 +2166,12 @@ function headlineHtml() {
  * 一组线条图标，只给「统计卡 / 版块标题」用。
  * 为什么不引图标库：全站只需要十来个形状，内联 SVG 比多一个 200KB 的依赖划算。
  */
+function headlineSectionHtml() {
+  return `<section class="headline-section">
+    ${headlineHtml()}
+  </section>`
+}
+
 const ICONS = {
   'eye-off': '<path d="M3 3l18 18"/><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c5 0 9 4.5 9 6 0 .6-.8 1.9-2.2 3.2"/><path d="M6.2 7.6C3.9 9 3 11.2 3 12c0 1.5 4 6 9 6 1 0 1.9-.2 2.8-.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   gift: '<rect x="3" y="8" width="18" height="13" rx="1.5"/><path d="M3 12h18M12 8v13"/><path d="M12 8c-2.5 0-4-1-4-2.6A1.9 1.9 0 0 1 12 5.4a1.9 1.9 0 0 1 4-.1C16 7 14.5 8 12 8z"/>',
@@ -2180,26 +2217,16 @@ function icon(name, cls = '') {
 }
 
 function statsHtml() {
-  const s = state.summary
-  const items = [
-    ['站点', s.providerCount, '', 'servers', 'tint-muted'],
-    ['模型供给', s.offerCount, '条', 'layers', 'tint-accent'],
-    ['可横向比较', s.comparableCount, '个模型', 'columns', 'tint-muted'],
-    [
-      '最大价差',
-      s.maxSpreadPct === null ? '—' : s.maxSpreadPct,
-      s.maxSpreadPct === null ? '' : '%',
-      'trend',
-      'tint-warn',
-    ],
-  ]
+  const items = overviewCardItems()
   return `<div class="stats">${items
     .map(
-      ([k, v, unit, ic, tint]) => `
+      ([k, v, unit, ic, tint, sub, extra]) => `
     <div class="stat">
       <div class="stat-main">
         <div class="k">${k}</div>
         <div class="v">${esc(v)}${unit ? `<small>${unit}</small>` : ''}</div>
+        ${sub ? `<div class="sub">${esc(t(sub))}</div>` : ''}
+        ${extra || ''}
       </div>
       <div class="stat-icon ${tint}">${icon(ic)}</div>
     </div>`,
@@ -2207,17 +2234,726 @@ function statsHtml() {
     .join('')}</div>`
 }
 
-// 概览「需要关注」默认只露前几条：站多了以后一屏全是红点，反而看不到下面的速览
+// ---------------------------------------------------------- 概览的监控数据
+let overviewMonitor = null
+let overviewMonitorAt = 0
+let overviewLoading = false
+let overviewDays = 14
+let overviewSpendRange = 'today'
+let overviewTokenRange = 'today'
+const OVERVIEW_MONITOR_TTL = 60 * 1000
+const SERIES_SLOTS = 18
+let chartSite = 'ALL'
+
+function seriesSlotOf(providerId) {
+  const text = String(providerId || '')
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0) % SERIES_SLOTS
+}
+
+function seriesHueMap(providerIds = []) {
+  const ids = [...new Set(providerIds.filter(Boolean))].sort()
+  const used = new Set()
+  const map = new Map()
+  for (const id of ids) {
+    let slot = seriesSlotOf(id)
+    let guard = 0
+    while (used.has(slot) && guard < SERIES_SLOTS) {
+      slot = (slot + 1) % SERIES_SLOTS
+      guard += 1
+    }
+    used.add(slot)
+    map.set(id, Math.round((slot * 360) / SERIES_SLOTS))
+  }
+  return map
+}
+
+function seriesColorOf(providerId, dark = false, hueMap = null) {
+  const hue = hueMap?.get(providerId) ?? Math.round((seriesSlotOf(providerId) * 360) / SERIES_SLOTS)
+  return dark ? `hsl(${hue} 62% 66%)` : `hsl(${hue} 52% 45%)`
+}
+
+function seriesVarsOf(providerId, hueMap = null) {
+  return `--series:${seriesColorOf(providerId, false, hueMap)};--series-dark:${seriesColorOf(
+    providerId,
+    true,
+    hueMap,
+  )}`
+}
+
+function loadOverviewMonitor(force = false) {
+  if (overviewLoading) return
+  if (!force && overviewMonitor && Date.now() - overviewMonitorAt < OVERVIEW_MONITOR_TTL) return
+  overviewLoading = true
+  api('GET', `/api/monitor?days=${overviewDays}`)
+    .then((data) => {
+      overviewMonitor = data
+      overviewMonitorAt = Date.now()
+      if (activeTab === 'overview') {
+        renderOverview()
+        translateDom($('#view-overview') || document.body)
+      } else {
+        dirtyTabs.add('overview')
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      overviewLoading = false
+    })
+}
+
+function latestBalancePoint(series) {
+  const list = Array.isArray(series) ? series : []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const point = list[i]
+    if (point && typeof point.total === 'number') return point
+  }
+  return null
+}
+
+function siteSpendOf(range = overviewSpendRange) {
+  const spend = overviewMonitor?.siteSpend
+  const rows = Object.values(spend?.byProvider || {})
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  const legacyKey = { d7: 'week', d30: 'month' }[key]
+  const fetched =
+    key === 'today'
+      ? rows.some((row) => row && row.todayFetchedAt)
+      : rows.some((row) => row && Number(row.days) > 0)
+  const row = spend?.[key] || (legacyKey ? spend?.[legacyKey] : null) || { actual: 0, requests: 0, providers: 0 }
+  return { spend, fetched, key, row }
+}
+
+function spendRangeLabels(spend) {
+  const rolling = Boolean(spend && (spend.d7 || spend.d30))
+  return rolling
+    ? { today: '今天', d7: '近7天', d30: '近30天' }
+    : { today: '今天', d7: '本周', d30: '本月' }
+}
+
+function money2(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function tokenUsageOf(range = overviewTokenRange) {
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  const precomputed = state.usageRanges?.[key]
+  if (precomputed) return precomputed
+  if (key === 'today') return state.usageToday
+  const byDay = state.usage?.byDay
+  if (!byDay) return null
+  const days = Object.keys(byDay).sort().slice(-(key === 'd7' ? 7 : 30))
+  const row = { requests: 0, input: 0, output: 0, cached: 0, cacheCreation: 0 }
+  for (const day of days) {
+    const value = byDay[day]
+    if (!value) continue
+    row.requests += value.requests || 0
+    row.input += value.input || 0
+    row.output += value.output || 0
+    row.cached += value.cached || 0
+    row.cacheCreation += value.cacheCreation || 0
+  }
+  return row
+}
+
+function overviewCardItems() {
+  const s = state.summary
+  const point = latestBalancePoint(overviewMonitor?.balanceSeries)
+  const providerTotal = s.providerTotal ?? s.providerCount
+  const counted = point ? Object.keys(point.perProvider || {}).length : 0
+  const balanceValue = point === null ? '—' : `${priceSym()}${money2(dispPrice(point.total))}`
+  const balanceSub =
+    point === null
+      ? '还没有余额快照'
+      : `${counted}/${providerTotal} 站 · 快照 ${String(point.day || '').slice(5)} · ${
+          priceSym() === '$' ? `≈ ¥${money(point.total)}` : `≈ $${money(point.total / rateCny())}`
+        }`
+
+  const { spend, fetched, row, key: spendKey } = siteSpendOf()
+  const spendValue = fetched ? `${priceSym()}${money2(row.actual)}` : '未采集'
+  const provs = (state.providers || []).filter((p) => !p.paused)
+  const expired = provs.filter((p) => p.hasAdminToken && p.tokenStatus === 'invalid')
+  const noSession = provs.filter((p) => !p.hasAdminToken)
+  const noBillApi = provs.length - expired.length - noSession.length
+  const spendSub = fetched
+    ? `${row.providers} 站${spendKey === 'today' && row.requests ? ` · ${row.requests} 次请求` : ''}${
+        spend?.anyTruncated && spendKey === 'today' ? ' · 有明细未拉全' : ''
+      }`
+    : expired.length > 0
+      ? t('{n} 个站点登录态已失效，续上才读得到账单', { n: expired.length })
+      : noSession.length === provs.length
+        ? t('还没有站点登录态：先到站点页「账号登录」')
+        : noBillApi > 0 && expired.length === 0
+          ? t('有站点没开账单接口，读不到就显示未采集')
+          : t('到「站点」页点「立即同步」后才读得到账单')
+  const renewAllBtn =
+    !fetched && expired.length > 0
+      ? `<div class="seg seg-tiny"><button data-act="renew-all-tokens" title="${esc(t('把登录态失效的站点依次续期一次（刷新令牌优先），再重新采集账单'))}">${t('全部续期')}</button></div>`
+      : ''
+  const spendLabels = spendRangeLabels(overviewMonitor?.siteSpend)
+  const spendSeg = `<div class="seg seg-tiny">${['today', 'd7', 'd30']
+    .map(
+      (value) =>
+        `<button data-overview-spend="${value}" class="${spendKey === value ? 'active' : ''}">${t(spendLabels[value])}</button>`,
+    )
+    .join('')}</div>`
+
+  const token = tokenUsageOf()
+  const tokenTokens = token ? (token.input || 0) + (token.output || 0) + (token.cached || 0) : 0
+  const tokenValue = token && token.requests ? formatTokens(tokenTokens) : '—'
+  const tokenSub = token && token.requests
+    ? t('输入 {a} / 输出 {b} / 缓存 {c}', {
+        a: formatTokens(token.input || 0),
+        b: formatTokens(token.output || 0),
+        c: formatTokens((token.cached || 0) + (token.cacheCreation || 0)),
+      })
+    : overviewTokenRange === 'today'
+      ? t('今天还没有请求')
+      : t(overviewTokenRange === 'd7' ? '近7天还没有请求' : '近30天还没有请求')
+  const tokenSeg = `<div class="seg seg-tiny">${[
+    ['today', '今天'],
+    ['d7', '近7天'],
+    ['d30', '近30天'],
+  ]
+    .map(
+      ([value, label]) =>
+        `<button data-overview-token="${value}" class="${overviewTokenRange === value ? 'active' : ''}">${t(label)}</button>`,
+    )
+    .join('')}</div>`
+  const today = state.usageToday
+  const latencyValue = today && Number.isFinite(today.avgLatencyMs) ? msText(today.avgLatencyMs) : '—'
+  const latencySub = today && today.requests
+    ? t('今天 {n} 次请求的均值', { n: today.requests })
+    : t('今天还没有请求')
+
+  return [
+    [t('站点'), providerTotal, t('个'), 'servers', 'tint-muted', t('在售 {n}', { n: s.providerCount })],
+    [t('总金额'), balanceValue, '', 'wallet', 'tint-accent', balanceSub],
+    [t('真实花费'), spendValue, '', 'receipt', 'tint-warn', spendSub, spendSeg + renewAllBtn],
+    [t('Token 用量'), tokenValue, '', 'box', 'tint-accent', tokenSub, tokenSeg],
+    [t('平均响应'), latencyValue, '', 'clock', 'tint-muted', latencySub],
+  ]
+}
+
+function overviewFlowCard() {
+  const rows = (state.routing || []).slice(0, 14)
+  const badgeOf = (outcome) => {
+    if (outcome === 'ok') return '<span class="badge ok">成功</span>'
+    if (outcome === 'ok-cut') return '<span class="badge ok">已交付 · 客户端先关</span>'
+    if (outcome === 'client-aborted') return '<span class="badge">取消</span>'
+    if (outcome === 'stream-broken') return '<span class="badge danger">断流</span>'
+    return '<span class="badge danger">失败</span>'
+  }
+  const body = rows
+    .map(
+      (row) => `<div class="monitor-flow-row">
+        <div class="monitor-flow-top">
+          <span class="monitor-flow-key">${esc(row.model || '—')}</span>
+          ${badgeOf(row.outcome)}
+        </div>
+        <div class="monitor-flow-meta">
+          <span>${esc(row.chosenProviderName || '—')}</span>
+          ${row.ttftMs ? `<span>${t('首字 {n}ms', { n: row.ttftMs })}</span>` : ''}
+          <span>${t('尝试 {n}', { n: row.attempts || 1 })}</span>
+          <span>${agoText(row.ts)}</span>
+        </div>
+      </div>`,
+    )
+    .join('')
+  return `<div class="card monitor-flow-card">
+    <div class="card-head"><h3>${t('实时流量')}</h3><span class="hint">${t('最近 {n} 次', { n: rows.length })}</span></div>
+    <div class="monitor-flow-list">
+      ${body || '<div class="empty small"><p>还没有请求。网关接到第一单后就会出现在这里。</p></div>'}
+    </div>
+  </div>`
+}
+
+function overviewTrendCard() {
+  const seg = [7, 14, 30]
+    .map(
+      (d) =>
+        `<button data-overview-days="${d}" class="${d === overviewDays ? 'active' : ''}">${t('{n} 天', { n: d })}</button>`,
+    )
+    .join('')
+  const head = `<div class="card-head"><h3>${t('余额概览')}</h3><div class="seg">${seg}</div></div>`
+  const data = overviewMonitor
+  if (!data) {
+    const emptyText = overviewLoading ? t('正在读监控数据…') : t('还没有同步到余额')
+    return `<div class="card monitor-chart-card">${head}<div class="empty small"><p>${emptyText}</p></div></div>`
+  }
+
+  const series = data.balanceSeries || []
+  const spend = data.spendSeries || []
+  const balanceRows = data.balanceByProvider || []
+  const providerIds = balanceRows
+    .filter(
+      (row) =>
+        row.balance !== null || spend.some((d) => (d.byProvider?.[row.providerId] || 0) > 0),
+    )
+    .map((row) => row.providerId)
+  if (chartSite !== 'ALL' && !providerIds.includes(chartSite)) chartSite = 'ALL'
+  const hueMap = seriesHueMap(providerIds)
+  const chart = monitorChartSvg(series, spend, {
+    selected: chartSite,
+    providerIds,
+    colorOf: (pid) => seriesColorOf(pid),
+    seriesVarsOf: (pid) => seriesVarsOf(pid, hueMap),
+    fx: rateCny(),
+  })
+  const chartCtx = {
+    days: series.map((d) => d.day),
+    balance: series.map((d) => {
+      if (chartSite === 'ALL') return typeof d.total === 'number' ? d.total : null
+      const raw = d.perProvider?.[chartSite]
+      return typeof raw === 'number' ? raw * rateCny() : null
+    }),
+    spend: spend.map((d) => d.byProvider || {}),
+    total: spend.map((d) => d.cny || 0),
+    site: chartSite,
+    names: Object.fromEntries(balanceRows.map((row) => [row.providerId, row.name])),
+    providers: providerIds,
+    colors: Object.fromEntries(providerIds.map((pid) => [pid, seriesColorOf(pid, false, hueMap)])),
+  }
+  const allChip = `<button class="monitor-chip${chartSite === 'ALL' ? ' is-on' : ''}" data-chart-site="ALL">${t('全部站点')}</button>`
+  const siteChips = balanceRows
+    .filter((row) => providerIds.includes(row.providerId))
+    .map((row) => {
+      const on = chartSite === row.providerId ? ' is-on' : ''
+      return `<button class="monitor-chip${on}" data-chart-site="${esc(
+        row.providerId,
+      )}" style="${seriesVarsOf(row.providerId, hueMap)}" title="${t('只看这个站')}"><span class="dot"></span>${esc(row.name)}</button>`
+    })
+    .join('')
+  return `<div class="card monitor-chart-card" data-chart-ctx="${esc(JSON.stringify(chartCtx))}">
+    ${head}
+    ${
+      chart
+        ? `<div class="chart-wrap">${chart}<div class="chart-tip" id="chart-tip" role="tooltip"></div></div>`
+        : '<div class="empty small"><p>还没有同步到余额。</p></div>'
+    }
+    <div class="chart-legend">
+      <span><i class="legend-line"></i>${
+        chartSite === 'ALL'
+          ? t('余额合计（{sym}，其他币种按汇率折算）', { sym: priceSym() })
+          : t('该站余额（{sym}）', { sym: priceSym() })
+      }</span>
+      <span><i class="legend-bar"></i>${chartSite === 'ALL' ? t('各站花费（堆叠）') : t('该站每日花费')}</span>
+    </div>
+    <div class="monitor-chips">${allChip}${siteChips}</div>
+  </div>`
+}
+
+function overviewCaptureRow() {
+  const failed = (overviewMonitor?.runs || []).filter((run) => !run.ok)
+  if (!failed.length) return ''
+  const names = [...new Set(failed.map((run) => run.providerName).filter(Boolean))]
+  const who = names.slice(0, 3).join('、')
+  return `<div class="notice danger">
+      <span class="name">采集失败</span>
+      <span class="desc">${names.length} 个站点 · ${agoText(failed[0].at)}</span>
+      <span class="grow"></span>
+      <span class="desc">${esc(who)}${names.length > 3 ? ` 等 ${names.length} 个` : ''}：${esc(failed[0].error || '读不到余额/账单')}</span>
+    </div>`
+}
+
+function overviewCardsHtml() {
+  if (state.providers.length === 0) return ''
+  return `<div class="monitor-cols monitor-cols--overview">${overviewTrendCard()}${overviewFlowCard()}</div>`
+}
+
+const OVERVIEW_BOARD_PREVIEW = 5
+let overviewBoard = 'calls'
+let overviewBoardOpen = false
+let overviewBoardWindow = 'month'
+
+const EXCLUDE_REASONS = {
+  probes: '探测样本不足',
+  quality: '质量不够高',
+  availability: '可用性不够高',
+  share: '调用占比已很高',
+  noQuota: '没有余额数据',
+  unpriced: '用量模型没有可计价供给',
+  noSpend: '本窗口没有消耗',
+}
+
+function boardWindowOf(data) {
+  const windows = Array.isArray(data?.windows) && data.windows.length
+    ? data.windows
+    : [{ id: 'days30', label: '近 30 天', boards: data?.boards || [] }]
+  const win = windows.find((w) => w.id === overviewBoardWindow)
+    || windows.find((w) => w.id === data?.defaultWindow)
+    || windows[0]
+  return { windows, win }
+}
+
+function boardBarPercent(row, board, rows) {
+  if (board?.kind === 'days') {
+    const max = Math.max(1, ...rows.map((r) => Number(r.daysLeft) || 0))
+    return Math.max(2, Math.min(100, ((Number(row.daysLeft) || 0) / max) * 100))
+  }
+  if (board?.kind === 'score') return Math.max(2, Math.min(100, Number(row.score) || 0))
+  if (board?.id === 'value') {
+    const worst = Math.max(1, ...rows.map((r) => Number(r.premiumPct) || 0))
+    return Math.max(2, 100 - ((Number(row.premiumPct) || 0) / worst) * 90)
+  }
+  const max = Math.max(1, ...rows.map((r) => Number(r.requests) || 0))
+  return Math.max(2, ((Number(row.requests) || 0) / max) * 100)
+}
+
+const pctText = (value, digits = 1) => (typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(digits)}%` : '—')
+
+function boardMainText(row, board) {
+  if (board?.kind === 'days') {
+    const d = Number(row.daysLeft)
+    if (!Number.isFinite(d)) return '—'
+    return d >= 365 ? `${(d / 365).toFixed(1)} ${t('年')}` : `${Math.round(d)} ${t('天')}`
+  }
+  if (board?.id === 'value') {
+    const eff = Number(row.effectiveCny)
+    if (!Number.isFinite(eff)) return '—'
+    return `${priceSym()}${eff < 1 ? eff.toFixed(4) : money(dispPrice(eff))}/Mtok`
+  }
+  if (board?.kind === 'score') return `${row.score} ${t('分')}`
+  return `${Number(row.requests || 0).toLocaleString('en-US')} ${t('次')}`
+}
+
+function boardSubText(row, board) {
+  if (board?.id === 'calls') {
+    const share = typeof row.share === 'number' ? Math.round(row.share * 100) : '—'
+    const err = typeof row.errorRate === 'number' ? `${(row.errorRate * 100).toFixed(1)}%` : '—'
+    const ttft = row.avgTtftMs ? t(' · 首字 {ms}ms', { ms: Math.round(row.avgTtftMs / 100) * 100 }) : ''
+    return t('占 {pct}% · 错误 {err}', { pct: share, err }) + ttft
+  }
+  if (board?.id === 'value') {
+    const premium = Number(row.premiumPct) || 0
+    const tag = premium <= 0.1 ? t('同模型最省') : t('比最省贵 {pct}%', { pct: premium.toFixed(1) })
+    return `${t('实付 {price}', { price: priceText(row.priceCny) })} · ${tag} · ${esc(row.modelKey || '')}`
+  }
+  if (board?.id === 'quality') {
+    const err = typeof row.errorRate === 'number' ? `${(row.errorRate * 100).toFixed(1)}%` : '—'
+    return t('探针 {q} · 可用 {avail} · 错误 {err}', {
+      q: row.probeQuality ?? '—',
+      avail: pctText(row.availability, 0),
+      err,
+    })
+  }
+  if (board?.id === 'stability') {
+    return t('可用 {avail} · 成功率 {succ} · {n} 次', {
+      avail: pctText(row.availability, 0),
+      succ: pctText(row.successRate, 0),
+      n: Number(row.requests || 0).toLocaleString('en-US'),
+    })
+  }
+  if (board?.id === 'treasure') {
+    return t('质量 {q} · 可用 {avail} · 占 {share}% 调用', {
+      q: row.quality ?? '—',
+      avail: pctText(row.availability, 0),
+      share: typeof row.share === 'number' ? Math.round(row.share * 100) : '—',
+    })
+  }
+  return t('余额 {quota} · 日均 {per} · 已用 {spend}', {
+    quota: priceText(row.quotaCny),
+    per: `${priceSym()}${Number(row.spendPerDay || 0).toFixed(3)}`,
+    spend: priceText(row.spendCny),
+  })
+}
+
+function boardExcludedText(board) {
+  const excluded = Array.isArray(board?.excluded) ? board.excluded : []
+  if (excluded.length === 0) return ''
+  const parts = excluded.map((item) => {
+    if (typeof item === 'string') return esc(item)
+    const why = Array.isArray(item.reasons) && item.reasons.length
+      ? item.reasons.map((code) => t(EXCLUDE_REASONS[code] || code)).join(t('、'))
+      : t(item.why || '')
+    return `${esc(item.providerName || item.name || '')}（${why}）`
+  })
+  return `<div class="board-foot"><span class="desc">${t('未上榜：{list}', { list: parts.join('、') })}</span></div>`
+}
+
+function overviewBoardsHtml() {
+  const data = state.leaderboards
+  if (!data) return ''
+  const { windows, win } = boardWindowOf(data)
+  if (!win) return ''
+  const boards = Array.isArray(win.boards) ? win.boards : []
+  if (boards.length === 0) return ''
+  const board = boards.find((b) => b.id === overviewBoard) || boards[0]
+  const rows = Array.isArray(board.rows) ? board.rows : []
+  const shown = overviewBoardOpen ? rows : rows.slice(0, OVERVIEW_BOARD_PREVIEW)
+  const tabs = boards
+    .map((b) => `<button class="board-tab${b.id === board.id ? ' is-active' : ''}" data-act="board-pick" data-board="${esc(b.id)}">${t(b.title || b.id)}<span class="seg-count">${b.rows.length}</span></button>`)
+    .join('')
+  const windowChips = windows.length > 1
+    ? `<div class="seg board-window">${windows
+        .map((w) => `<button class="${w.id === win.id ? 'active' : ''}" data-act="board-window" data-window="${esc(w.id)}">${t(w.label)}</button>`)
+        .join('')}</div>`
+    : `<span class="desc board-window">${t(win.label)}</span>`
+  const body = shown.length === 0
+    ? `<div class="board-empty desc">${t('暂时没有满足条件的站点')}</div>`
+    : shown.map((row) => {
+        const bar = boardBarPercent(row, board, rows)
+        const rank = row.rank || 0
+        const rankClass = rank <= 3 ? ` board-rank--${rank}` : ''
+        return `<div class="board-row" role="button" tabindex="0" data-goto="providers">
+          <span class="board-rank${rankClass}">${rank}</span>
+          <span class="board-name">${esc(row.providerName)}</span>
+          <span class="board-bar"><i style="width:${bar.toFixed(1)}%"></i></span>
+          <span class="board-main">${boardMainText(row, board)}</span>
+          <span class="board-sub desc">${boardSubText(row, board)}</span>
+        </div>`
+      }).join('')
+  const moreBtn = rows.length > OVERVIEW_BOARD_PREVIEW
+    ? `<div class="board-foot"><button class="link-btn" data-act="board-more">${overviewBoardOpen ? t('收起') : t('展开全部 {n} 个', { n: rows.length })}</button></div>`
+    : ''
+  return `<h3 class="section-title">
+    <span class="s-icon">${icon('chart')}</span>${t('站点排行榜')}
+  </h3>
+  <section class="board-card">
+    <div class="board-head">
+      <div class="seg board-tabs">${tabs}</div>
+      ${windowChips}
+    </div>
+    <div class="board-note desc">${t(board.note)}</div>
+    <div class="board-list">${body}</div>
+    ${moreBtn}
+    ${boardExcludedText(board)}
+  </section>`
+}
+
+function showChartTip(hitEl) {
+  const card = hitEl.closest('[data-chart-ctx]')
+  const tip = document.getElementById('chart-tip')
+  if (!card || !tip) return
+  let ctx
+  try {
+    ctx = JSON.parse(card.dataset.chartCtx)
+  } catch {
+    return
+  }
+  const i = Number(hitEl.dataset.chartDay)
+  if (!Number.isInteger(i) || i < 0) return
+
+  // 注意不能叫 money：那会和模块级 money() 撞名，函数体里再调用就是
+  // 自我引用的 TDZ 错误（整个 hover 处理器会静默失败）
+  const fmtMoney = (v) => `${priceSym()}${money(dispPrice(v))}`
+  const rows = []
+
+  if (ctx.site === 'ALL') {
+    const bal = ctx.balance[i]
+    rows.push(`<div class="chart-tip-head">${esc(ctx.days[i])}</div>`)
+    // 先给「这一天花了多少」，再拆到各站，最后才是余额：
+    // 之前把余额放最上面，下面那排小数会被读成「各站余额」，和侧栏余额对不上。
+    rows.push(`<div class="chart-tip-row"><span>${t('花费合计（站点账单）')}</span><b>${fmtMoney(ctx.total[i] || 0)}</b></div>`)
+    const parts = ctx.providers
+      .map((pid) => ({ pid, name: ctx.names[pid] || pid, value: ctx.spend[i]?.[pid] || 0 }))
+      .filter((r) => r.value > 0)
+      .sort((a, b) => b.value - a.value)
+    for (const part of parts) {
+      rows.push(
+        `<div class="chart-tip-row"><span><i class="chart-tip-dot" style="background:${esc(ctx.colors[part.pid] || 'var(--faint)')}"></i>${esc(part.name)}</span><span>${fmtMoney(part.value)}</span></div>`,
+      )
+    }
+    rows.push(
+      `<div class="chart-tip-sep"></div><div class="chart-tip-row"><span>${t('余额合计')}</span><b>${bal === null ? '—' : fmtMoney(bal)}</b></div>`,
+    )
+  } else {
+    const bal = ctx.balance[i]
+    rows.push(`<div class="chart-tip-head">${esc(ctx.days[i])} · ${esc(ctx.names[ctx.site] || ctx.site)}</div>`)
+    rows.push(`<div class="chart-tip-row"><span>${t('余额')}</span><b>${bal === null ? '—' : fmtMoney(bal)}</b></div>`)
+    rows.push(`<div class="chart-tip-row"><span>${t('花费（站点账单）')}</span><b>${fmtMoney(ctx.spend[i]?.[ctx.site] || 0)}</b></div>`)
+  }
+
+  tip.innerHTML = rows.join('')
+  tip.classList.add('is-on')
+
+  // 定位：跟随光标所在列，靠右时翻到左侧
+  const wrap = tip.parentElement
+  const wrapRect = wrap.getBoundingClientRect()
+  const hitRect = hitEl.getBoundingClientRect()
+  const centerX = hitRect.left + hitRect.width / 2 - wrapRect.left
+  const tipW = tip.offsetWidth
+  let left = centerX + 14
+  if (left + tipW > wrapRect.width) left = centerX - tipW - 14
+  tip.style.left = `${Math.max(0, left)}px`
+  tip.style.top = '12px'
+}
+
 const OVERVIEW_ISSUE_PREVIEW = 4
 let overviewIssuesOpen = false
+let overviewSub = ''
+
+function monitorChartSvg(balanceSeries = [], spendSeries = [], options = {}) {
+  const W = 760
+  const H = 240
+  const padL = 54
+  const padR = 54
+  const padT = 14
+  const padB = 26
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+  const n = Math.max(balanceSeries.length, spendSeries.length)
+  if (n === 0) return ''
+
+  const {
+    selected = 'ALL',
+    providerIds = [],
+    colorOf = () => 'var(--accent)',
+    seriesVarsOf = () => '',
+    fx = 7.2,
+  } = options
+  const isAll = selected === 'ALL'
+  const accent = isAll ? 'var(--accent)' : colorOf(selected)
+  // 深色主题下同一站用亮一档的色（切主题只换 CSS 变量，不重新渲染）
+  const accentDark = isAll ? 'var(--accent)' : colorOf(selected, true)
+
+  // 余额序列：全部用后端 total（人民币），单站用该站余额折人民币
+  const balVals = balanceSeries.map((d) => {
+    if (isAll) return typeof d.total === 'number' ? d.total : null
+    const raw = d.perProvider?.[selected]
+    return typeof raw === 'number' ? raw * fx : null
+  })
+
+  const known = balVals.filter((v) => v !== null).map((v) => dispPrice(v))
+  const hasSpend = spendSeries.some((d) => {
+    if (isAll) return providerIds.some((pid) => (d.byProvider?.[pid] || 0) > 0)
+    return (d.byProvider?.[selected] || 0) > 0
+  })
+  if (known.length === 0 && !hasSpend) return ''
+
+  let min = known.length ? Math.min(...known) : 0
+  let max = known.length ? Math.max(...known) : 1
+  if (min === max) {
+    min = Math.max(0, min - 1)
+    max += 1
+  }
+  max += (max - min) * 0.15
+
+  // 花费：全部按当日所有站合计定轴，单站按该站
+  const spendVals = spendSeries.map((d) => {
+    const cny = isAll
+      ? providerIds.reduce((sum, pid) => sum + (d.byProvider?.[pid] || 0), 0)
+      : (d.byProvider?.[selected] || 0)
+    return dispPrice(cny) ?? 0
+  })
+  const spendMax = Math.max(0.01, ...spendVals) * 1.15
+
+  const x = (i) => padL + (n === 1 ? innerW / 2 : (i / (n - 1)) * innerW)
+  const yBal = (v) => padT + innerH - ((v - min) / (max - min)) * innerH
+  const ySpend = (v) => padT + innerH - (v / spendMax) * innerH
+  const barW = Math.max(3, Math.min(24, (innerW / Math.max(n, 1)) * 0.5))
+
+  // 网格 + 双轴刻度
+  const grid = [0, 1, 2, 3]
+    .map((i) => {
+      const ratio = i / 3
+      const py = padT + innerH * (1 - ratio)
+      const balLabel = min + (max - min) * ratio
+      const spendLabel = spendMax * ratio
+      return `<line class="grid-line" x1="${padL}" x2="${W - padR}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" />
+      <text class="axis-label" x="${padL - 8}" y="${(py + 3.5).toFixed(1)}" text-anchor="end">${priceSym()}${money(balLabel)}</text>
+      <text class="axis-label" x="${W - padR + 8}" y="${(py + 3.5).toFixed(1)}">${priceSym()}${money(spendLabel)}</text>`
+    })
+    .join('')
+
+  // 柱子
+  let bars = ''
+  spendSeries.forEach((d, i) => {
+    const cx = x(i)
+    if (isAll) {
+      let acc = 0
+      for (const pid of providerIds) {
+        const cny = d.byProvider?.[pid] || 0
+        if (cny <= 0) continue
+        const v = dispPrice(cny) ?? 0
+        if (v <= 0) continue
+        const y0 = ySpend(acc)
+        const y1 = ySpend(acc + v)
+        bars += `<rect class="spend-seg" style="${seriesVarsOf(pid)}" x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.8, y0 - y1).toFixed(1)}" rx="1" opacity="0.85" />`
+        acc += v
+      }
+    } else {
+      const v = spendVals[i]
+      if (v <= 0) return
+      const y1 = ySpend(v)
+      bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, padT + innerH - y1).toFixed(1)}" rx="1" fill="${accent}" opacity="0.3" />`
+    }
+  })
+
+  // 余额折线（连续有效点才连）
+  const segments = []
+  let current = []
+  balVals.forEach((raw, i) => {
+    const v = raw === null ? null : dispPrice(raw)
+    if (v === null) {
+      if (current.length) segments.push(current)
+      current = []
+      return
+    }
+    current.push([x(i), yBal(v)])
+  })
+  if (current.length) segments.push(current)
+  const linePaths = segments
+    .filter((seg) => seg.length > 1)
+    .map((seg) => `M${seg.map(([px, py]) => `${px.toFixed(1)} ${py.toFixed(1)}`).join('L')}`)
+    .join(' ')
+  const dots = segments
+    .flat()
+    .map(([px, py]) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" />`)
+    .join('')
+
+  // 逐日命中区：悬停看当天明细（余额 + 各站花费）。
+  // 同时做成可聚焦：键盘 Tab 到某一天也能看到同一份提示（焦点事件在上面的全局监听里）
+  const hits = balanceSeries
+    .map((d, i) => {
+      const w = innerW / Math.max(n, 1)
+      const spendValue = spendVals[i] || 0
+      const balValue = balVals[i]
+      const label = `${d.day}：${t('花费')} ${priceSym()}${money(spendValue)}${
+        balValue === null || balValue === undefined
+          ? ''
+          : `，${t('余额')} ${priceSym()}${money(dispPrice(balValue) ?? 0)}`
+      }`
+      // pointer-events="all" 必须显式写：fill="transparent" 的 rect 在 SVG 里
+      // 默认不接收指针事件（透明填充被当成不可见），悬停会直接穿透到 svg
+      return `<rect x="${(x(i) - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${innerH}" fill="transparent" pointer-events="all" tabindex="0" role="img" aria-label="${esc(label)}" data-chart-day="${i}" />`
+    })
+    .join('')
+
+  const step = Math.max(1, Math.ceil(n / 7))
+  const dayLabels = balanceSeries
+    .map((d, i) => {
+      const keep = (i > 0 && i % step === 0) || (i === n - 1 && n > 1)
+      if (!keep) return ''
+      const anchor = i === n - 1 ? 'end' : 'middle'
+      return `<text class="axis-label" x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${esc(String(d.day).slice(5))}</text>`
+    })
+    .join('')
+
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('余额与花费趋势'))}" style="--chart-accent:${accent};--chart-accent-dark:${accentDark}">
+    ${grid}
+    ${bars}
+    ${linePaths ? `<path class="line" d="${linePaths}" />` : ''}
+    <g class="dots">${dots}</g>
+    ${dayLabels}
+    ${hits}
+  </svg>`
+}
 
 function renderOverview() {
   const view = $('#view-overview')
   const scores = state.scores || {}
   const providers = state.providers
-
+  loadOverviewMonitor()
   if (providers.length === 0) {
-    setPageSubFor('overview', '还没有数据')
+    overviewSub = '还没有数据'
+    setPageSubFor('overview', overviewSub)
     view.innerHTML = `
       <div class="empty">
         <h3>从添加一个中转站开始</h3>
@@ -2227,7 +2963,6 @@ function renderOverview() {
     return
   }
 
-  // 探针判定有问题的供给——按站点聚合，避免同一个站刷屏
   const issueMap = new Map()
   for (const [offerId, score] of Object.entries(scores)) {
     if (!['degraded', 'unstable', 'stale'].includes(score.status)) continue
@@ -2242,11 +2977,10 @@ function renderOverview() {
     if (score.availability !== null && score.availability < 0.8) entry.reasons.add('可用率低')
     if (score.fingerprintRate !== null && score.fingerprintRate < 1) entry.reasons.add('指纹不符')
     if (score.truncationRate !== null && score.truncationRate < 1) entry.reasons.add('输出截断')
-    if (score.billingRate !== null && score.billingRate < 1) entry.reasons.add('用量虚报')
+    if (score.billingRate !== null && score.billingRate < 1) entry.reasons.add('计费异常')
     issueMap.set(provider.id, entry)
   }
   const issues = [...issueMap.values()]
-
   const issueRows = (list) =>
     list
       .map(
@@ -2259,13 +2993,14 @@ function renderOverview() {
         </div>`,
       )
       .join('')
-
+  const captureRow = overviewCaptureRow()
   const hiddenCount = overviewIssuesOpen ? 0 : Math.max(0, issues.length - OVERVIEW_ISSUE_PREVIEW)
   const issueBlock =
     issues.length === 0
       ? `
     <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注</h3>
     <div class="notice-list">
+      ${captureRow}
       <div class="notice calm">
         <span class="name">一切正常</span>
         <span class="grow"></span>
@@ -2275,6 +3010,7 @@ function renderOverview() {
       : `
     <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注（${issues.length} 个站点）</h3>
     <div class="notice-list">
+      ${captureRow}
       ${issueRows(overviewIssuesOpen ? issues : issues.slice(0, OVERVIEW_ISSUE_PREVIEW))}
       ${
         hiddenCount > 0
@@ -2291,7 +3027,6 @@ function renderOverview() {
     const rb = rankingMap.get(b.id)?.score
     return (rb ?? -1) - (ra ?? -1)
   })
-
   const siteRows = orderedProviders.map((provider) => {
     const offers = state.offers.filter((o) => o.providerId === provider.id)
     const healthy = offers.filter((o) => scores[o.id]?.routable).length
@@ -2299,7 +3034,6 @@ function renderOverview() {
     const rank = rankingMap.get(provider.id)
     const issue = issueMap.get(provider.id)
     const dotClass = issue ? (issue.severe ? 'red' : 'yellow') : rank ? 'green' : 'gray'
-
     const scoreCell = rank
       ? `<div class="score-wrap">
            <b>${rank.score}</b>
@@ -2309,7 +3043,6 @@ function renderOverview() {
            rank.avgQuality !== null ? ` · 质量 ${rank.avgQuality.toFixed(2)}` : ''
          }${rank.avgTtft ? ` · ${rank.avgTtft}ms` : ''}${rank.probes ? ` · ${rank.probes} 次` : ''}</div>`
       : '<span style="color:var(--faint)">未探测</span>'
-
     return `
       <tr>
         <td><span class="dot ${dotClass}"></span>${esc(provider.name)}</td>
@@ -2321,14 +3054,17 @@ function renderOverview() {
       </tr>`
   }).join('')
 
-  setPageSubFor(
-    'overview',
-    `${state.summary.providerCount} 个站点 · ${state.summary.offerCount} 条模型供给 · ${state.probeTotal} 次探测`,
-  )
+  const summaryIgnored = state.summary.ignoredOfferCount || 0
+  overviewSub = `${state.summary.providerTotal ?? state.summary.providerCount} 个站点（在售 ${state.summary.providerCount}） · ${state.summary.offerCount} 条模型供给${
+    summaryIgnored > 0 ? `（另有 ${summaryIgnored} 条在忽略名单里）` : ''
+  } · ${state.probeTotal} 次探测`
+  setPageSubFor('overview', overviewSub)
 
   view.innerHTML = `
-    ${headlineHtml()}
     ${statsHtml()}
+    ${headlineSectionHtml()}
+    ${overviewCardsHtml()}
+    ${overviewBoardsHtml()}
     ${issueBlock}
     <h3 class="section-title">
       <span class="s-icon">${icon('table')}</span>站点速览
@@ -4831,33 +5567,20 @@ function blendWeight() {
  */
 function officialChipHtml(official) {
   if (!official || official.blendedCnyPerMtok === null) return ''
-  // 先官方原价（含币种与单位），后有效成本；缺哪个价用 — 占位
+  // 只标原厂价。中转站里「站内美元」和人民币本来就是 1:1，把原厂价再折成一个
+  // 站内价，只是同一个东西多乘一次汇率——看着像两个价，反而更乱。
+  // 「这家站相对原厂打了几折」由价格列的「原厂 x%」回答，那里才是用来比的数。
   // 币种符号：¥ = 官方人民币价，$ = 站内美元，R$ = 真实美元（国外官方价）
   const cur = official.currency === 'CNY' ? '¥' : official.currency === 'RUSD' ? 'R$' : '$'
-  const detail = `${t('原厂价')} ${t('输入')} ${cur}${official.in ?? '—'} · ${t('输出')} ${cur}${official.out ?? '—'}（${t('每百万 token')}）`
-  const w = Math.round(blendWeight() * 100)
-  const title = t('{detail} · 原厂有效成本 = 输入按 {w}%、输出按 {ow}% 加权；在「基准价」页可改', {
-    detail,
-    w,
-    ow: 100 - w,
+  const num = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : String(v))
+  const title = t('原厂价（{cur}，每百万 token）：输入 {i} · 输出 {o}{peak}', {
+    cur,
+    i: num(official.in),
+    o: num(official.out),
+    peak: official.hasOffPeak ? t('；这个模型有峰谷价，站点是按其中一侧标倍率的') : '',
   })
-  // 有效成本**已经是站内口径**（RUSD 已在 officialCost 里乘过汇率），
-  // 不能再走 priceText() 按显示币种折第二次——R$ 模式下同一个数会被折两遍，
-  // 而 $ 模式下又会出现「原厂 R$2/R$10 → 有效 $53.50」这种标签和数值对不上的
-  // 显示（看着像贵了 148 倍，其实是 8.00 站内口径 × 6.69 汇率的展示错位）。
-  // 这里用 raw 版：只加当前显示币种符号，不再做任何换算。
-  const rawPrice = (v) =>
-    v === null || v === undefined || !Number.isFinite(v) ? '—' : `${priceSym()}${money(v)}`
-  // 填了峰谷价（如 DeepSeek 空闲时段减半）：分「峰 / 谷」展示两个有效成本
-  const hasPeak = official.hasOffPeak && official.offPeakBlendedCnyPerMtok !== null
-  const eff = hasPeak
-    ? `${t('峰')}${rawPrice(official.blendedCnyPerMtok)} / ${t('谷')}${rawPrice(official.offPeakBlendedCnyPerMtok)}`
-    : rawPrice(official.blendedCnyPerMtok)
-  // 明确标出两个口径的差别：原厂价用原币种（R$ / ¥ / $），有效成本统一换算成
-  // 站内口径（¥/$，1:1）。两者差一个汇率是**正常的**——原厂是真实美元、
-  // 站内是中转站自己的计价单位。不写清楚就会被读成「官方价贵了 148 倍」，
-  // 而实际含义是「官方 $2/10 vs 中转站 0.047 折 = 21 倍，再乘 6.69 汇率」
-  return `<span class="official-chip" title="${esc(title)}">${t('原厂')} ${cur}${official.in ?? '—'}/${cur}${official.out ?? '—'} /M → ${t('站内口径')} ${eff}/M</span>`
+  // 单位只写一次：两个数字共用结尾的 /M，每个数后面都挂一遍太碎
+  return `<span class="official-chip" title="${esc(title)}">${t('原厂')} ${cur}${num(official.in)}/${cur}${num(official.out)} <span class="unit">/M</span></span>`
 }
 
 /**
@@ -4883,6 +5606,26 @@ function baseBasisTitle(basis) {
     : t('与官方谷价 {a}/{b} 一致', { a: fmt(o?.offPeakIn), b: fmt(o?.offPeakOut) })
   const warn = basis?.conflict ? t('（标价与账单结论不同，以账单为准）') : ''
   return t('基准价口径：{cmp}{warn} · {src} · 倍率不可直接横向比较——同样实际单价，拿峰价当基准的站倍率天然只有拿谷价的一半', { cmp, warn, src })
+}
+
+/**
+ * 峰谷双格角标：这家站这个模型按「峰价 / 谷价」两套计费。
+ *
+ * 两个小方框，当前时段那个亮绿、另一个灰——一眼看出现在按哪一侧算钱。
+ * 时段由服务端 core/pricing/peak-slot.js 判定（api state 的 slot 字段），
+ * 前端不自己算时间，避免两台机器的时钟/时区给出不同结论。
+ */
+function slotPairHtml(candidate) {
+  if (!candidate?.hasOffPeak) return ''
+  const now = state?.slot?.slot === 'peak' ? 'peak' : 'offpeak'
+  const windows = (state?.slot?.windows || []).map(([a, b]) => `${String(a).padStart(2, '0')}–${String(b).padStart(2, '0')}`).join(' / ')
+  const tip = t('这个模型按峰谷价计费：现在{label}时，按{label}价算。峰段：工作日 {w}（{clock} 判定）', {
+    label: now === 'peak' ? t('峰') : t('谷'),
+    w: windows || t('09–12 / 14–18'),
+    clock: state?.slot?.clock || '',
+  })
+  const on = (k) => (now === k ? ' on' : ' off')
+  return `<span class="slot-pair" title="${esc(tip)}"><i class="slot-chip${on('peak')}">${t('峰')}</i><i class="slot-chip${on('offpeak')}">${t('谷')}</i></span>`
 }
 
 /** 角标本体：只有 peak / offpeak 画（custom、none 一律不画） */
@@ -5112,48 +5855,6 @@ function igGlobHits(pattern, rows) {
       igGlobMatch(pattern, row.display) ||
       (row.names || []).some((name) => igGlobMatch(pattern, name)),
   )
-}
-
-// ── 决策页次行的三个数字（速度 / 今日用量 / 差价比）──────────────────
-// 全是纯函数，便于单测：格式统一了，同一个数在别处不会长得不一样。
-function decMsText(value) {
-  const ms = Number(value)
-  if (!Number.isFinite(ms) || ms <= 0) return ''
-  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
-}
-
-function decTokensText(value) {
-  const n = Number(value)
-  if (!Number.isFinite(n) || n < 0) return ''
-  return n < 10000 ? String(Math.round(n)) : `${(n / 10000).toFixed(1)}万`
-}
-
-/**
- * 今日各「模型 × 站点」的 token 用量：从已有的 usage.buckets 里算一遍，
- * 整页只算一次（渲染前建索引），**绝不为每一行单独发请求**。
- */
-function decTodayUsageIndex() {
-  const days = (state.usage?.days || []).filter(Boolean).sort()
-  const today = days[days.length - 1] || ''
-  const map = new Map()
-  if (!today) return map
-  for (const bucket of state.usage?.buckets || []) {
-    if (!bucket || bucket.day !== today) continue
-    const key = `${identityOf(bucket.model)}|${bucket.providerId || ''}`
-    const tokens = Number(bucket.row?.input || 0) + Number(bucket.row?.output || 0)
-    map.set(key, (map.get(key) || 0) + tokens)
-  }
-  return map
-}
-
-/** 一条次行的文字：有就写、没有就降级；差价比不成立时整段不写。 */
-function decSublineText(parts) {
-  const seg = []
-  seg.push(`${t('首字')} ${parts.ttft || t('未测')}`)
-  if (parts.gen) seg.push(`${t('生成')} ${parts.gen}`)
-  seg.push(`${t('今日')} ${parts.tokens || '—'} token`)
-  if (parts.savePct) seg.push(parts.savePct)
-  return seg.join(' · ')
 }
 
 /** 当前「对外放行」的模型身份键；null = 全部放行 */
@@ -5696,20 +6397,24 @@ const STATUS_TAG = {
  *   hide     —— 不画的标签。比价页那种价格表里「可用」是默认状态、「兜底」是
  *               决策页的概念（谁先派活），标在价目表上只是噪声
  */
-function statusBadges(tags, { blocked = null, hide = [] } = {}) {
+function statusBadges(tags, { blocked = null, hide = [], reason = '' } = {}) {
   const kinds = Array.isArray(tags) ? tags : []
+  // reason：这一行为什么长这样。以前它是徽章下面另起一行的小字，一行就占掉
+  // 半行高度、还把整列挤宽；改成徽章的悬浮提示——想看的人悬停就看得到，
+  // 不想看的人不必为它付版面（2026-12-12 用户要求）。
+  const tip = reason ? ` title="${esc(reason)}"` : ''
   const html = kinds
     .filter((kind) => !hide.includes(kind))
     .map((kind) => {
       const spec = STATUS_TAG[kind]
-      if (!spec) return `<span class="badge">${esc(kind)}</span>`
+      if (!spec) return `<span class="badge"${tip}>${esc(kind)}</span>`
       const label =
         kind === 'blocked'
           ? blockedLabel(blocked)
           : kind === 'awaiting-recovery'
             ? blockedLabel(blocked, { pending: true })
             : t(spec.label)
-      return `<span class="badge${spec.cls ? ` ${spec.cls}` : ''}">${label}</span>`
+      return `<span class="badge${spec.cls ? ` ${spec.cls}` : ''}"${tip}>${label}</span>`
     })
   return html.join(' ')
 }
@@ -5746,44 +6451,13 @@ function renderRoute() {
 }
 
 /**
- * 出口状态条：智能决策页最上面那一条。
+ * 出口状态条已下线（2026-12-12 用户要求）。
  *
- * 为什么放在这里而不是诊断页：用户「全都访问不了」的时候第一眼看的就是这一页，
- * 而这一页满屏红标**长得就像「这些站都坏了」**。真正的原因常常是出口断了。
- * 不把对照证据放在同一屏，人就只能猜——2026-11-14 就是这么耗掉半小时的。
- *
- * 没有自检记录时**不显示**（而不是显示「未知」）：新装用户第一眼应该看到站点表，
- * 而不是一条他看不懂的灰条。
+ * 原来这里会显示「出口正常：3/3 个对照地址通」这类结论。对普通用户来说
+ * 「对照地址」「出口自检」全是黑话，看懂了也不知道该做什么；它诊断的那个场景
+ * （全线失败到底是我断网还是站坏了）在「诊断系统」页有完整的对照，那里才是
+ * 需要判断的人会去的地方。所以这一页不再渲染任何出口状态。
  */
-function egressBannerHtml() {
-  const info = state.egress
-  const latest = info?.latest
-  if (!latest) return ''
-  const verdict = info.verdict || 'unknown'
-  const targets = latest.targets || []
-  const reachable = targets.filter((t) => t?.ok).length
-  const at = Date.parse(latest.at || '')
-  const ageMin = Number.isFinite(at) ? Math.round((Date.now() - at) / 60000) : null
-  const ageText = ageMin === null ? '' : ageMin <= 1 ? t('刚刚') : t('{n} 分钟前', { n: ageMin })
-  // 结论过期就不能再拿它当「现在」的证据：断网期间的自检说「不通」，
-  // 但网络可能早就好了；反过来更危险——两小时前的「通」不能证明刚才的失败不是出口问题。
-  const stale = ageMin !== null && ageMin > 5
-  const cls = verdict === 'ok' ? 'calm' : verdict === 'partial' ? 'warn' : 'danger'
-  const text =
-    verdict === 'ok'
-      ? t('出口正常：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
-      : verdict === 'partial'
-        ? t('出口部分可用：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
-        : t('出口不通：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
-  const detail = info.attribution?.detail || ''
-  return `
-    <div class="notice ${cls}" style="margin-bottom:10px">
-      <span class="name">${esc(text)}</span>
-      <span class="grow"></span>
-      <span class="desc">${esc(ageText)}${stale ? t(' · 结论已过期，建议重测') : ''}</span>
-      ${detail ? `<div class="desc" style="flex-basis:100%;margin-top:4px">${esc(detail)}</div>` : ''}
-    </div>`
-}
 
 function renderDecision() {
   const view = $('#view-decision')
@@ -5838,12 +6512,9 @@ function renderDecision() {
   const sortMark = (key) => (mode === key ? ' sort-by' : '')
 
 
-  const simple = decisionSimple()
   const blocks = visibleDecisions.map((decision) => {
     const panelKey = `decision:${decision.modelKey}`
-    // 两个档位共用同一个 key，但语义相反：完整版记的是「被我收起了」，
-    // 简洁版记的是「被我点开了」。各存一份状态互不影响，切回去还是原来那张表。
-    const isCollapsed = simple ? !simpleExpanded.has(panelKey) : collapsedPanels.has(panelKey)
+    const isCollapsed = collapsedPanels.has(panelKey)
     // 「合并后这个模型到底有几种写法、分别是谁」必须在决策页也能看见：
     // 同一行里 8 条候选来自两个站名，不标出来用户会以为候选重复了。
     // 展示名用来比对，命中说明这一站的写法就是常用写法，没必要在行里重复一遍
@@ -5865,12 +6536,49 @@ function renderDecision() {
         dominantCount = count
       }
     }
+    // 当前档位：表里「排序键」列必须显示这一档真正用来排序的那个值，
+    // 否则用户切档后会看到数字和名次对不上，以为排序坏了（档位来源与网关同一个 settings.decisionMode）
+    const decisionModeNow = state.decisionMode || state.settings?.decisionMode || 'value'
+    const decisionModeLabel =
+      (state.decisionModes || []).find((m) => m.key === decisionModeNow)?.label || decisionModeNow
+    const sortKeyOf = (c) => {
+      if (!c) return null
+      if (decisionModeNow === 'price') return Number.isFinite(c.price) ? c.price : null
+      if (decisionModeNow === 'quality') return Number.isFinite(c.quality) ? c.quality : null
+      if (decisionModeNow === 'value') return Number.isFinite(c.effective) ? c.effective : null
+      if (decisionModeNow === 'speed' || decisionModeNow === 'realSpeed') {
+        const v = Number.isFinite(c.realTtftMs) ? c.realTtftMs : c.ttftMs
+        return Number.isFinite(v) ? v : null
+      }
+      // 流畅度这类复合档：直接给后端算好的排序分，不在这里另算一遍
+      return Number.isFinite(c.routeScore) ? c.routeScore : null
+    }
+    const sortKeyText = (v) => {
+      if (v === null) return '—'
+      if (decisionModeNow === 'quality') return v.toFixed(2)
+      if (decisionModeNow === 'speed' || decisionModeNow === 'realSpeed') return msText(v)
+      // 流畅度档的排序分本身是「首字 + 生成耗时」折算的毫秒量级，按它自己的单位显示
+      if (decisionModeNow === 'flow') return msText(v)
+      return priceText(v)
+    }
+
+    // 本档最优值：小字拿它当参照物。
+    // 原来是「跟上一条比」——上一条是谁取决于排序，读者根本无从对照，而且第一行
+    // 之外每行都是相对量，看不出离最优差多远（用户 2026-12-12 指出）。
+    // 改成「跟本档最优比」：价格档比最便宜的、性价比档比最省的、质量档比最好的。
+    const skBest = (() => {
+      const vals = decision.candidates.map(sortKeyOf).filter((v) => v !== null && v !== undefined)
+      if (!vals.length) return null
+      return decisionModeNow === 'quality' ? Math.max(...vals) : Math.min(...vals)
+    })()
+
     const rows = decision.candidates.map((candidate, index) => {
       // 评分过期：首字是旧证据，不作数——列里不给数字，给一个灰色「评分过期」，
       // 免得人拿一个过期值当现状（准入是放行的，真实调用本身就是刷新证据）
       const stale = candidate.status === 'stale'
       const badges = statusBadges(candidate.tags, {
         blocked: candidate.blocked || candidate.pendingRecovery,
+        reason: candidate.statusReason || '',
       })
       const isChosen = candidate.offerId === decision.chosenOfferId
       // 官方参照：本行价格是原厂有效成本的几折。
@@ -5953,15 +6661,87 @@ function renderDecision() {
         candidate.perCall && candidate.callPriceCny !== null && candidate.callPriceCny !== undefined
           ? `${t('按次')} ${priceText(candidate.callPriceCny)}`
           : candidate.inCnyPerMtok != null || candidate.outCnyPerMtok != null
-            ? `${t('输入')} ${priceText(candidate.inCnyPerMtok)} · ${t('输出')} ${priceText(candidate.outCnyPerMtok)}`
+            // 表头已经写了「每百万 token」、主价格也带符号，细目里就不每个数再挂一次单位
+            ? `${t('输入')} ${money(candidate.inCnyPerMtok)} · ${t('输出')} ${money(candidate.outCnyPerMtok)}`
             : ''
+      // ---- 合并版列：每格一个主数字 + 最多一行小字，第三层信息进 title ----
+      // 首字/TPS 的来源：探针、标定推算、站点先验这些「推出来的」必须写清楚，
+      // 否则用户会拿一个推算值当实测值用
+      const speedInfo = candidate.speedInfo || {}
+      const speedSrcLabel =
+        {
+          real: t('实测'),
+          calibrated: t('标定推算'),
+          probe: t('仅探针'),
+          'provider-prior': t('站点先验'),
+        }[speedInfo.source] || ''
+      // 价格：主数字是挂牌价，小字只留一条最有用的（实付优先，其次原厂折扣）。
+      // 「未核对/已核对」收进悬浮提示——每一行都挂个灰徽章等于没信息；
+      // 只有真正对不上（danger）时徽章才留在行内。
+      const priceWarnBadge = priceCheckBadge && priceCheckBadge.includes('danger') ? ` ${priceCheckBadge}` : ''
+      // 基准价口径角标（峰 / 谷）：跟着「原厂 x%」走，不贴价格主数字
+      const basisChip = candidate.hasOffPeak ? slotPairHtml(candidate) : baseBasisChipHtml(candidate.baseBasis)
+      // 价格下面那行小字统一是「原厂 x%」——全表同一个含义，读者不用每行重新判断
+      // 这行在说什么。以前有账单样本的行会换成「实付」，于是同一列两种口径交替出现，
+      // 看着像数据错乱（用户 2026-12-12 提问）。
+      // 实付仍然有用，挪进悬浮提示；只有拿不到原厂参照时才退回显示实付。
+      const priceSubLine =
+        officialPct !== null
+          ? `${t('原厂')} ${officialPctText}`
+          : candidate.paidPerMtok != null
+            ? `${t('实付')} ${priceText(candidate.paidPerMtok)}`
+            : ''
+      // 悬浮提示里只说「这台 API 在站内卖多少」和标价核对结果。
+      // 「相当于原厂价的百分之多少」这件事价格列右边那行小字已经写了，
+      // 提示里再重复一遍只是同一句话读两遍（用户 2026-12-12 明确要求删掉）。
+      const priceTitle = [
+        priceCheckBadge ? priceCheckBadge.replace(/<[^>]*>/g, '').trim() : '',
+        priceSub ? t('站内挂牌价 {v}', { v: priceSub }) : '',
+        candidate.paidPerMtok != null ? t('实付（含缓存命中）{v}', { v: priceText(candidate.paidPerMtok) }) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      // 排序键：当前档位真正用来排序的值；小字是与上一条的差距（第一名标「最低/最高」）
+      const skVal = sortKeyOf(candidate)
+      let skSub = ''
+      if (skVal !== null && skBest !== null) {
+        const bestText = sortKeyText(skBest)
+        if (Math.abs(skVal - skBest) < 1e-9) {
+          skSub = `<div class="cell-subline">${t(decisionModeNow === 'quality' ? '最高' : '最低')}</div>`
+        } else if (skBest !== 0) {
+          const pct = Math.abs(((skVal - skBest) / Math.abs(skBest)) * 100)
+          // 「贵」只用于价格档；其余档位统一写「高 / 低」，避免把成本高低说成贵贱
+          const word =
+            decisionModeNow === 'price' ? t('贵') : decisionModeNow === 'quality' ? t('低') : t('高')
+          // 列很窄，只写「贵 12%」；完整说法（跟谁比、最优是多少）进悬浮提示
+          const short = pct < 0.5 ? t('≈最优') : `${word} ${pct.toFixed(0)}%`
+          const full =
+            decisionModeNow === 'price'
+              ? t('比最便宜的贵 {p}%（最便宜 {best}）', { p: pct.toFixed(1), best: bestText })
+              : decisionModeNow === 'quality'
+                ? t('比质量最高的低 {p}%（最高 {best}）', { p: pct.toFixed(1), best: bestText })
+                : t('比最省的高 {p}%（最省 {best}）', { p: pct.toFixed(1), best: bestText })
+          skSub = `<div class="cell-subline" title="${esc(full)}">${esc(short)}</div>`
+        }
+      }
+      // 首字格：先渲染一次，好判断「到底有没有数」——空值和「—」要长得不一样
+      const ttftHtml = ttftCell(candidate, stale)
+      const ttftEmpty = ttftHtml.replace(/<[^>]*>/g, '').trim() === '—'
+      // 命中率：有逐单样本就是实测，没有就明说没样本，不拿先验冒充实测
+      const cacheRate = Number.isFinite(candidate.cacheHitRate) ? candidate.cacheHitRate : null
+      const cacheMain = cacheRate === null ? '<span style="color:var(--faint)">—</span>' : `${Math.round(cacheRate * 100)}%`
+      const cacheSub =
+        cacheRate === null
+          ? `<div class="cell-subline">${t('无样本')}</div>`
+          : `<div class="cell-subline">${t('实测')}</div>`
+
       // 整行可点 = 勾它为当前使用（点选逻辑见文件尾部的 pointerup 分支）：
       // 只改勾选，顺序不动；能不能真发出去看状态列，失败了网关会往后转移
       return `
         <tr class="dec-row${isChosen ? ' cheapest' : ''}" data-offer="${esc(candidate.offerId)}" title="${t('点击勾选这一行为当前使用（再点一下取消勾选），顺序不动')}">
-          <td class="dec-grip-cell"><span class="dec-grip" title="${t('拖动调整顺序')}">${icon('grip')}</span></td>
-          <td class="num" style="color:var(--faint)">${index + 1}</td>
-          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>${isChosen ? ' <span class="badge ok">当前</span>' : ''}${
+          <td class="num dec-no" style="color:var(--faint)" title="${t('按住这个数字可以拖动调整顺序')}">${index + 1}</td>
+          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>
+            <div class="cell-subline">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</div>${isChosen ? ' <span class="badge ok">当前</span>' : ''}${
             candidate.faulted ? ` <span class="badge danger failover-badge" title="${t('外部监控上报了真实故障（探针没测到也以监控为准），已故障转移；保持期过后若仍是全场第一会自动提回')}">${t('故障转移')}</span>` : ''
           }${
             // 只标少数派写法：多数派每行重复一遍没信息量，
@@ -5970,39 +6750,38 @@ function renderDecision() {
               ? `<div class="cell-subline mono">${t('该站写作 {name}', { name: candidate.upstreamName })}</div>`
               : ''
           }</td>
-          <td data-col="group">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</td>
-          <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}${baseBasisChipHtml(candidate.baseBasis)}</span>${
-            priceCheckBadge ? ` ${priceCheckBadge}` : ''
-          }${
-            priceSub ? `<div class="cell-subline">${esc(priceSub)}</div>` : ''
-          }${
-            candidate.paidPerMtok != null
-              ? `<div class="cell-subline" title="${esc(t('这几天的实际单 token 花费（含缓存命中），与挂牌价的差别主要来自缓存'))}">${t('实付')} ${priceText(candidate.paidPerMtok)}</div>`
+          <td class="num" data-col="ttft">${ttftHtml}${
+            // 没有数字时不再挂「站点先验」这种来源小字——一个「—」下面跟一行来源，
+            // 只会让人以为有数据没显示出来。来源进悬浮提示。
+            speedSrcLabel && !ttftEmpty
+              ? `<div class="cell-subline" title="${esc(speedInfo.note || '')}">${esc(speedSrcLabel)}</div>`
+              : ''
+          }</td>
+          <td class="num" data-col="tps">${tpsCell(candidate)}</td>
+          <td class="num" data-col="price" title="${esc(priceTitle)}"><span class="num${sortMark('price')}">${
+            candidate.price === null ? '—' : priceText(candidate.price)
+          }</span>${priceWarnBadge}${
+            // 「峰 / 谷」是**基准价口径**，说的是「这家站的标价按官方哪一侧算的」，
+            // 贴副行「原厂 x%」才对——那个百分比正是按这一侧算出来的。
+            // 贴在价格主数字上会让人以为「当前时段是峰价」（用户 2026-12-12 指出）。
+            priceSubLine || basisChip
+              ? `<div class="cell-subline">${esc(priceSubLine)}${basisChip}</div>`
               : ''
           }</td>
           <td class="num" data-col="quality">${candidate.quality === null ? '—' : candidate.quality.toFixed(2)}${
-            candidate.confidence && candidate.confidence !== 'high'
+            candidate.samples
               ? `<div class="cell-subline">${candidate.samples} ${t('样本')}</div>`
               : ''
           }</td>
+          <td class="num" data-col="sortkey" title="${esc(candidate.scoreExplain || '')}">${sortKeyText(skVal)}${skSub}</td>
+          <td class="num" data-col="cachehit">${cacheMain}${cacheSub}</td>
           <td class="num" data-col="effective"><span class="num${sortMark('value')}">${candidate.effective === null ? '—' : priceText(candidate.effective)}</span>${
-            // 官方参照（比价页并进来的那套）：本行综合成本是原厂有效成本的几折。
-            // 与原比价页同口径：分子分母都是「输入25%/输出75%」加权的综合成本，
-            // 不拿质量加权后的 effective 去比——那会比出另一个意思
             officialPct === null
               ? ''
-              : `<div class="cell-subline" title="${esc(t('本行挂牌价为原厂输入价的 {pct}{src}', { pct: officialPctText, src: candidate.priceSource === 'ledger' ? '（账单实测口径，不含缓存）' : '（估算口径，不含缓存）' }))}">${t('原厂')} ${officialPctText}</div>`
+              : `<div class="cell-subline" title="${esc(candidate.priceSource === 'ledger' ? t('账单实测口径，不含缓存') : t('估算口径，不含缓存'))}">${t('原厂')} ${officialPctText}</div>`
           }</td>
-          <td data-col="latency"><div class="stack-cell">
-            <span class="stack-line"><span class="k">${t('首字')}</span><span class="v">${ttftCell(candidate, stale)}</span></span>
-            <span class="stack-line"><span class="k">${t('吐字')}</span><span class="v">${tpsCell(candidate)}</span></span>
-          </div></td>
           <td data-col="score">${scoreCell(candidate)}${basisCell(candidate)}</td>
-          <td data-col="status">${badges}${candidate.statusReason ? `<div class="cell-subline">${esc(candidate.statusReason)}</div>` : ''}${
-            // 失败率是统计量，统计量会冤枉人（网关自己的 bug 制造过 507 次假失败）。
-            // 被判「失败率过高」的行必须有一条申诉通道，否则用户只能等——而旧代码
-            // 的「等」实际可能比承诺久得多。只对 error-rate 给这个入口：余额不足、
-            // 限流这类有明确外部原因，清计数没意义。
+          <td data-col="status">${badges}${
             (candidate.blocked?.kind === 'error-rate' || candidate.pendingRecovery?.kind === 'error-rate')
               ? `<div><button class="ghost tiny" data-act="clear-block" data-offer="${esc(candidate.offerId)}" title="${esc(t('清除这条供给的失败计数，让它立刻重新参与路由'))}">${t('解除封禁')}</button></div>`
               : ''
@@ -6010,106 +6789,6 @@ function renderDecision() {
         </tr>`
     }).join('')
 
-    // 结论优先：整块压成一行（站点·分组 / 价格 / 有效成本 / 状态徽章 + 一行原因），
-    // 点这一行才展开下面那张完整候选表。判定标准是「首屏不横向滚动就看出谁会被选中、
-    // 为什么、比第二名便宜多少」——所以排序分/依据、质量、首字这些排障用的量全部下放到
-    // 展开后的表里，或压进状态下面那行小字，不占主行位置。
-    if (simple) {
-      const chosen = decision.candidates.find((c) => c.offerId === decision.chosenOfferId) || null
-      // 今日用量：整页一次索引（不发请求），下面每行只是查表
-      const todayUsage = decTodayUsageIndex()
-      const okCount = decision.candidates.filter((c) => c.admission?.ok !== false).length
-      const stale = chosen?.status === 'stale'
-      const tags = chosen ? statusBadges(chosen.tags, { blocked: chosen.blocked || chosen.pendingRecovery }) : ''
-      const where = chosen
-        ? `${esc(chosen.providerName || '—')}${
-            chosen.group
-              ? ` ${groupChipHtml(chosen.providerId, chosen.group)}`
-              : ''
-          }`
-        : `<span class="dim">${t('没有可用供给')}</span>`
-      const cost =
-        chosen && chosen.effective !== null && chosen.effective !== undefined
-          ? priceText(chosen.effective)
-          : '—'
-      const listPrice =
-        chosen && chosen.price !== null && chosen.price !== undefined ? priceText(chosen.price) : '—'
-      // 与最低价的关系：只在准入通过的候选里比。
-      // 当前选就是最低价 → 报「比第 2 名便宜 X%」；当前选不是最低价（手动调序、粘性、
-      // 门禁取舍都会造成）→ 老实说「不是最低价，比最低贵 X%」，这才是能拿主意的信息。
-      const admitted = decision.candidates
-        .filter((c) => c.admission?.ok !== false && c.effective !== null && c.effective !== undefined)
-        .sort((a, b) => a.effective - b.effective)
-      const cheapest = admitted[0] || null
-      const chosenEff = chosen && chosen.effective !== null && chosen.effective !== undefined ? chosen.effective : null
-      const isCheapest = Boolean(chosenEff !== null && cheapest && Math.abs(chosenEff - cheapest.effective) < 1e-9)
-      const secondBest = admitted.find((c) => c.offerId !== (isCheapest ? chosen.offerId : cheapest?.offerId)) || null
-      // 差价比不再单独挂徽章：它属于「次行那串数字」，主行只留价格与有效成本
-      let savePctText = ''
-      if (chosenEff !== null) {
-        if (isCheapest && secondBest && secondBest.effective > 0) {
-          const pct = Math.round((1 - chosenEff / secondBest.effective) * 100)
-          if (pct > 0) savePctText = t('比第 2 名便宜 {pct}%', { pct })
-        } else if (!isCheapest && cheapest && cheapest.effective > 0) {
-          const pct = Math.round((chosenEff / cheapest.effective - 1) * 100)
-          if (pct > 0) savePctText = t('不是最低价，比最低贵 {pct}%', { pct })
-        }
-      }
-      // 一行原因：状态原因优先，没有就退回「为什么是它」；再挂上首字与候选数。
-      // 注意 ttftCell 返回的是带 badge/div 的 HTML，这里必须是**纯文本**版本的时延，
-      // 否则会把徽章嵌进小字里、把一行原因撑成三行（踩过）
-      const reason = chosen
-        ? chosen.statusReason ||
-          (chosen.tags || []).map((x) => x.label).filter(Boolean).slice(0, 2).join(' · ') ||
-          t('准入通过，按有效成本排在最前')
-        : t('当前没有准入通过的供给')
-      const ttftPlain =
-        chosen && Number.isFinite(chosen.ttftMs) && chosen.ttftMs > 0
-          ? `${Math.round(chosen.ttftMs)}ms`
-          : '—'
-      // 行的可见文本与 title 用**同一个字符串**：小字被 ellipsis 截掉时，
-      // 悬停看到的必须是同一句话，不能另拼一份（否则两处会漂）
-      // 「为什么选它」（后端 scoreExplain）不再占正文：它太细，塞进 title，正文只留前 40 字
-      const explain = String(chosen?.scoreExplain || '').trim()
-      const reasonFull = chosen
-        ? `${reason} · ${t('首字')} ${ttftPlain} · ${t('{ok}/{n} 条可用', { ok: okCount, n: decision.candidates.length })}${explain ? ` · ${explain}` : ''}`
-        : reason
-      const reasonShort = reason.length > 40 ? `${reason.slice(0, 40)}…` : reason
-      // 次行三个数字：速度 / 今日用量 / 差价比（缺数据各有降级文案，差价比不成立就整段不写）
-      const modelAgg =
-        (state.usage?.byModel || {})[identityOf(decision.modelKey)] ||
-        (state.usage?.byModel || {})[decision.modelKey] ||
-        {}
-      return `
-      <div class="table-wrap simple-wrap" data-model="${esc(decision.modelKey)}">
-        <button class="simple-row${isCollapsed ? '' : ' open'}" data-act="toggle-panel" data-panel="${esc(panelKey)}"
-          title="${esc(t('点一下展开这个模型的全部候选（质量与样本数 / 首字 / 排序分与依据 / 官方折扣都在展开后的表里）'))}">
-          <span class="simple-caret">${isCollapsed ? '▸' : '▾'}</span>
-          <span class="simple-main">
-            <span class="simple-model mono">${esc(shownName)}</span>${flashVersionChipHtml(decision.flashVersion, { providerId: chosen?.providerId, modelKey: decision.modelKey, group: chosen?.group })}
-            ${variants.length > 1 ? `<span class="simple-merged" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
-            <span class="simple-where">${where}</span>
-          </span>
-          <span class="simple-metric"><i>${t('价格')}</i><b class="num">${listPrice}${baseBasisChipHtml(chosen?.baseBasis)}</b></span>
-          <span class="simple-metric"><i>${t('有效成本')}</i><b class="num">${cost}</b></span>
-          <span class="simple-status"><span class="simple-badges">${pinnedWarnChip(decision)}${tags || (chosen ? `<span class="badge ok">${t('可用')}</span>` : '')}</span>
-            <span class="simple-reason" title="${esc(reasonFull)}">${esc(reasonShort)}</span>
-          </span>
-        </button>
-        ${isCollapsed ? '' : `
-        <table>
-          <thead><tr>
-            <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
-            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
-            <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
-            <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
-            <th data-col="score" title="${esc(t('自动路由真正用来排序的分数，越小越优先；下方小字写明它是怎么算出来的（实测 / 标定 / 仅探针）'))}">${t('排序分 / 依据')}</th>
-            <th data-col="status">状态</th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>`}
-      </div>`
-    }
 
     return `
       <div class="table-wrap ${colHideClass('decision')}" data-model="${esc(decision.modelKey)}">
@@ -6130,14 +6809,18 @@ function renderDecision() {
           ${decision.manual ? '<button class="ghost tiny" data-act="reset-order">恢复自动</button>' : ''}
         </div>
         ${isCollapsed ? '' : `
-        <table>
+        <table class="dec-table">
           <thead><tr>
-            <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
-            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
-            <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
-            <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
-            <th data-col="score" title="${esc(t('自动路由真正用来排序的分数，越小越优先；下方小字写明它是怎么算出来的（实测 / 标定 / 仅探针）'))}">${t('排序分 / 依据')}</th>
-            <th data-col="status">状态</th>
+            <th class="num dec-no-th" style="width:3%">#</th><th data-col="site" style="width:21%">站点</th>
+            <th class="num" data-col="ttft" style="width:11%" title="${esc(t('从发出请求到看见第一个字。实测优先，没有真实流量时用探针值，小字标明来源'))}">${t('首字 TTFS')}<div class="sub">${t('等第一个字')}</div></th>
+            <th class="num" data-col="tps" style="width:12%" title="${esc(t('第一个字到了之后每秒输出多少 token，只认真实流量'))}">${t('输出速度 TPS')}<div class="sub">${t('每秒多少字')}</div></th>
+            <th class="num${sortMark('price')}" data-col="price" style="width:12%" title="${esc(t('站点挂牌单价。悬浮可看标价与账单是否对得上、输入/输出细目、原厂几折'))}">${t('价格')}<div class="sub">${t('每百万 token')}</div></th>
+            <th class="num" data-col="quality" style="width:10%" title="${esc(t('可靠性 × 快慢，综合成一个 0–1 的数；小字是参与计算的样本数'))}">${t('质量')}<div class="sub">${t('可靠度 × 快慢')}</div></th>
+            <th class="num" data-col="sortkey" style="width:12%" title="${esc(t('当前档位真正用来排序的值；小字是与上一条的差距，第一名写「最低」'))}">${t('排序键')}<div class="sub">${esc(decisionModeLabel)}</div></th>
+            <th class="num" data-col="cachehit" style="width:10%" title="${esc(t('缓存命中率。有逐单样本就是实测，没有就按先验折算'))}">${t('命中率')}<div class="sub">${t('缓存')}</div></th>
+            <th class="num" data-col="effective" style="width:10%">${t('有效成本')}</th>
+            <th data-col="score" style="width:12%" title="${esc(t('自动路由真正用来排序的分数，越小越优先；小字写明它是怎么算出来的'))}">${t('排序依据')}</th>
+            <th data-col="status" style="width:9%">状态</th>
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>`}
@@ -6152,12 +6835,7 @@ function renderDecision() {
     : ''
 
   view.innerHTML = `
-    ${viewSwitchHtml()}
-    ${egressBannerHtml()}
-    ${simple ? simpleShell(mode, visibleDecisions, decisions, hiddenCandidates, blocks, mergedHint, ignoredCount, mergeGroupCount) : `
     ${modeCard(mode)}
-    ${lockFailoverCard()}
-    ${algorithmCard()}
     ${gateCard()}
     <div class="toolbar">
       <input id="decision-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.decision)}" />
@@ -6175,170 +6853,19 @@ function renderDecision() {
         <span class="switch-track"><span class="switch-knob"></span></span>
         <span class="switch-text"><b>${t('只显示可使用')}</b></span>
       </label>
+      ${allowUntrustedSwitch()}
       <span class="grow"></span>
-      <button class="ghost with-icon" data-act="egress-probe" title="${t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游。用来判断「站点全红」到底是我断网还是站坏了。')}">${icon('refresh')}${t('测出口')}</button>
-      <button class="ghost with-icon" data-act="evidence-reset" title="${t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。会先给你看清单再落盘。')}">${icon('refresh')}${t('重新累积')}</button>
-      <button class="ghost with-icon" data-act="open-model-caps" title="${t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费；留空=用官方目录）')}">${icon('columns')}${t('模型能力')}</button>
       <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
-      <button class="ghost" data-act="decision-reset" title="${t('清空搜索、恢复默认列显示并展开全部模型')}">${t('重置')}</button>
       ${colMenuHtml('decision', DECISION_COLS)}
-      <button class="ghost with-icon" data-act="decision-export" title="${t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开')}">${icon('download')}${t('导出 CSV')}</button>
-      <button class="with-icon" data-act="merge-models" title="${t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）')}">
-        ${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}
-      </button>
-      <button class="with-icon" data-act="ignored-models" title="${t('忽略后不再参与比价、智能决策、探针和网关')}">
-        ${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}
-      </button>
+      ${moreMenuHtml(mergeGroupCount, ignoredCount)}
     </div>
-    ${mergedHint}`}
+    ${mergedHint}
     ${blocks ||
     (decisionOnlyAdmitted && hiddenCandidates
       ? `<div class="empty"><h3>${t('没有允许放行的供给')}</h3><p>${t('当前范围内有 {n} 条供给被这个开关隐藏了：慢速、结果可疑、不稳定、没有可信样本或冷却中。关掉开关就能看到它们。', { n: hiddenCandidates })}</p></div>`
       : '')}`
 }
 
-/**
- * 视图档位切换（页面最上面那一条）。
- *
- * 用户原话：「塞的东西太多了、数据也太多、显得臃肿，对想省心的人不太好办，
- * 能不能在最上面加个开关」。所以它是**页顶第一块**，不是藏在设置里。
- *
- * 两个词直接写在按钮上（完整 / 简洁），不另起「省心模式」这类名字：
- * 名字要额外解释，而两个词本身就说清了是什么。
- */
-function viewSwitchHtml() {
-  const simple = decisionSimple()
-  return `
-    <div class="viewswitch" role="group" aria-label="${esc(t('页面显示密度'))}">
-      <span class="viewswitch-label">${t('显示')}</span>
-      <button class="viewswitch-seg${simple ? '' : ' active'}" data-act="set-decision-view" data-view="full"
-        aria-pressed="${!simple}" title="${esc(t('明细：决策侧重、门禁、算法说明、每个模型的全部候选与每一列都摆出来，排障用'))}">
-        ${t('明细')}
-      </button>
-      <button class="viewswitch-seg${simple ? ' active' : ''}" data-act="set-decision-view" data-view="simple"
-        aria-pressed="${simple}" title="${esc(t('结论优先：每个模型一行——站点·分组、价格、有效成本、一个状态徽章加一行原因；点一行才展开全部候选'))}">
-        ${t('结论优先')}
-      </button>
-      <span class="viewswitch-note">${simple
-        ? t('一行一个结论，点任意一行看它的完整候选')
-        : t('全部设置与每一列都在，想先看结论可以切到结论优先')}</span>
-    </div>`
-}
-
-/**
- * 简洁版外壳：一条状态栏 + 一排决策侧重胶囊 + 一排动作按钮。
- *
- * 刻意的取舍：
- *   · 自动路由开关**必须在**——它是这页最主要的可操作项，收起来等于藏了开关；
- *   · 决策侧重用胶囊不用四段大条：档位要能切，但不必占掉两行高度；
- *   · 锁定失败后转移 / 缓存亲和 / 门禁 / 算法说明全部收进一个 details：
- *     它们都是「设一次就不动」的东西，简洁版里属于「要看再点」。
- */
-function simpleShell(mode, visibleDecisions, decisions, hiddenCandidates, blocks, mergedHint, ignoredCount, mergeGroupCount) {
-  const modes = state.decisionModes || []
-  const segs = modes
-    .map(
-      (item) => `<button class="aff-inline-seg${item.key === mode ? ' active' : ''}" role="tab"
-        aria-selected="${item.key === mode}" data-act="set-decision-mode" data-mode="${esc(item.key)}"
-        title="${esc(item.desc || item.hint || item.label)}">${esc(item.label)}</button>`,
-    )
-    .join('')
-  const countText =
-    decisionOnlyAdmitted && hiddenCandidates
-      ? t('{shown} / {total} 个模型 · 已隐藏 {n} 条供给', {
-          shown: visibleDecisions.length,
-          total: decisions.length,
-          n: hiddenCandidates,
-        })
-      : t('{shown} / {total} 个模型', { shown: visibleDecisions.length, total: decisions.length })
-  return `
-    <div class="simple-canon">
-      ${t('排序按「有效成本 = 价格 ÷ 质量」，越小越优先；门禁只看准入，不改排序。')}
-      ${t('同一个模型在不同站的状态各自独立，所以这里按「站 × 模型」逐条评估。')}
-    </div>
-    <div class="simple-bar">
-      ${autoRouteSwitch()}
-      ${routeNowPill()}
-      ${patrolBadge()}
-    </div>
-    <div class="simple-modes">
-      <span class="pill-label">${t('决策侧重')}</span>
-      <span class="aff-inline" role="tablist" aria-label="${esc(t('决策侧重'))}">${segs}</span>
-    </div>
-    <div class="toolbar simple-toolbar">
-      <input id="decision-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.decision)}" />
-      <span class="hint" style="margin:0">${countText}</span>
-      <label class="switch switch-inline" title="${t('打开后只显示准入通过的供给：慢速 / 结果可疑 / 不稳定 / 没有可信样本 / 冷却中（额度不足、限流）整行隐藏；评分过期、未探测的仍然显示（它们不是坏站）。只是展示筛选，不影响网关派活和手动顺序。随时可切。')}">
-        <input type="checkbox" id="decision-only-admitted" ${decisionOnlyAdmitted ? 'checked' : ''} />
-        <span class="switch-track"><span class="switch-knob"></span></span>
-        <span class="switch-text"><b>${t('只显示可使用')}</b></span>
-      </label>
-      <span class="grow"></span>
-      <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
-      <button class="ghost with-icon" data-act="decision-export" title="${t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开')}">${icon('download')}${t('导出 CSV')}</button>
-    </div>
-    <details class="simple-more">
-      <summary>${t('更多设置（门禁、算法说明、锁定转移、合并与忽略）')}</summary>
-      <div class="simple-more-body">
-        ${lockFailoverCard()}
-        ${algorithmCard()}
-        ${gateCard({ withAutoRoute: false })}
-        <div class="toolbar">
-          <button class="ghost" data-act="decision-reset" title="${t('清空搜索、恢复默认列显示并展开全部模型')}">${t('重置')}</button>
-          ${colMenuHtml('decision', DECISION_COLS)}
-          <button class="with-icon" data-act="merge-models" title="${t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）')}">
-            ${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}
-          </button>
-          <button class="with-icon" data-act="ignored-models" title="${t('忽略后不再参与比价、智能决策、探针和网关')}">
-            ${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}
-          </button>
-        </div>
-        ${mergedHint}
-      </div>
-    </details>`
-}
-
-/**
- * 锁定失败后转移：手动勾选那条挂了之后往哪儿转。
- *
- * 为什么值得单独一张卡：用户 2026-11-09 的遭遇是「我明明锁了秋，一夜烧在绿萝」。
- * 原来这条链只有一个行为——按 routeScore 无条件往后试，勾选只是排第一、不是锁。
- * 用户要的是「我能决定它到底转不转、转到多近的范围」，那就必须做成可见控件，
- * 藏在 API 里等于这个能力不存在。
- *
- * 形态上用 <select> 不用分段按钮：八档横排会把「决策侧重」那四个大字挤成一行小字，
- * 而且这八档不是同一个维度上的程度（有的是范围、有的是指标），
- * 下拉 + 每档一句 hint 比八个长得差不多的按钮说得清。
- */
-function lockFailoverCard() {
-  const modes = state.lockFailoverModes || []
-  // 表没到（首次渲染 state 还没回）就什么都不画，别拿一份本地副本顶上——
-  // 删档 / 改档时那份副本会闪出已经不存在的选项（decision-mode 踩过）
-  if (!modes.length) return ''
-  const current = state.lockFailover || state.settings?.lockFailover || 'none'
-  const def = modes.find((m) => m.key === current) || modes[0]
-  const pinnedHint = state.decisions?.some((d) => d.pinnedOfferId)
-    ? ''
-    : t('（你还没有在任何模型上勾选供给，这一档暂时不生效）')
-  return `
-    <div class="card lockfail-card">
-      <div class="mode-head">
-        <span class="mode-label">${t('锁定失败后转移')}</span>
-        <span class="mode-note">${esc(t('只管你在下面勾选的那一条；没勾选的请求不受影响'))}</span>
-      </div>
-      <div class="lockfail-body">
-        <select data-act="set-lock-failover" class="lockfail-select" aria-label="${esc(t('锁定失败后转移'))}">
-          ${modes
-            .map(
-              (m) =>
-                `<option value="${esc(m.key)}"${m.key === current ? ' selected' : ''} title="${esc(m.desc || '')}">${esc(t(m.label))} — ${esc(t(m.hint))}</option>`,
-            )
-            .join('')}
-        </select>
-        <p class="hint lockfail-desc">${esc(t(def.desc || ''))}${pinnedHint ? ` ${esc(pinnedHint)}` : ''}</p>
-      </div>
-    </div>`
-}
 
 /**
  * 决策侧重四档：性价比 / 价格 / 首字速度 / 价速比。
@@ -6352,31 +6879,72 @@ function lockFailoverCard() {
  * 「这个档位选出的全场最优」，不告诉用户是哪个，开关就和黑盒没两样。
  */
 function modeCard(mode) {
-  // 档位表只从服务端取（core/gateway/decision-mode.js 是唯一实现）。这里**不再写一份
-  // 兜底副本**——2026-11-02 删掉价速比档时，那份副本还留着旧的四档，
-  // 结果首次渲染（state 还没到）会闪一下已经删掉的档位。空数组就什么都不画。
-  const modes = state.decisionModes || []
+  // 档位表只从服务端取（core/gateway/decision-mode.js 是唯一实现），不写兜底副本。
+  // 形态对齐朋友那版：一行「决策侧重 + 三颗药丸」（价格 / 性价比 / 质量），
+  // 每颗只写名字，口径说明进 title——两行式的「标题 + 小字」在这页已经够挤了。
+  // 这一页只摆三档（价格 / 性价比 / 质量），和朋友那版一致。
+  // 其它档位（首字速度 / 实速 / 流畅度）仍然存在，路由组和概览的结论句还在用，
+  // 只是不再挤在这一行里。如果当前档恰好在别的档位上，额外补一颗，
+  // 否则会出现「选中态一颗都没有」的错觉。
+  const PILL_KEYS = ['price', 'value', 'quality']
+  const modes = (state.decisionModes || []).filter(
+    (m) => PILL_KEYS.includes(m.key) || m.key === mode,
+  )
+  const pills = modes
+    .map(
+      (item) => `<button class="mode-pill${item.key === mode ? ' active' : ''}" role="tab"
+        aria-selected="${item.key === mode}" data-act="set-decision-mode" data-mode="${esc(item.key)}"
+        title="${esc(item.desc || item.hint || item.label)}">${esc(item.label)}</button>`,
+    )
+    .join('')
   return `
     <div class="card mode-card">
       <div class="mode-head">
-        <span class="mode-label">${t('决策侧重')}</span>
-        <span class="mode-note">${t('只改「谁排前面」，不放开准入')}</span>
-      </div>
-      <div class="mode-bar" role="tablist">
-        ${modes
-          .map(
-            (item) => `
-          <button class="mode-seg${item.key === mode ? ' active' : ''}" role="tab"
-            aria-selected="${item.key === mode}" data-act="set-decision-mode" data-mode="${esc(item.key)}"
-            ${item.desc ? `title="${esc(item.desc)}"` : ''}>
-            <span class="mode-seg-label">${esc(item.label)}</span>
-            <span class="mode-seg-hint">${esc(item.hint)}</span>
-          </button>`,
-          )
-          .join('')}
+        <span class="mode-label" title="${esc(t('只改「谁排前面」，不放开准入'))}">${t('决策侧重')}</span>
+        <span class="mode-pills" role="tablist" aria-label="${esc(t('决策侧重'))}">${pills}</span>
+        ${lockFailoverInline()}
       </div>
     </div>`
 }
+
+/**
+ * 「放行可疑供给」开关：挪到「显示」那一栏右侧。
+ *
+ * 它原来在准入门禁的折叠区里，得先展开才看得见——但它直接决定下面这张表里
+ * 谁能被选，属于「看一眼就想改」的开关，不该藏在两级之下。
+ */
+function allowUntrustedSwitch() {
+  const allowUntrusted = Boolean(state.settings.allowUntrusted)
+  return `<label class="switch switch-inline" title="${esc(t('开启后，判定可疑（指纹不符 / 输出截断 / 用量虚报）的站，也可正常登场。若在意可信度，请关闭。'))}">
+        <input type="checkbox" id="allow-untrusted" ${allowUntrusted ? 'checked' : ''} />
+        <span class="switch-track"><span class="switch-knob"></span></span>
+        <span class="switch-text"><b>${t('放行可疑供给')}</b></span>
+      </label>`
+}
+
+/** 锁定失败后转移：内联小下拉（八档横排会把这一行挤爆，用 select 最省地方） */
+function lockFailoverInline() {
+  const modes = state.lockFailoverModes || []
+  if (!modes.length) return ''
+  const current = state.lockFailover || state.settings?.lockFailover || 'none'
+  const def = modes.find((m) => m.key === current) || modes[0]
+  const pinnedHint = state.decisions?.some((d) => d.pinnedOfferId)
+    ? ''
+    : t('（你还没有在任何模型上勾选供给，这一档暂时不生效）')
+  return `<span class="lockfail-inline-wrap">
+      <span class="pill-label">${t('锁定失败后转移')}</span>
+      <select data-act="set-lock-failover" class="lockfail-inline"
+        title="${esc(`${t(def.desc || '')}${pinnedHint ? ` ${pinnedHint}` : ''}`)}">
+        ${modes
+          .map(
+            (m) =>
+              `<option value="${esc(m.key)}"${m.key === current ? ' selected' : ''} title="${esc(m.desc || '')}">${esc(t(m.label))}</option>`,
+          )
+          .join('')}
+      </select>
+    </span>`
+}
+
 
 /**
  * 缓存亲和面板 —— 这段对话要不要钉住上次那个站。
@@ -6496,71 +7064,24 @@ function affinityCard() {
  * 会以为系统坏了；说了就能自己推算。
  */
 function algorithmCard() {
+  // 只回答问题，不铺开讲。
+  // 用户 2026-12-12：「那块写的太唠叨了……就写悬浮问号，点那个问号展示一个悬浮卡片，
+  // 不要写那么多，也不要直接塞到原本的卡片里。」所以改成：一个问号 + 一张浮层。
   const health = state.routingHealth || {}
   const cal = health.calibration || {}
   const ratio = Number(cal.ratio)
-  const calText = cal.available && Number.isFinite(ratio)
-    ? t('本机实测：真实速度约为探针的 {r} 倍', { r: ratio.toFixed(1) })
-    : t('本机还没有足够的配对样本（需要同一个站既有探针又有真实流量），暂时用裸探针值')
-  const calBadge = cal.available
-    ? `<span class="algo-cal" title="${esc(calText)}">${t('标定 {r}×', { r: ratio.toFixed(1) })}</span>`
-    : `<span class="algo-cal none" title="${esc(calText)}">${t('未标定')}</span>`
-
-  const bal = healthyBalanceLine(health.balances)
-
-  // 2026-11-02 用户原话：「排序算法它本身没有任何操作功能，只是一个提示，
-  // 告诉你是怎么算的。你放那么一个主面板是干什么呢？」
-  //
-  // 对——它没有任何可操作控件，占一整张卡是浪费。改成**一行内联条**：
-  // 左边一句「怎么算的」+ 标定徽章，右边一个 ▸ 展开看详解。
-  // 高度从 155px 降到约 34px，且不再单独成卡。
-  // 2026-11-02 第二次调整（用户逐条）：
-  //   · 「排序算法前面给一个类似小胶囊一样的标志」
-  //   · 「缓存亲和在前面也要有一个胶囊式的小标题」
-  //   · 「剩下这些选项也都是胶囊式的，注意要有颜色区分，
-  //      要不然根本不知道这块可以选」
-  //   · 「怎么算的都挤到最后去了，忘了排到前面去」
-  //   · 「只在单个 turn 内不要这么写，改成只在单个会话内」
-  //
-  // 所以灰栏现在是三段：①「排序算法」标题胶囊 + 流程 + 标定 + ▸怎么算的（靠前）
-  //                    ②「缓存亲和」标题胶囊 + 5 个可点胶囊（选中态上色）
+  const calText =
+    cal.available && Number.isFinite(ratio) ? t('本机标定：真实速度约为探针的 {r} 倍', { r: ratio.toFixed(1) }) : ''
   return `
-    <div class="algo-inline">
-      <span class="pill-label">${t('排序算法')}</span>
-      <span class="algo-flow">
-        ${t('亲和优先')} <i>→</i> ${t('余额守卫')} <i>→</i> ${t('真实优先')} <i>→</i> ${t('兜底阶梯')} <i>→</i> ${t('迟滞 15%')}
+    <span class="algo-help" tabindex="0">
+      <span class="algo-q" aria-hidden="true">?</span>
+      <span class="algo-pop" role="tooltip">
+        <span class="row"><b>${t('顺序')}</b>${t('亲和优先 → 余额守卫 → 真实优先 → 兜底阶梯 → 迟滞 15%')}</span>
+        <span class="row"><b>${t('亲和')}</b>${t('上次服务这轮对话的站还能用就直接用它，不重新选——缓存才保得住。')}</span>
+        <span class="row"><b>${t('没选中探针最快的？')}</b>${t('多半是真实首字更慢、吐字慢、余额偏低，或者它不是上次那个（新站要好过 15% 才换）。')}</span>
+        ${calText ? `<span class="row muted">${esc(calText)}</span>` : ''}
       </span>
-      ${calBadge}
-      <details class="algo-inline-details">
-        <summary>${t('怎么算的')}</summary>
-        <div class="algo-details-body">
-          <ol class="algo-steps">
-            <li><b>${t('缓存亲和')}</b> — ${t('这段对话上次由谁服务？它还能用就直接用它，<b>根本不重新选</b>。这是缓存能保住的原因。')}</li>
-            <li><b>${t('余额评估')}</b> — ${t('余额为 0 直接排除；低于「还能撑 3 天」只降优先级（仍可用），低于 1 天只作兜底。')}</li>
-            <li><b>${t('速度估计')}</b> — ${t('真实流量首字优先；没有就用探针值 × 标定比值；再没有就用「该站其它供给的中位速度」。')}</li>
-            <li><b>${t('综合评分')}</b> — ${t('(首字 + 预估输出 × 每 token 毫秒) × 余额惩罚 × 质量惩罚，越小越优。')}</li>
-            <li><b>${t('兜底阶梯')}</b> — ${t('准入 → 慢 → 无证据 → 降级 → 冷却已过 → 余额偏低，逐级往下试，<b>保证不报错</b>。')}</li>
-            <li><b>${t('迟滞')}</b> — ${t('新的比现役好不到 15% 就不换，避免反复横跳把缓存打崩。')}</li>
-          </ol>
-          <div class="algo-why">
-            <div class="algo-why-title">${t('所以「探针首字很快」却没被选，通常是这四个原因之一：')}</div>
-            <ul>
-              <li>${t('它的<b>真实首字</b>比探针慢很多（本机标定 {r}×）', { r: cal.available ? ratio.toFixed(1) : '2~10' })}</li>
-              <li>${t('它<b>吐字慢</b>：长回答时「首字快 + 吐字慢」会比「首字慢 + 吐字快」慢好几倍')}</li>
-              <li>${t('它<b>余额偏低</b>，被降了优先级（但没被排除）')}</li>
-              <li>${t('它<b>不是这段对话上次用的那个</b>，或比现役好不到 15%（迟滞）')}</li>
-            </ul>
-          </div>
-          <div class="algo-facts">
-            <div><span class="k">${t('探针 → 真实 标定')}</span><span class="v">${esc(calText)}</span></div>
-            ${bal ? `<div><span class="k">${t('余额状态')}</span><span class="v">${esc(bal)}</span></div>` : ''}
-            <div><span class="k">${t('排序分怎么读')}</span><span class="v">${t('表里「排序分」列越小越优先；「依据」列写明它是怎么算出来的')}</span></div>
-          </div>
-        </div>
-      </details>
-      <span class="algo-inline-spacer"></span>
-      ${affinitySegsInline()}
-    </div>`
+    </span>`
 }
 
 /** 把余额状态压成一句人话（只报低的和空的，全健康就不占篇幅）。 */
@@ -6844,22 +7365,13 @@ function gateCard({ withAutoRoute = true } = {}) {
         </div>
       </div>`
         : ''}
+      <div class="gate-affinity">${affinitySegsInline()}${algorithmCard()}</div>
       <details class="gate-adv"${gateAdvOpen ? ' open' : ''}>
         <summary data-act="gate-adv">
           <span class="gate-adv-title">${t('准入门禁')}</span>
           <span class="gate-adv-state">${advState}</span>
         </summary>
         <div class="gate-adv-body">
-          <div class="gate-top-switch">
-            <label class="switch">
-              <input type="checkbox" id="allow-untrusted" ${allowUntrusted ? 'checked' : ''} />
-              <span class="switch-track"><span class="switch-knob"></span></span>
-              <span class="switch-text">
-                <b>${t('放行可疑供给')}</b>
-                <span title="${esc(t('开启后，判定可疑（指纹不符 / 输出截断 / 用量虚报）的站，也可正常登场。若在意可信度，请关闭。'))}">${t('指纹不符/截断/虚报的站也允许登场')}</span>
-              </span>
-            </label>
-          </div>
           <div class="ttft-scale">
             <div class="gate-title">${t('慢速档位限制')}</div>
             <div class="ttft-scale-row">
@@ -7008,7 +7520,7 @@ const PROBE_COLS = `<colgroup>
             <col /><col style="width:132px" />
             <col style="width:78px" /><col style="width:78px" />
             <col style="width:78px" /><col style="width:78px" />
-            <col style="width:76px" /><col style="width:96px" /><col style="width:86px" />
+            <col  /><col style="width:96px" /><col style="width:86px" />
           </colgroup>`
 
 // ------------------------------------------------------------- 数据比价视图
@@ -7082,7 +7594,13 @@ async function loadPriceBoard({ force = false } = {}) {
       const baseQ = pbCompareBase ? `&compareBase=${encodeURIComponent(pbCompareBase)}` : ''
       const res = await api('GET', `/api/price-board?scope=${encodeURIComponent(wanted)}${cmpQ}${baseQ}`)
       // 请求期间用户可能又切了口径：只认最后想要的那一份，否则界面会闪回旧口径
-      if (wanted === priceBoardScope) priceBoardData = res
+      if (wanted === priceBoardScope) {
+        priceBoardData = res
+        // 默认把每个模型的线路表直接铺开（用户 2026-12-12：照他那版，表格常显，
+        // 别藏在一次点击后面）。之后用户手动收起某一组，只在本次会话里记住，
+        // 下次重新加载再默认展开。
+        for (const board of res.boards || []) priceBoardExpanded.add(board.modelKey)
+      }
       return res
     } catch (error) {
       if (wanted === priceBoardScope) priceBoardError = error.message || String(error)
@@ -7224,37 +7742,57 @@ function priceBoardLinesHtml(board) {
   const cheapestPrice = lines[0].blendedCnyPerMtok
   const rows = lines
     .map((line, i) => {
-      // 差距表达：3 倍以内给百分比，超过 3 倍改说倍数。
-      // 实测 deepseek-4-pro 最低线 $0.056、最贵线 $1.13，百分比是 +1920%——
-      // 数学没错，但没人能读；说「贵 20 倍」一眼就懂。
-      let delta = null
+      // 差距表达：3 倍以内给百分比，超过 3 倍改说倍数（+1920% 没人读得懂）
+      let delta = ''
       if (cheapestPrice > 0 && line.blendedCnyPerMtok > cheapestPrice) {
         const times = line.blendedCnyPerMtok / cheapestPrice
         delta = times >= 3 ? t('贵 {n} 倍', { n: Math.round(times) }) : t('+{p}%', { p: Math.round((times - 1) * 100) })
+      } else if (i === 0) {
+        delta = t('最便宜')
       }
-      return `<tr class="${i === 0 ? 'pb-line-best' : ''}">
-        <td class="pb-l-rank">${i + 1}</td>
+      // 缓存：有逐单样本就写百分比，没有就留空——不拿先验冒充实测
+      const pct = Number.isFinite(line.cacheHitRate) ? `${Math.round(line.cacheHitRate * 100)}%` : ''
+      // 没有实测就用先验值，并且必须标出「先验」，不能让人当实测
+      const priorTag = line.cacheHitSource === 'prior' ? t('先验') : ''
+      // 含缓存成本：主数字 = 按命中率折算后的价，副行写命中率从哪来
+      const withCache = Number.isFinite(line.priceWithCache) ? priceText(line.priceWithCache) : '—'
+      const basisLabel =
+        line.cachePriceBasis === 'site-reported'
+          ? t('站报')
+          : line.cachePriceBasis === 'explicit-zero'
+            ? t('站报 0')
+            : line.cachePriceBasis === 'site-silent'
+              ? t('未公布')
+              : line.cachePriceBasis === 'no-source'
+                ? t('无缓存价')
+                : ''
+      return `<tr class="${i === 0 ? 'cheapest' : ''}">
         <td class="pb-l-site">${esc(line.providerName || '—')}</td>
+        <td class="pb-l-model mono">${esc(line.upstreamName || line.modelKey || '—')}</td>
+        <td class="pb-l-cachepct">${pct}${priorTag ? `<div class="pb-l-sub">${priorTag}</div>` : ''}</td>
         <td class="pb-l-group">${esc(line.group || t('默认'))}</td>
-        <td class="pb-l-price">${priceText(line.blendedCnyPerMtok)}${
-          delta === null ? '' : `<span class="pb-l-delta">${esc(delta)}</span>`
-        }</td>
-        <td class="pb-l-io">${priceText(line.inCnyPerMtok)} / ${priceText(line.outCnyPerMtok)}</td>
-        <td class="pb-l-cache">${cacheCellHtml(line)}</td>
-        <td class="pb-l-ev">${priceBoardEvidenceHtml(line.evidence)}</td>
+        <td class="pb-l-num">${priceText(line.inCnyPerMtok)}</td>
+        <td class="pb-l-num">${priceText(line.outCnyPerMtok)}</td>
+        <td class="pb-l-ratio">${line.ratio === null || line.ratio === undefined ? '—' : esc(line.ratio)}</td>
+        <td class="pb-l-price">${priceText(line.blendedCnyPerMtok)}</td>
+        <td class="pb-l-num">${withCache}${basisLabel || pct ? `<div class="pb-l-sub">${[pct, basisLabel].filter(Boolean).join(' · ')}</div>` : ''}</td>
+        <td class="pb-l-delta-cell">${esc(delta)}</td>
       </tr>`
     })
     .join('')
   return `<div class="pb-lines">
-    <table class="pb-lines-table">
+    <table class="pricing-table">
       <thead><tr>
-        <th class="pb-l-rank"></th>
         <th>${t('站点')}</th>
+        <th>${t('上游模型名')}</th>
+        <th class="pb-l-cachepct" title="${esc(t('逐单记账加权的缓存命中率；没有样本时留空'))}">${t('缓存')}</th>
         <th>${t('分组')}</th>
-        <th class="pb-l-price">${t('混合价')}</th>
-        <th class="pb-l-io">${t('输入 / 输出')}</th>
-        <th class="pb-l-cache" title="${esc(t('按 95% 缓存命中估算的混合价；只做参考，不参与排序'))}">${t('含缓存')}</th>
-        <th class="pb-l-ev">${t('实测')}</th>
+        <th class="pb-l-num">${t('输入价')}</th>
+        <th class="pb-l-num">${t('输出价')}</th>
+        <th class="pb-l-ratio" title="${esc(t('站点自己标的分组倍率；空值=按站点申报的单价直接算'))}">${t('倍率')}</th>
+        <th class="pb-l-price" title="${esc(t('按输入/输出权重折算的混合价，就是这一轮的排序口径'))}">${t('标价折算')}<div class="pb-l-sub">/M</div></th>
+        <th class="pb-l-num" title="${esc(t('按这条供给自己的缓存命中率折算后的成本；只做参考，不参与排序'))}">${t('实测成本')}<div class="pb-l-sub">/M · ${t('含缓存')}</div></th>
+        <th class="pb-l-delta-cell">${t('价差')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
     </table>
@@ -7433,13 +7971,27 @@ function renderPriceBoard() {
           <div class="pb-row${open ? ' open' : ''}" data-model="${esc(board.modelKey)}">
             <button class="pb-row-head" data-act="toggle-price-board" data-model="${esc(board.modelKey)}"
               title="${esc(t('点开看这个模型的全部线路'))}">
-              <span class="pb-name">${esc(board.display || board.modelKey)}</span>
+              <span class="pb-name">${esc(board.display || board.modelKey)}${
+                // 可疑：探针判定不稳定 / 完整性有瑕疵。只影响打标，不影响本页排序
+                cheap.suspicious ? ` <span class="badge warn">${t('可疑')}</span>` : ''
+              }</span>
               <span class="pb-where">${esc(cheap.providerName || '—')}${
                 cheap.group ? `<span class="pb-where-group">${esc(cheap.group)}</span>` : ''
               }</span>
-              <span class="pb-price">${priceText(cheap.blendedCnyPerMtok)}</span>
+              <span class="pb-price">${priceText(cheap.blendedCnyPerMtok)}${slotPairHtml(cheap)}${
+                // 折扣并进价格格：行头是定列数的栅格，多一个顶层格会把展开箭头挤到下一行
+                board.discountIn === null || board.discountIn === undefined
+                  ? ''
+                  : `<span class="pb-discount" title="${esc(t('这家标价的输入单价是原厂输入价的百分之几'))}">${t('原厂 {p}', {
+                      p: board.discountIn < 0.001 ? '<0.1%' : `${(board.discountIn * 100).toFixed(board.discountIn < 0.01 ? 2 : 1)}%`,
+                    })}</span>`
+              }</span>
               <span class="pb-lead-cell">${priceBoardLeadText(board)}</span>
-              <span class="pb-ev-cell">${priceBoardEvidenceHtml(cheap.evidence)}</span>
+              <span class="pb-ev-cell">${priceBoardEvidenceHtml(cheap.evidence)}${
+                Number.isFinite(cheap.cacheHitRate)
+                  ? `<span class="pb-cache" title="${esc(t('这条供给的缓存命中率（逐单记账加权）'))}">${t('缓存')} ${Math.round(cheap.cacheHitRate * 100)}%</span>`
+                  : ''
+              }</span>
               <span class="pb-linecount">${lineCount > 1 ? t('{n} 条线', { n: lineCount }) : ''}</span>
               <span class="pb-caret">${open ? '▾' : '▸'}</span>
             </button>
@@ -7467,6 +8019,13 @@ function renderPriceBoard() {
   view.innerHTML = `
     ${scopeSwitch}
     <div class="pb-summary">${esc(summary?.text || '')}${picked.size > 0 ? ` · ${t('已筛 {n} 家', { n: picked.size })}` : ''}</div>
+    ${
+      // 这一页只读价格；定价动作在「站点 → 定价」里（点数字就地改、停手 2 秒才提交）。
+      // 与其在这儿再做一套一样的输入框，不如给一个明确出口。
+      (priceBoardData.unpricedCount || 0) > 0
+        ? `<div class="pb-unpriced-note">${t('还有 {n} 条供给没定价，它们不进比价', { n: priceBoardData.unpricedCount })}<button class="ghost tiny" data-goto="providers" title="${esc(t('去「站点」页，每个站点卡片右上角有「定价」：点数字或横杠就能填'))}">${t('去定价')}</button></div>`
+        : ''
+    }
     ${priceBoardCompareHtml(priceBoardData, boards)}
     ${filterBar}
     <div class="pb-vendors">${sections}${emptyFiltered}</div>
@@ -11075,6 +11634,49 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+// 花费卡的时间段切换：三个区间后端一次算好，这里只重渲染，不重新拉数据
+const overviewSpendBtn = event.target.closest('[data-overview-spend]')
+if (overviewSpendBtn) {
+  const next = overviewSpendBtn.dataset.overviewSpend
+  if (next && next !== overviewSpendRange) {
+    overviewSpendRange = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
+const overviewTokenBtn = event.target.closest('[data-overview-token]')
+if (overviewTokenBtn) {
+  const next = overviewTokenBtn.dataset.overviewToken
+  if (next && next !== overviewTokenRange) {
+    overviewTokenRange = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
+const overviewDaysBtn = event.target.closest('[data-overview-days]')
+if (overviewDaysBtn) {
+  const days = Number(overviewDaysBtn.dataset.overviewDays)
+  if (days === overviewDays && overviewMonitor) return
+  overviewDays = days
+  loadOverviewMonitor(true)
+  return
+}
+
+const chartSiteBtn = event.target.closest('[data-chart-site]')
+if (chartSiteBtn) {
+  const next = chartSiteBtn.dataset.chartSite
+  if (next && next !== chartSite) {
+    chartSite = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
   // 点在看板结论句以外的地方 → 收起模型下拉，别让它一直挂着挡住下面的卡
   if (headlineModelsOpen && !event.target.closest('.headline')) {
     headlineModelsOpen = false
@@ -11240,6 +11842,29 @@ document.addEventListener('click', async (event) => {
   if (action === 'overview-issues-toggle') {    overviewIssuesOpen = !overviewIssuesOpen
     renderOverview()
     // renderOverview 内部不走 t()，英文界面下靠这层 DOM 翻译兜底
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-pick') {
+    overviewBoard = actionButton.dataset.board || overviewBoard
+    overviewBoardOpen = false
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-window') {
+    overviewBoardWindow = actionButton.dataset.window || overviewBoardWindow
+    overviewBoardOpen = false
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-more') {
+    overviewBoardOpen = !overviewBoardOpen
+    renderOverview()
     translateDom($('#view-overview') || document.body)
     return
   }
@@ -12375,36 +13000,12 @@ document.addEventListener('click', async (event) => {
   if (action === 'toggle-panel') {
     const key = actionButton.dataset.panel
     if (!key) return
-    // 简洁版里同一颗按钮的方向是反的：记的是「点开了哪些」，不是「收起了哪些」。
-    // 两套状态各存一份，切档位互不干扰。
-    if (decisionSimple()) {
-      if (simpleExpanded.has(key)) simpleExpanded.delete(key)
-      else simpleExpanded.add(key)
-    } else if (collapsedPanels.has(key)) collapsedPanels.delete(key)
+    if (collapsedPanels.has(key)) collapsedPanels.delete(key)
     else collapsedPanels.add(key)
     render()
     return
   }
 
-  // 决策页视图档位（完整 / 简洁）：纯前端显示开关，不落库、不影响派活
-  if (action === 'set-decision-view') {
-    const next = actionButton.dataset.view === 'simple' ? 'simple' : 'full'
-    if (next === decisionView) return
-    decisionView = next
-    try {
-      localStorage.setItem(DECISION_VIEW_KEY, decisionView)
-    } catch {
-      /* 隐私模式下 localStorage 可能不可用 */
-    }
-    renderDecision()
-    translateDom($('#view-decision') || document.body)
-    toast(
-      decisionView === 'simple'
-        ? t('已切到简洁版：每个模型一行，点一行才展开候选；完整版随时点回来')
-        : t('已切回完整版'),
-    )
-    return
-  }
 
   // ---- 手动价格对比 ----
   if (action === 'toggle-price-board-compare') {
@@ -12967,7 +13568,7 @@ document.addEventListener('click', async (event) => {
 
   // ------------------------------------------------ 参考版式动作组（决策页 / 网关页）
   // 「列设置」下拉的开关；点别处自动收起（收起逻辑在本处理器最前面）
-  if (action === 'colmenu') {
+  if (action === 'colmenu' || action === 'moremenu') {
     const pop = actionButton.parentElement?.querySelector('.colmenu-pop')
     if (pop) pop.hidden = !pop.hidden
     return
@@ -12987,7 +13588,6 @@ document.addEventListener('click', async (event) => {
     hiddenCols.decision = []
     saveHiddenCols()
     collapsedPanels.clear()
-    simpleExpanded.clear()
     renderDecision()
     translateDom($('#view-decision') || document.body)
     toast(t('已重置搜索、列显示与折叠'))
@@ -14702,6 +15302,39 @@ document.addEventListener('change', async (event) => {
     toast(error.message, true)
   }
 })
+// 用 mousemove 而不是 click —— 图表信息是「扫过去看」的，不该要求点击。
+// 高频鼠标事件只记最新目标，实际渲染放到 requestAnimationFrame 里做（一帧最多一次）。
+let chartHoverFrame = 0
+const chartHover = { hit: null, inChart: false }
+function applyChartHover() {
+  chartHoverFrame = 0
+  const tip = document.getElementById('chart-tip')
+  if (chartHover.hit) {
+    showChartTip(chartHover.hit)
+    return
+  }
+  // 移出图表范围才隐藏；在卡片内移动（比如滑到图例上）保持显示
+  if (tip?.classList.contains('is-on') && !chartHover.inChart) tip.classList.remove('is-on')
+}
+document.addEventListener('mousemove', (event) => {
+  chartHover.hit = event.target.closest?.('[data-chart-day]') || null
+  chartHover.inChart = Boolean(event.target.closest?.('.chart-wrap'))
+  if (chartHoverFrame) return
+  chartHoverFrame = requestAnimationFrame(applyChartHover)
+})
+
+// 键盘也能看图表：每个命中区可 Tab 聚焦，focus 时显示同一份明细
+document.addEventListener('focusin', (event) => {
+  const hit = event.target.closest?.('[data-chart-day]')
+  if (hit) showChartTip(hit)
+})
+document.addEventListener('focusout', (event) => {
+  if (!event.target.closest?.('[data-chart-day]')) return
+  // 焦点在命中区之间移动时不闪
+  if (event.relatedTarget?.closest?.('[data-chart-day]')) return
+  document.getElementById('chart-tip')?.classList.remove('is-on')
+})
+
 document.addEventListener('click', async (event) => {
   // ---- 价格校准 ----
   if (event.target.id === 'btn-calib-preview') {

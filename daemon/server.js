@@ -26,6 +26,7 @@ import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
 import { baseBasisOf } from '../core/pricing/peak-basis.js'
+import { slotAt } from '../core/pricing/peak-slot.js'
 import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
 import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
 import * as providers from '../core/model/providers.js'
@@ -166,6 +167,7 @@ import { buildMonitorView, markAlertsRead, markAnnouncementsRead, applySnapshot 
 import { aggregateLongTerm } from '../core/ledger/offer-stats.js'
 import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/probe/probe-spend.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
+import { buildLeaderboards, boardWindowSpecs } from '../core/leaderboards.js'
 import { syncProviderLedger, syncAllLedgers, buildLedgerView, BACKFILL_DAYS } from './ledger-runner.js'
 import { diffOffer, recordPriceChanges, listPriceChanges } from '../core/pricing/price-drift.js'
 import { buildStamp, injectBuildStamp } from './build-stamp.js'
@@ -491,6 +493,13 @@ async function buildState({ light = false } = {}) {
 
   const { ranked, unpriced } = pricing.rankByModel(paidOffers, db.settings, benchmarks, isTrusted)
   const summary = pricing.summarize(paidOffers, db.settings, benchmarks, isTrusted)
+  // 概览标题要像朋友版一样同时交代「在售 / 忽略」：providerCount 只数有在售付费供给的站，
+  // 速览列的是全部站点；忽略数直接复用上面分组台账里的 ignored 标记，不再写第二份判定。
+  summary.providerTotal = db.providers.length
+  summary.ignoredOfferCount = Object.values(modelsByGroup)
+    .flatMap((site) => Object.values(site))
+    .flat()
+    .filter((entry) => entry.ignored).length
 
   // 用量按模型身份键汇总：同一个模型两种写法不该在用量页拆成两行
   const usage = await usageSummary({
@@ -577,6 +586,8 @@ async function buildState({ light = false } = {}) {
   // 2026-11-12 增：账单实测价（effIn/effOut）与实付（paidPerMtok）也挂到每行。
   // 决策页的「官方 xx%」和价格列改用它——原来的 blended 是 offerCost 估算，
   // 实测与真实扣费偏差 96% 的供给超过 30%，拿它指导选站是错的。
+  // 当前峰谷时段（一线真源 core/pricing/peak-slot.js）：候选行、界面角标都读这一份
+  const slotNow = slotAt(new Date(), db.settings)
   const ledgerIndexForRank = buildLedgerIndex(db)
   // 当前汇率（唯一真源 fx 模块）：用于「币种疑似标错」判定，不硬编码 6.69
   const fxNow = Number(fxLib.ensureFx(db.settings).rates?.CNY) || 6.6878
@@ -739,7 +750,26 @@ async function buildState({ light = false } = {}) {
             flashVersion,
             blendedCnyPerMtok: row.blendedCnyPerMtok ?? null,
             offPeakBlendedCnyPerMtok: row.offPeakBlendedCnyPerMtok ?? null,
-            hasOffPeak: Boolean(row.hasOffPeak),
+            peakBlendedCnyPerMtok: row.peakBlendedCnyPerMtok ?? null,
+            // 这个模型有没有峰谷价：基准价表里填了谷价才算（判定在 core/pricing/peak-slot.js）。
+            // 供给行的 hasOffPeak 只有部分来源会带，这里用基准价兜底判定，保证角标不丢。
+            hasOffPeak: Boolean(
+              row.hasOffPeak ||
+                (() => {
+                  // 用与计价完全同一条解析路径判断（基准价别名、倍率、按次计费都在里面），
+                  // 别在这里另写一份「查基准价表」的近似判断，否则角标和实际计价会打架
+                  const ofr = db.offers.find((o) => o && o.id === c.offerId) || null
+                  if (!ofr) return false
+                  try {
+                    const rp = pricing.resolveOfferPrice(ofr, benchmarks)
+                    return rp?.offPeakInPrice != null || rp?.offPeakOutPrice != null
+                  } catch {
+                    return false
+                  }
+                })(),
+            ),
+            slot: row.slot ?? slotNow.slot,
+            slotApplied: Boolean(row.slotApplied),
             // 价格细目（决策页价格列次行「输入 X · 输出 Y / 按次 Z」）：
             // 比价 rank 行本来就带，这里只是透传，不算第二遍
             inCnyPerMtok: row.inCnyPerMtok ?? null,
@@ -755,6 +785,9 @@ async function buildState({ light = false } = {}) {
             effIn: row.effIn ?? null,
             effOut: row.effOut ?? null,
             paidPerMtok: row.paidPerMtok ?? null,
+            // 缓存命中率（0–1）：来自逐单记账加权，决策页「命中率 / 缓存」列直接用。
+            // 没有逐单样本就是 null，前端显示「无样本」而不是拿先验冒充。
+            cacheHitRate: Number.isFinite(row.cacheHitRate) ? row.cacheHitRate : null,
             ledgerTokens: row.ledgerTokens ?? null,
             ledgerDays: row.ledgerDays ?? null,
             ledgerThin: row.ledgerThin ?? null,
@@ -860,6 +893,33 @@ async function buildState({ light = false } = {}) {
       manual: Boolean((order && order.length) || pinnedOfferId),
     }
   })
+
+  const windowSpecs = boardWindowSpecs(new Date())
+  const usageByWindow = {}
+  for (const spec of windowSpecs) {
+    usageByWindow[spec.id] = await usageSummary({
+      days: spec.days,
+      sinceDay: spec.sinceDay,
+      resolveModel: (name) => inv.modelIdentityKey(name, db.settings?.modelAliases || {}),
+    })
+  }
+  const leaderboards = buildLeaderboards({
+    windowSpecs,
+    usageByWindow,
+    siteRanking,
+    ranked: rankedWithCache,
+    paidOffers,
+    providers: db.providers,
+    settings: db.settings,
+    benchmarks,
+    costProfile: { cacheDiscount: 0.9 },
+  })
+  // 当前峰谷时段（一线真源在 core/pricing/peak-slot.js）：界面上的「峰 / 谷」小方框
+  // 和每一条供给的实际计价都读它，避免一个页面两种判断。
+  const peakSlot = slotNow
+  const usageTodayAll = await usageSummary({ days: 1, source: 'all' })
+  const usage7All = await usageSummary({ days: 7, source: 'all' })
+  const usage30All = await usageSummary({ days: 30, source: 'all' })
 
   // 看板顶部结论：直接吃 decisions（和决策页「当前选」、网关派活同一份），
   // 档位 / 关注模型都在这里定，不在 pricing 里再从 ranked 挑一遍
@@ -1112,12 +1172,21 @@ async function buildState({ light = false } = {}) {
     ranked: rankedWithCache,
     unpriced,
     decisions,
+    // 当前峰谷时段：界面据此给「峰 / 谷」小方框上色，和每条供给的实际计价同源
+    slot: peakSlot,
     summary,
     headline: topLine,
     // 全场冠军：全部模型各自「能登场」的牌合在一起按 championMode 比出的第一名
     champion: pricing.decisionChampion({ decisions, settings: db.settings }),
     // 结论句里可点的模型下拉：本机未忽略且填了价格的模型，带可用供给数
     headlineModels,
+    leaderboards,
+    usageToday: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+    usageRanges: {
+      today: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+      d7: usage7All.totals,
+      d30: usage30All.totals,
+    },
     // 站点原始走账清单：真实实付单价、台账校验差异、同模型谁真的便宜。
     // 与 ranked（挂牌 blended，不算缓存价）是两个口径，前端要分开标——
     // 混着显示会重现「GPT 看着比 DeepSeek 便宜」那个结论错误

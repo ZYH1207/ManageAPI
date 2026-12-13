@@ -44,7 +44,7 @@ git worktree add "../manage-api-<任务名>" -b feat/<任务名> release-0.2.1
 
 - 任务分支从 `release-0.2.1` 拉，**只推主线，不推任务分支**（见上面 Push 三条铁律）。
 - 所有编辑、测试、验收都在 worktree 目录里做；主目录一个字都不要改。
-- 交付验收用 `preview.mjs up --dir <worktree 路径>`，别占 4319。
+- 交付验收用 `preview.mjs up --dir <worktree 路径>`，别占 4319。预览脚本、每个任务的预览数据、快照、截图和验收记录一律放在 `/Users/sakura/个人收藏/Agent Storage/ManageAPI/manage-api-previews/`；不要在 `~/manage-api-previews/` 或其他目录另建预览体系。
 - 收工时 `git worktree remove ../manage-api-<任务名>`；分支留着等 merge 或丢弃。
 - 已有的 worktree 别复用、别删——那是别人正在跑的任务。
 
@@ -113,6 +113,7 @@ node test/run-groups.mjs
      up --name <任务名> --dir <工作树> --marker <本次新增标识>
    ```
 
+   预览脚本和每个任务的数据/快照都放在上面的 Agent Storage 项目目录内；`--data real` 生成的敏感副本不得提交或外传。
    它给这个任务分配独立端口（4500–4599）、复制一份真实数据（`db.json` + `master.key`
    成对复制，真实库不动）、默认关掉定时采集和探针，并登记到看板。
    同名重跑 = 重启（改了 `core/*` / `daemon/*` 必须重跑）。

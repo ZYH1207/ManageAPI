@@ -27,16 +27,23 @@ export const DEFAULT_DECISION_MODE = 'value'
 
 export const DECISION_MODES = [
   {
+    key: 'price',
+    label: '价格',
+    hint: '名义单价',
+    desc: '只比名义单价，最便宜的排第一。质量只用来挡掉不合格的供给，不参与排序。',
+  },
+  {
     key: 'value',
     label: '性价比',
     hint: '价格 ÷ 质量',
     desc: '按「有效成本 = 价格 ÷ 质量」排序：降智的站名义价再低，除下来也会更贵。',
   },
   {
-    key: 'price',
-    label: '价格',
-    hint: '名义单价',
-    desc: '只比名义单价，最便宜的排第一。质量只用来挡掉不合格的供给，不参与排序。',
+    key: 'quality',
+    label: '质量',
+    hint: '可靠度 × 快慢',
+    desc: '按质量分从高到低排。适合「宁可贵一点也别出错」的场景：质量分里已经含了可靠性和快慢，'
+      + '缺质量证据的供给排最后，不拿「没数据」冒充「很好」。',
   },
   {
     key: 'speed',
@@ -58,10 +65,7 @@ export const DECISION_MODES = [
     label: '流畅度',
     hint: '首字 + 吐字速度（一屏回答要多久）',
     desc: '**回答「哪个用起来真的更顺」**，而不只是「谁第一个字快」。'
-      + '算法：首字 + 参照 500 token 的吐字时间，单位毫秒，越小越流畅。'
-      + '为什么要它：首字只说明开头快慢，不说明后面吐得快不快——实测本机库就有一对反例，'
-      + '首字 15.5 秒但吐字 227 tok/s 的站，实际读完比首字 5.8 秒但只吐 45 tok/s 的更快。'
-      + '探针首字会按标定比值放大（本机约 2.7×），因为探针发的是几十 token 的小请求。',
+      + '算法：首字 + 参照 500 token 的吐字时间，单位毫秒，越小越流畅。',
   },
 ]
 
@@ -266,5 +270,11 @@ export function tierMetricOf(row, value) {
   }
   if (mode === 'speed') return speedOf(row, 'prefer-real')
   if (mode === 'price') return num2(row?.priceUsd ?? row?.price)
+  // 质量档：质量越高越好，而 tierMetricOf 的约定是「越小越优」，所以取负。
+  // 没有质量证据时返回 Infinity（沉底），不拿『不知道』冒充『最好』。
+  if (mode === 'quality') {
+    const q = typeof (row?.quality) === 'number' && Number.isFinite(row.quality) ? row.quality : null
+    return q === null ? Number.POSITIVE_INFINITY : -q
+  }
   return num2(row?.effectiveUsd ?? row?.effective)
 }

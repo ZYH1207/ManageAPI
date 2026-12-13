@@ -1051,63 +1051,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(/const hitFilter =[\s\S]{0,220}igFilter === 'ignored'/.test(app), '筛选与搜索叠加（hitSearch && hitFilter）')
 }
 
-// ── 决策页次行：把速度 / 今日用量 / 差价比压进每行下面那一行小字 ──
-{
-  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
-  const extractFn = (name) => {
-    const start = app.indexOf(name)
-    if (start < 0) return ''
-    const rest = app.slice(start + name.length)
-    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
-    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
-  }
-
-  // ③ 格式化：真跑
-  const decMsText = new Function(`${extractFn('function decMsText')}; return decMsText`)()
-  const decTokensText = new Function(`${extractFn('function decTokensText')}; return decTokensText`)()
-  ok(decMsText(830) === '830ms' && decMsText(1234) === '1.2s' && decMsText(0) === '' && decMsText(null) === '',
-    '毫秒 <1000 写 ms、≥1000 写 s（一位小数）；没有数据返回空串')
-  ok(decTokensText(3400) === '3400' && decTokensText(34000) === '3.4万' && decTokensText(0) === '0',
-    'token <1万 写原数、≥1万 用「万」进位')
-  ok(app.includes('function decTodayUsageIndex()') && /bucket\.day !== today/.test(app) && /usage\?\.buckets/.test(app),
-    '今日用量从已有的 usage.buckets 算一次索引', )
-
-  // ② 降级文案：真跑 decSublineText
-  const tStub = (key, vars) => String(key).replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? vars[k] : m))
-  const decSublineText = new Function('t', `${extractFn('function decSublineText')}; return decSublineText`)(tStub)
-  const full = decSublineText({ ttft: '1.2s', gen: '5.3s', tokens: '3.4万', savePct: '比第 2 名便宜 38%' })
-  ok(full === '首字 1.2s · 生成 5.3s · 今日 3.4万 token · 比第 2 名便宜 38%', '有数据时次行内容完整', full)
-  const noTtft = decSublineText({ ttft: '未测', gen: '', tokens: '', savePct: '' })
-  ok(noTtft.includes('首字 未测') && noTtft.includes('今日 — token') && !noTtft.includes('生成') && !noTtft.includes('便宜'),
-    '没有速度写「未测」、没有用量写「—」、差价比不成立就整段不写', noTtft)
-  ok(!/class="simple-sub"/.test(app) && !/ttft: decMsText\(/.test(app),
-    '结论优先行不再渲染次行（用户要求这栏保持简洁，别把字挤在一起）')
-
-  // ① 次行是单行省略 + title
-  ok(cssNow.includes('.simple-sub'), '样式里有 .simple-sub')
-  const subCss = cssNow.slice(cssNow.indexOf('.simple-sub {'), cssNow.indexOf('.simple-delta { font-size'))
-  ok(/white-space:\s*nowrap/.test(subCss) && /text-overflow:\s*ellipsis/.test(subCss) && /overflow:\s*hidden/.test(subCss),
-    '次行不换行、超出用省略号')
-  ok(/height:\s*16px/.test(subCss) && /font-size:\s*11px/.test(subCss), '次行 11px / 固定 16px 行高（不撑高行）')
-  ok(/function decSublineText/.test(app) && /function decMsText/.test(app),
-    '次行的格式化函数保留（给明细档用，不再塞进结论优先行）')
-
-  // ④ scoreExplain 进 title、正文截断 40 字
-  ok(/const explain = String\(chosen\?\.scoreExplain \|\| ''\)\.trim\(\)/.test(app), '读到后端 scoreExplain（为什么选它）')
-  ok(/\$\{explain \? ` · \$\{explain\}` : ''\}/.test(app), 'scoreExplain 拼进 title 的那份全文')
-  ok(app.includes('const reasonShort = reason.length > 40 ? `${reason.slice(0, 40)}…` : reason'),
-    '正文只留前 40 字，超长加省略号')
-  ok(/class="simple-reason" title="\$\{esc\(reasonFull\)\}">\$\{esc\(reasonShort\)\}/.test(app),
-    '正文用截断版、悬停标题用全文（两处同源不漂）')
-
-  // ⑤ 加载路径不发请求：渲染函数体里不能出现 api( 调用
-  {
-    const start = app.indexOf('function renderDecision')
-    const seg = start >= 0 ? app.slice(start, start + 30000) : app.slice(5690, 6300)
-    ok(!/api\(\s*'/.test(seg), '决策页渲染里没有 api( 调用（不为每行单独发请求）')
-    ok(!/await api\(/.test(seg), '也没有 await api(...)（加载路径不阻塞）')
-  }
-}
+// 「结论优先」档已删除（2026-12-12 用户要求）：这一组断言守的是它的次行渲染
+// （decMsText / decTokensText / decTodayUsageIndex / scoreExplain 截断），功能没了，一起删。
 
 // ── 文案清扫：长说明收进 title、版本区别不再单占一块 ──
 {

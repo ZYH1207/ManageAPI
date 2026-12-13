@@ -42,15 +42,15 @@ const ok = (cond, msg) => {
 console.log('[1] 档位归一化：非法值不静默变成别的口径')
 {
   ok(DEFAULT_DECISION_MODE === 'value', `默认档 ${DEFAULT_DECISION_MODE}`)
-  ok(DECISION_MODES.length === 5, `五档：${DECISION_MODES.map((m) => m.key).join(' / ')}`)
-  for (const key of ['value', 'price', 'speed', 'realSpeed', 'flow']) {
+  ok(DECISION_MODES.length === 6, `六档：${DECISION_MODES.map((m) => m.key).join(' / ')}`)
+  for (const key of ['value', 'price', 'quality', 'speed', 'realSpeed', 'flow']) {
     ok(normalizeDecisionMode(key) === key, `合法值 ${key} 原样返回`)
   }
   for (const bad of ['', null, undefined, 'cheap', 'SPEED', 42, {}]) {
     ok(normalizeDecisionMode(bad) === 'value', `非法值 ${JSON.stringify(bad)} → 默认`)
   }
   ok(decisionModeOf('speed').label === '首字速度', `档位定义带标签：${decisionModeOf('speed').label}`)
-  ok(decisionModeTable().length === 5, '给前端的五档表')
+  ok(decisionModeTable().length === 6, '给前端的六档表')
   ok(describeDecisionMode('price').includes('价格'), `一句话描述：${describeDecisionMode('price')}`)
 }
 

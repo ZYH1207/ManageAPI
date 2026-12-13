@@ -10,6 +10,7 @@
 
 import { ensureFx } from './fx.js'
 import { normalizeDecisionMode, compareByBasis } from '../gateway/decision-mode.js'
+import { slotAt } from './peak-slot.js'
 // 模型名归一：比价分组 / 基准价查表都用同一套口径，别在这里再写一遍 trim
 import { identityKey, benchmarkEntry, pickDisplayName } from '../model/model-name.js'
 
@@ -280,10 +281,28 @@ export function offerCost(offer, settings = {}, benchmarks = {}) {
   // 缓存写价同理：站点按它收「写入缓存」的钱（通常 1.25× 输入价）
   const cacheWriteCny = scaleCache(offer.cacheWritePrice)
 
+  // ---- 峰谷时段：现在是谷时就按谷价算（2026-12-12 新增）----
+  // 以前这里只算一个「谷时展示价」，排序永远按峰价——于是谷时段实际能便宜一半的站
+  // 排不到前面，选站结果和真实账单对不上。现在由 core/pricing/peak-slot.js 判时段，
+  // 谷时段直接把谷价当主价（排序、有效成本、界面一起跟），峰价另存一份备查。
+  const slotInfo = slotAt(new Date(), settings)
+  const slotApplied =
+    slotInfo.slot === 'offpeak' && hasOffPeak && offPeakBlendedUsdPerMtok !== null
+  const primaryInUsd = slotApplied ? (offPeakInUsd ?? inUsdPerMtok) : inUsdPerMtok
+  const primaryOutUsd = slotApplied ? (offPeakOutUsd ?? outUsdPerMtok) : outUsdPerMtok
+  const primaryBlendedUsd = slotApplied ? offPeakBlendedUsdPerMtok : blendedUsdPerMtok
+
   return {
-    inUsdPerMtok,
-    outUsdPerMtok,
-    blendedUsdPerMtok,
+    // 主价 = 当前时段该用的价（谷时用谷价）。排序、有效成本、界面都读它。
+    inUsdPerMtok: primaryInUsd,
+    outUsdPerMtok: primaryOutUsd,
+    blendedUsdPerMtok: primaryBlendedUsd,
+    // 峰价另存一份：界面要同时显示「峰 / 谷」两侧并标出当前是哪一侧
+    peakInUsdPerMtok: inUsdPerMtok,
+    peakOutUsdPerMtok: outUsdPerMtok,
+    peakBlendedUsdPerMtok: blendedUsdPerMtok,
+    slot: slotInfo.slot,
+    slotApplied,
     // 缓存读价（站内口径，= 人民币/百万 token）；站点没公布时为 null，调用方退回输入价
     cacheReadCnyPerMtok: cacheReadCny,
     cacheReadUsdPerMtok: cacheReadCny,
@@ -293,9 +312,10 @@ export function offerCost(offer, settings = {}, benchmarks = {}) {
     offPeakOutUsdPerMtok: offPeakOutUsd,
     offPeakBlendedUsdPerMtok,
     // 展示用的人民币值（只影响显示，不参与排序）
-    inCnyPerMtok: toCny(inUsdPerMtok),
-    outCnyPerMtok: toCny(outUsdPerMtok),
-    blendedCnyPerMtok: toCny(blendedUsdPerMtok),
+    inCnyPerMtok: toCny(primaryInUsd),
+    outCnyPerMtok: toCny(primaryOutUsd),
+    blendedCnyPerMtok: toCny(primaryBlendedUsd),
+    peakBlendedCnyPerMtok: toCny(blendedUsdPerMtok),
     // 含缓存的综合价（settings.blendCacheHitRate > 0 时才有意义）。
     // 不参与现有排序——它是给「按真实成本比」那一列和站点账单对照用的。
     // 默认 hitRate=0 时它恒等于 blendedUsdPerMtok，调用方可以无脑读

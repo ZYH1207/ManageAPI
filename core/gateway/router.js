@@ -609,7 +609,7 @@ export function selectCandidates({
     if (balanceDepletedFlag) reasons.push(`余额不足：剩 ${quotaRemaining}`)
     else if (balanceWarn) reasons.push(`余额告警：剩 ${quotaRemaining}，低于预警阈值 ${warnThreshold}`)
     // 评分过期不挡路（真实调用本身就是证据），但要说清楚它现在是靠不住的
-    if (score?.stale) reasons.push('评分过期：没有新鲜证据，先拿真实调用打探')
+    if (score?.stale) reasons.push('评分过期：证据已旧，靠真实调用刷新')
     // 探针全被额度/限流挡住时，可用率没有分母（null）——这不是「能用」，
     // 而是「没有任何可靠性证据」，必须说清楚，否则用户看不懂为什么没选它。
     // 冷却 / 待复测已经单独说了原因，不再重复标「没有可信样本」

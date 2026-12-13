@@ -142,6 +142,9 @@ function bestRowOfSite(rows) {
  *
  * @returns {{samples:number, probeSamples:number, trafficSamples:number, label:string}}
  */
+/** 没测过命中率时的保守先验，界面必须标「先验」 */
+const CACHE_HIT_PRIOR = 0.85
+
 function evidenceOf(score) {
   const probeSamples = Number(score?.samples) || 0
   const trafficSamples = Number(score?.trafficSamples) || 0
@@ -473,6 +476,20 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
         effOut: best.price?.effOut ?? null,
         rankPrice: best.price?.rankPrice ?? best.cost.blendedCnyPerMtok,
         sortPrice: best.price?.sortPrice ?? null,
+        // 峰谷：这一条有没有两套价、谷价多少（比价页要按当前时段显示与排序）
+        hasOffPeak: Boolean(best.cost?.hasOffPeak),
+        // 缓存命中率与可疑标记：都来自评分（没有评分时留空，不冒充）
+        cacheHitRate: Number.isFinite(score?.cacheHitRate) ? score.cacheHitRate : CACHE_HIT_PRIOR,
+        cacheHitSource: Number.isFinite(score?.cacheHitRate) ? 'actual' : 'prior',
+        suspicious:
+          score?.status === 'unstable' ||
+          (Array.isArray(score?.integrityFaults) && score.integrityFaults.length > 0),
+        offPeakInCnyPerMtok: best.cost?.offPeakInUsdPerMtok ?? null,
+        offPeakOutCnyPerMtok: best.cost?.offPeakOutUsdPerMtok ?? null,
+        offPeakBlendedCnyPerMtok: best.cost?.offPeakBlendedCnyPerMtok ?? null,
+        peakBlendedCnyPerMtok: best.cost?.peakBlendedCnyPerMtok ?? null,
+        // 折扣倍率 = 本站单价 ÷ 原厂输入价（同口径、都不含缓存）；原厂缺失时为 null
+        ratioIn: best.price?.ratioIn ?? null,
         thin: best.price?.thin ?? false,
         // 实付：只展示「我花了多少」，不参与排序（含缓存效应）
         paidPerMtok: best.price?.paidPerMtok ?? null,
@@ -594,6 +611,17 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
             effOut: r.price?.effOut ?? null,
             rankPrice: r.price?.rankPrice ?? r.cost.blendedCnyPerMtok,
             sortPrice: r.price?.sortPrice ?? null,
+            hasOffPeak: Boolean(r.cost?.hasOffPeak),
+            cacheHitRate: Number.isFinite(score?.cacheHitRate) ? score.cacheHitRate : CACHE_HIT_PRIOR,
+            cacheHitSource: Number.isFinite(score?.cacheHitRate) ? 'actual' : 'prior',
+            suspicious:
+              score?.status === 'unstable' ||
+              (Array.isArray(score?.integrityFaults) && score.integrityFaults.length > 0),
+            offPeakInCnyPerMtok: r.cost?.offPeakInUsdPerMtok ?? null,
+            offPeakOutCnyPerMtok: r.cost?.offPeakOutUsdPerMtok ?? null,
+            offPeakBlendedCnyPerMtok: r.cost?.offPeakBlendedCnyPerMtok ?? null,
+            peakBlendedCnyPerMtok: r.cost?.peakBlendedCnyPerMtok ?? null,
+            ratioIn: r.price?.ratioIn ?? null,
             thin: r.price?.thin ?? false,
             paidPerMtok: r.price?.paidPerMtok ?? null,
             priceWithCache: r.withCache?.price ?? null,
