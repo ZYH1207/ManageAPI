@@ -3566,10 +3566,17 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         <div class="prov-head">
           <div class="prov-id">
             ${loginLightDot(p)}
-            <b>${esc(p.name)}</b>
+            <b title="${esc(
+              kindText
+                ? t('{name} · 系别：{kind}（{src}）', {
+                    name: p.name,
+                    kind: kindText,
+                    src: p.kindSource === 'manual' ? t('手动设置') : t('自动探测'),
+                  })
+                : p.name,
+            )}">${esc(p.name)}</b>
             <span class="price-drift-dot" data-drift="${esc(p.id)}" hidden title="${esc(t('近 7 天有调价'))}"></span>
             ${(p.siteUrl || siteOrigin(p.baseUrl)) ? `<a class="icon-btn prov-open" href="${esc(p.siteUrl || siteOrigin(p.baseUrl))}" target="_blank" rel="noreferrer" title="${t('打开站点后台')}">${icon('external')}</a>` : ''}
-            ${kindText ? `<span class="badge ${kindMeta.cls}" title="${esc(p.kindSource === 'manual' ? t('系别由用户手动设置') : t('系别由添加站点/登录时自动探测得出'))}">${esc(kindText)}</span>` : ''}
             ${
               freeNames.length
                 ? `<span class="badge prov-free" title="${esc(t('免费模型：{list}', { list: freeNames.join('、') }))}">${icon('gift')}${t('免费 {n}', { n: freeNames.length })}</span>`
