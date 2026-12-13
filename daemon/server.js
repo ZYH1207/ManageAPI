@@ -24,6 +24,7 @@ import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
+import { syncReferenceBenchmarks } from '../core/pricing/reference-sync.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
 import { baseBasisOf } from '../core/pricing/peak-basis.js'
 import { slotAt } from '../core/pricing/peak-slot.js'
@@ -3027,6 +3028,39 @@ route('GET', /^\/api\/providers\/([\w-]+)\/site-pricing$/, async (ctx) => {
   }
 })
 
+/**
+ * 定价弹窗的完整模型清单。
+ *
+ * 不能用 state.offers：那份按「能不能路由」过滤过（忽略/暂停的都不在），
+ * 于是忽略全部之后定价页就空了。定价是数据维护，不该受路由开关影响，
+ * 所以这里单独给一份「这个站全部未下线供给」，按需拉、不塞进 15 秒轮询。
+ */
+route('GET', /^\/api\/providers\/([\w-]+)\/pricing-offers$/, async (ctx) => {
+  const db = await store.readDbCached()
+  const provider = db.providers.find((p) => p.id === ctx.params[0])
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const rows = db.offers
+    .filter((offer) => offer.providerId === provider.id && !offer.delistedAt)
+    .map((offer) => ({
+      id: offer.id,
+      providerId: offer.providerId,
+      group: offer.group || '',
+      upstreamName: offer.upstreamName || '',
+      modelKey: offer.modelKey || '',
+      inPrice: offer.inPrice ?? null,
+      outPrice: offer.outPrice ?? null,
+      ratio: offer.ratio ?? null,
+      pricingMode: offer.pricingMode || 'manual',
+      ratioSource: offer.ratioSource || null,
+      currency: offer.currency || null,
+      priceUnit: offer.priceUnit || null,
+      priceSource: offer.priceSource || null,
+      updatedAt: offer.updatedAt || null,
+    }))
+  const priced = rows.filter((row) => row.inPrice !== null || row.outPrice !== null || row.ratio !== null).length
+  return { providerId: provider.id, offers: rows, counts: { total: rows.length, priced } }
+})
+
 route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
   const providerId = ctx.params[0]
   const group = inv.normalizeGroup(ctx.body.group)
@@ -4847,6 +4881,22 @@ route('POST', /^\/api\/benchmarks\/seed$/, async () => {
   const keys = [...new Set(db.offers.map((o) => o.modelKey || o.upstreamName))]
   const result = await bench.seedReferenceBenchmarks(keys)
   return { ...(await buildState()), seedResult: result }
+})
+
+/**
+ * 从 OpenRouter 拉最新官方美元价，补/刷新站内出现过的模型。
+ * 只补空缺或刷新自家自动来源，不覆盖手填与站内导入；币种写 RUSD（真实美元）。
+ */
+route('POST', /^\/api\/benchmarks\/sync-reference$/, async () => {
+  const db = await store.readDbCached()
+  const keys = [
+    ...new Set([
+      ...db.offers.map((offer) => offer.modelKey || offer.upstreamName),
+      ...Object.keys(await bench.readBenchmarks()),
+    ]),
+  ]
+  const result = await syncReferenceBenchmarks(keys)
+  return { ...(await buildState()), syncReferenceResult: result }
 })
 
 /**

@@ -3418,7 +3418,13 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
     const rank = (state.providers || []).findIndex((item) => item.id === p.id) + 1
     const total = (state.providers || []).length
     const offers = state.offers.filter((o) => o.providerId === p.id)
-    const priced = offers.filter((o) => o.inPrice !== null || o.outPrice !== null || o.ratio !== null)
+    // 定价是数据维护，不能按「能不能路由」过滤：忽略/暂停的模型也要算进来，
+    // 否则点一次「忽略全部」，定价卡就变成 0 / 0。modelsByGroup 是全量台账。
+    const siteModels = Object.values(state.modelsByGroup?.[p.id] || {}).flat()
+    const pricingTotal = siteModels.length || offers.length
+    const pricingPriced = siteModels.length
+      ? siteModels.filter((m) => m.ratio !== null || m.inCny !== null || m.outCny !== null || m.callCny !== null).length
+      : offers.filter((o) => o.inPrice !== null || o.outPrice !== null || o.ratio !== null).length
     // 余额是站点级的：一个后台账号一套，跟下面挂几个 Key 无关
     const hasQuota = typeof p.quotaRemaining === 'number'
     // 余额是站点级「额度数值」，折真实人民币只乘站点单价（充值汇率），不乘市场汇率
@@ -3621,7 +3627,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <div>
             <button class="tile-feature" data-act="open-pricing-sheet" data-provider="${esc(p.id)}" title="${esc(t('点这里改每个模型的价格：没定价的排最前面，点数字或横杠就能填'))}">
               <span class="k">${t('定价修改')}</span>
-              <b>${priced.length} <span class="of">/ ${offers.length}</span></b>
+              <b>${pricingPriced} <span class="of">/ ${pricingTotal}</span></b>
             </button>
           </div>
           <div>
@@ -5144,8 +5150,34 @@ function openKeyModels(providerId, credentialId, filter = 'all') {
 }
 
 /** 站点卡「已定价 9 / 9」的入口：这站全部模型的定价清单，没定价的就地补 */
+/**
+ * 定价弹窗的数据源：按需拉「这个站全部未下线供给」。
+ * 不用 state.offers——那份按路由口径过滤过（忽略/暂停的都不在），
+ * 忽略全部之后定价页会整片空掉。定价是数据维护，和忽略状态无关。
+ */
+let pricingOffers = { providerId: '', offers: null, loading: false, error: '' }
+async function loadPricingOffers(providerId) {
+  try {
+    const res = await api('GET', `/api/providers/${providerId}/pricing-offers`)
+    if (pricingOffers.providerId !== providerId) return
+    pricingOffers = { providerId, offers: Array.isArray(res.offers) ? res.offers : [], loading: false, error: '' }
+  } catch (error) {
+    if (pricingOffers.providerId !== providerId) return
+    // 老后端没有这个接口：退回 state.offers（至少能改未忽略的那些），不假装成功
+    pricingOffers = {
+      providerId,
+      offers: (state.offers || []).filter((o) => o.providerId === providerId),
+      loading: false,
+      error: error.message || String(error),
+    }
+  }
+  paintGroupModels()
+}
+
 function openPricingSheet(providerId, filter = 'all') {
+  pricingOffers = { providerId, offers: null, loading: true, error: '' }
   openModelsSheet({ kind: 'pricing', providerId, filter, q: '' })
+  void loadPricingOffers(providerId)
 }
 
 /**
@@ -5570,7 +5602,20 @@ function pricingSheetView() {
   const { providerId, filter, q } = modelsSheet
   const provider = (state.providers || []).find((p) => p.id === providerId)
   if (!provider) return null
-  const all = (state.offers || []).filter((o) => o.providerId === providerId)
+  if (pricingOffers.providerId === providerId && pricingOffers.loading && !pricingOffers.offers) {
+    return {
+      title: t('定价'),
+      site: provider.name,
+      seg: '',
+      meta: t('正在读取这个站的全部模型…'),
+      models: [],
+      customBody: `<div class="empty small"><p>${t('正在读取…')}</p></div>`,
+    }
+  }
+  const all =
+    pricingOffers.providerId === providerId && pricingOffers.offers
+      ? pricingOffers.offers
+      : (state.offers || []).filter((o) => o.providerId === providerId)
   const isPriced = (o) => o.inPrice !== null || o.outPrice !== null || o.ratio !== null
   const priced = all.filter(isPriced)
   const unpriced = all.filter((o) => !isPriced(o))
@@ -6262,9 +6307,13 @@ let pendingSortRender = false
 
 /** 把一次改动暂存起来：本地先生效（界面反映你输的值），提交和重排都推迟 */
 function stagePriceEdit(offerId, field, value) {
-  // 本地先生效：任何原因触发重绘（另一行 flush、切页）都不会丢你刚输的值
-  const local = state.offers?.find((o) => o.id === offerId) || state.unpriced?.find((o) => o.id === offerId)
-  if (local) local[field] = value
+  // 本地先生效：任何原因触发重绘（另一行 flush、切页）都不会丢你刚输的值。
+  // 定价弹窗读的是 pricingOffers（全量清单），state.offers 里没有被忽略的行，
+  // 所以两份都要同步改，否则重画后定价页还是旧值。
+  for (const list of [state.offers, state.unpriced, pricingOffers.offers]) {
+    const local = list?.find?.((o) => o.id === offerId)
+    if (local) local[field] = value
+  }
   const entry = pendingPriceEdits.get(offerId) || { fields: {}, timer: null }
   clearTimeout(entry.timer)
   entry.fields[field] = value
@@ -10666,7 +10715,7 @@ function renderBenchmark() {
       <div class="card-head">
         <b>${t('基准价')}</b>
         ${qHint(
-          t('<b>从站点导入</b>：优先读该站「可用渠道」，没有则回落「模型广场」；导入的是中转站基准价，只补空缺不覆盖。<br /><b>以此站已填价为准</b>：把该站实际价整体设为基准。<br /><b>载入内置参考价</b>：补模型厂商官方价的空缺（截至 {asOf}），不覆盖手填或站内导入的。', {
+          t('<b>从站点导入</b>：优先读该站「可用渠道」，没有则回落「模型广场」；导入的是中转站基准价，只补空缺不覆盖。<br /><b>以此站已填价为准</b>：把该站实际价整体设为基准。<br /><b>载入内置参考价</b>：补模型厂商官方价的空缺（截至 {asOf}），不覆盖手填或站内导入的。<br /><b>同步官方参考价</b>：从 OpenRouter 拉最新美元价，只给还没有基准价的模型补空缺，已有条目一律不覆盖；写入为 R.Dollar（真实美元，按汇率折算），不会被当成站内 1:1 美元。', {
             asOf: esc(state.reference?.asOf || '—'),
           }),
           t('基准价的三个来源：从站点导入 / 以此站已填价为准 / 载入内置参考价'),
@@ -10678,6 +10727,7 @@ function renderBenchmark() {
         <button id="btn-import-benchmark" ${state.providers.length ? '' : 'disabled'}>以此站已填价为准</button>
         <span style="color:var(--faint);font-size:12px;margin:0 2px">或</span>
         <button id="btn-seed-benchmark">载入内置参考价</button>
+        <button id="btn-sync-reference-benchmark" title="从 OpenRouter 拉最新官方美元价：只给还没有基准价的模型补空缺，已有条目（含内置国内官方人民币价、手填、站内导入）一律不覆盖。写入标 R.Dollar（真实美元，按汇率折算）">同步官方参考价</button>
       </div>
 
       <div class="gate-title" style="margin-top:14px">${t('从账单核对')}${qHint(
@@ -12597,7 +12647,9 @@ if (chartSiteBtn) {
     // 所以改倍率必须连着它一起写，不能只改 ratio（见 core/pricing/pricing.js resolveOfferPrice）。
     const offerId = actionButton.dataset.offer
     const field = actionButton.dataset.field
-    const offer = (state.offers || []).find((o) => o.id === offerId)
+    const offer =
+      (state.offers || []).find((o) => o.id === offerId) ||
+      pricingOffers.offers?.find((o) => o.id === offerId)
     if (!offerId || !field || !offer) return
     const input = document.createElement('input')
     input.type = 'number'
@@ -14473,6 +14525,14 @@ if (chartSiteBtn) {
           currency: 'CNY',
         })
         state = result
+        const local = pricingOffers.offers?.find((o) => o.id === offerId)
+        if (local) {
+          local.pricingMode = 'manual'
+          local.ratio = null
+          local.inPrice = 0
+          local.outPrice = 0
+          local.currency = 'CNY'
+        }
         render()
         toast('已标为免费，去「免费」页看看')
       } catch (error) {
@@ -16127,6 +16187,27 @@ document.addEventListener('click', async (event) => {
         toast(t('已保存 {name} 的原厂价，比价页组头会显示原厂有效成本', { name: modelKey }))
       } catch (error) {
         toast(error.message, true)
+      }
+    })
+    return
+  }
+
+  if (event.target.id === 'btn-sync-reference-benchmark') {
+    await withBusy(event.target, async () => {
+      try {
+        const result = await api('POST', '/api/benchmarks/sync-reference', {})
+        state = result
+        render()
+        const r = result.syncReferenceResult || {}
+        const added = (r.added || []).length
+        toast(
+          added
+            ? `已同步 ${r.source || 'OpenRouter'} 参考价：新增 ${added} 个模型（R.Dollar），已有条目未改动`
+            : '没有需要补的模型（站内模型都已有基准价，或 OpenRouter 没有收录）',
+          added === 0,
+        )
+      } catch (error) {
+        toast(error.message || String(error), true)
       }
     })
     return
