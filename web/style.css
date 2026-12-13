@@ -434,6 +434,19 @@ input:focus, select:focus {
 .gs-head h3 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 /* 列表行自己控制行距（.modal-body 的 1.95 对逐行数据太松） */
 .gs-body { padding: 14px 20px 20px; line-height: 1.55; }
+.rate-check { display: flex; flex-direction: column; }
+.rate-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px; border: none; border-bottom: 1px solid var(--divider);
+  background: none; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+}
+.rate-row:hover { background: var(--hover); }
+.rate-row.open { background: var(--surface-2); }
+.rate-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rate-kv { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rate-models { padding: 4px 10px 10px 26px; border-bottom: 1px solid var(--divider); }
+.rate-model { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 12px; color: var(--muted); }
+
 .gs-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .gs-meta .hint { margin: 0; font-size: 11px; }
 /* Key 弹窗顶部那组「总 / 忽略 / 可用」：和免费池的分段控件同一款式 */

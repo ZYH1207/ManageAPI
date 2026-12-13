@@ -3604,8 +3604,8 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             </div>
           </div>
           <div>
-            <button class="tile-feature" data-act="open-pricing-sheet" data-provider="${esc(p.id)}" title="${esc(t('分组与价格：按分组看每个模型的单价和倍率，就地改价；也能从站点导入倍率'))}">
-              <span class="k">${t('分组与价格')}</span>
+            <button class="tile-feature" data-act="open-pricing-sheet" data-provider="${esc(p.id)}" title="${esc(t('点这里改每个模型的价格：没定价的排最前面，点数字或横杠就能填'))}">
+              <span class="k">${t('定价修改')}</span>
               <b>${priced.length} <span class="of">/ ${offers.length}</span></b>
             </button>
           </div>
@@ -3661,6 +3661,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           <button data-act="open-login" title="获取官方长期管理令牌、导入后台令牌，或用账号登录启用自动续期">${icon('key')}长期令牌 / 续期</button>
           <button data-act="prov-sync-all" title="模型、分组、价格、密钥，一键同步">${icon('refresh')}一键同步</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
+          <button data-act="open-rate-check" data-provider="${esc(p.id)}" title="核对每个分组：站点公布的倍率 vs 你实际应用的倍率，是否一致、各有多少模型">${icon('columns')}倍率核对</button>
           <button data-act="usage-check" title="用管理令牌拉站方用量，和我们的估算对比">${icon('receipt')}用量核对</button>
         </div>
 
@@ -5062,6 +5063,128 @@ function openPricingSheet(providerId, filter = 'all') {
   openModelsSheet({ kind: 'pricing', providerId, filter, q: '' })
 }
 
+/**
+ * 倍率核对：站点每个分组「公布的倍率」vs「你实际应用的倍率」。
+ *
+ * 应用倍率只认已同步的模型台账（state.modelsByGroup）：同一分组里所有模型的
+ * ratio 一致才算「已应用 ×N」；混合/手填价会明确标出来，不拿一个数字冒充。
+ * 站点侧的分组清单实时从 /api/providers/:id/groups 读，和导入倍率同一份来源。
+ */
+let rateCheck = { providerId: '', data: null, error: '', loading: false, openGroup: '' }
+
+async function loadRateCheck(providerId) {
+  rateCheck.loading = true
+  rateCheck.error = ''
+  paintGroupModels()
+  try {
+    const data = await api('GET', `/api/providers/${providerId}/groups?fresh=1`)
+    if (rateCheck.providerId !== providerId) return
+    rateCheck.data = data
+    rateCheck.openGroup = data.current || ''
+  } catch (error) {
+    if (rateCheck.providerId === providerId) rateCheck.error = error.message || String(error)
+  }
+  rateCheck.loading = false
+  paintGroupModels()
+}
+
+function rateCheckView() {
+  const providerId = modelsSheet.providerId
+  const provider = (state.providers || []).find((p) => p.id === providerId)
+  if (!provider) return null
+  const appliedRateOf = (group) => {
+    const entries = state.modelsByGroup?.[providerId]?.[group] || []
+    const ratios = [...new Set(
+      entries
+        .map((e) => (e.ratio === null || e.ratio === undefined ? null : Number(e.ratio)))
+        .filter((v) => v !== null && Number.isFinite(v)),
+    )]
+    if (ratios.length === 0) return { kind: 'none', value: null }
+    if (ratios.length === 1) return { kind: 'single', value: ratios[0] }
+    return { kind: 'mixed', value: null }
+  }
+  const ratioText = (v) => `×${Math.round(v * 1e4) / 1e4}`
+  const body = (() => {
+    if (rateCheck.loading) return `<div class="empty small"><p>${t('正在从站点读取分组和倍率…')}</p></div>`
+    if (rateCheck.error) {
+      return `<div class="empty small"><p>${esc(t('读不到分组：{err}', { err: rateCheck.error }))}</p>
+        <p class="hint">${t('不影响定价：点「重新读取」再试，或直接去「定价修改」手填价格。')}</p></div>`
+    }
+    const d = rateCheck.data
+    if (!d) return `<div class="empty small"><p>${t('还没读取分组')}</p></div>`
+    if (!d.groups?.length) return `<div class="empty small"><p>${t('站点没有返回分组，只能按单价对比。')}</p></div>`
+    const rows = d.groups.map((g) => {
+      const applied = appliedRateOf(g.name)
+      const siteRate = Number.isFinite(g.rate) ? Number(g.rate) : null
+      const appliedRate = applied.kind === 'single' ? applied.value : null
+      const agree =
+        siteRate !== null && appliedRate !== null && siteRate > 0
+          ? Math.abs(appliedRate - siteRate) / siteRate < 0.05
+          : null
+      const appliedText =
+        applied.kind === 'mixed'
+          ? t('混合')
+          : applied.kind === 'none'
+            ? t('未按倍率')
+            : ratioText(applied.value)
+      const open = rateCheck.openGroup === g.name
+      const models = state.modelsByGroup?.[providerId]?.[g.name] || []
+      return `
+        <button class="rate-row${open ? ' open' : ''}" data-act="rate-check-toggle" data-group="${esc(g.name)}">
+          <span class="rate-name">${esc(g.name)}${g.isCurrent ? ` <span class="badge">${t('当前')}</span>` : ''}</span>
+          <span class="grow"></span>
+          <span class="rate-kv" title="${esc(t('站点公布的分组倍率'))}">${t('站点')} ${siteRate === null ? '—' : ratioText(siteRate)}</span>
+          <span class="rate-kv" title="${esc(t('你当前应用的倍率（同组模型一致才算数）'))}">${t('已应用')} ${appliedText}</span>
+          <span class="rate-kv">${t('{n} 个模型', { n: g.modelCount })}</span>
+          ${
+            agree === null
+              ? `<span class="badge">${t('无法核对')}</span>`
+              : agree
+                ? `<span class="badge ok">${t('一致')}</span>`
+                : `<span class="badge warn">${t('不一致')}</span>`
+          }
+          <span class="pb-caret">${open ? '▾' : '▸'}</span>
+        </button>
+        ${
+          open
+            ? `<div class="rate-models">${
+                models.length
+                  ? models
+                      .map(
+                        (e) => `<div class="rate-model">
+                          <span class="mono">${esc(e.name)}</span>
+                          <span class="grow"></span>
+                          ${e.perCall ? `<span>${priceText(e.callCny)}/次</span>` : `<span>${priceText(e.inCny)} / ${priceText(e.outCny)}</span>`}
+                        </div>`,
+                      )
+                      .join('')
+                  : `<p class="hint">${t('这个分组还没有同步到模型。')}</p>`
+              }</div>`
+            : ''
+        }`
+    }).join('')
+    return `<div class="rate-check">${rows}</div>`
+  })()
+  const d = rateCheck.data
+  return {
+    title: t('倍率核对'),
+    site: provider.name,
+    seg: '',
+    meta: d
+      ? `${t('{n} 个分组', { n: d.groups?.length || 0 })}${d.current ? ` · ${t('当前 Key 分组：{g}', { g: d.current })}` : ''}`
+      : t('按分组核对站点倍率'),
+    models: [],
+    customBody: `
+      <div class="gs-meta">
+        <span class="hint">${t('核对站点公布的分组倍率和你实际应用的倍率；点分组看该组模型和单价。')}</span>
+        <span class="grow"></span>
+        <button class="ghost tiny" data-act="rate-check-reload">${t('重新读取')}</button>
+        <button class="ghost tiny" data-act="open-group-picker" data-provider="${esc(providerId)}">${t('导入 / 应用倍率')}</button>
+      </div>
+      ${body}`,
+  }
+}
+
 function openModelsSheet(next) {
   const sheet = $('#group-models')
   if (!sheet) return
@@ -5155,10 +5278,7 @@ function pricingSheetView() {
     !query ||
     String(o.upstreamName || '').toLowerCase().includes(query) ||
     String(o.group || '').toLowerCase().includes(query)
-  const curGroup = String(modelsSheet.group || '')
-  const base = (filter === 'unpriced' ? unpriced : filter === 'priced' ? priced : all).filter(
-    (o) => !curGroup || (o.group || '') === curGroup,
-  )
+  const base = filter === 'unpriced' ? unpriced : filter === 'priced' ? priced : all
   const models = base.filter(matchQ).sort((a, b) => {
     const pa = isPriced(a) ? 1 : 0
     const pb = isPriced(b) ? 1 : 0
@@ -5169,21 +5289,10 @@ function pricingSheetView() {
     `<button type="button" data-act="pricing-sheet-filter" data-filter="${id}" class="${
       filter === id ? 'active' : ''
     }">${label}<span class="seg-count">${n}</span></button>`
-  // 分组筛选：把「分组倍率 / 导入倍率 / 定价」收进同一个面板
-  const groupOpts = [...new Set(all.map((o) => o.group || ''))].filter(Boolean).sort()
-  const selGroup = String(modelsSheet.group || '')
-  const groupSel = `
-    <select id="pricing-sheet-group" aria-label="${esc(t('按分组筛选'))}" style="width:200px">
-      <option value="">${t('全部分组')}</option>
-      ${groupOpts.map((g) => `<option value="${esc(g)}"${g === selGroup ? ' selected' : ''}>${esc(g)}</option>`).join('')}
-    </select>`
-  const importBtn = `<button class="ghost tiny with-icon" data-act="open-group-picker" data-provider="${esc(providerId)}" title="${esc(t('从站点读取分组和倍率：选一个分组，倍率自动填到这个分组下所有模型'))}">${icon('download')}${t('从站点导入倍率')}</button>`
   const head = `
     <div class="gs-meta">
       <span class="hint">${t('点数字或横杠就地改，回车保存；倍率填了按倍率走，不填按输入/输出单价走')}</span>
       <span class="grow"></span>
-      ${groupSel}
-      ${importBtn}
       <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:180px" />
     </div>`
   const empty = `<div class="empty small"><p>${
@@ -5328,7 +5437,7 @@ function paintGroupModels() {
 
   // 定价清单四列（模型/三数字/币种单位/操作），默认 520px 装不下；其余清单维持窄面板
   const panel = sheet.querySelector('.modal-panel')
-  if (panel) panel.classList.toggle('gs-panel-wide', modelsSheet.kind === 'pricing')
+  if (panel) panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck'].includes(modelsSheet.kind))
 
   const provider = (state.providers || []).find((p) => p.id === modelsSheet.providerId)
   const view =
@@ -5336,7 +5445,9 @@ function paintGroupModels() {
       ? keySheetView()
       : modelsSheet.kind === 'pricing'
         ? pricingSheetView()
-        : groupSheetView()
+        : modelsSheet.kind === 'ratecheck'
+          ? rateCheckView()
+          : groupSheetView()
   // 目标没了（分组被删 / Key 被删）→ 弹窗没有存在意义，直接收起
   if (!view) {
     closeGroupModels()
@@ -5391,20 +5502,7 @@ function paintGroupModels() {
 
 // 定价弹窗里的搜索：只过滤本弹窗的行，不动全局筛选。
 // 重画会丢焦点，画完把焦点和光标还回去，不然打一个字就得重新点输入框
-document.addEventListener('change', (event) => {
-  if (event.target.id !== 'pricing-sheet-group') return
-  if (!modelsSheet || modelsSheet.kind !== 'pricing') return
-  modelsSheet.group = event.target.value || ''
-  paintGroupModels()
-})
-
 document.addEventListener('input', (event) => {
-  if (event.target.id === 'pricing-sheet-group') {
-    if (!modelsSheet || modelsSheet.kind !== 'pricing') return
-    modelsSheet.group = event.target.value || ''
-    paintGroupModels()
-    return
-  }
   if (event.target.id !== 'pricing-sheet-search') return
   if (!modelsSheet || modelsSheet.kind !== 'pricing') return
   modelsSheet.q = event.target.value
@@ -12013,6 +12111,27 @@ if (chartSiteBtn) {
     const credentialId = actionButton.dataset.credential
     if (!target || !credentialId) return
     openKeyModels(target, credentialId, actionButton.dataset.filter || 'all')
+    return
+  }
+
+  if (action === 'open-rate-check') {
+    const providerId = actionButton.dataset.provider
+    if (!providerId) return
+    rateCheck = { providerId, data: null, error: '', loading: true, openGroup: '' }
+    openModelsSheet({ kind: 'ratecheck', providerId })
+    await loadRateCheck(providerId)
+    return
+  }
+
+  if (action === 'rate-check-reload') {
+    if (rateCheck.providerId) await loadRateCheck(rateCheck.providerId)
+    return
+  }
+
+  if (action === 'rate-check-toggle') {
+    const group = actionButton.dataset.group || ''
+    rateCheck.openGroup = rateCheck.openGroup === group ? '' : group
+    paintGroupModels()
     return
   }
 
