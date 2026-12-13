@@ -3677,14 +3677,16 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           ${keys.length === 0 ? '<div class="hint">还没有 Key，加一个才能拉模型。</div>' : keys.map((k) => {
             return `
             <div class="keyrow" data-credential="${esc(k.id)}">
-              <span>${esc(k.label)}</span>
-              <button class="tail key-reveal" data-act="reveal-key" data-credential="${esc(k.id)}"
-                title="${esc(t('点一下复制完整 Key（不在界面上明文显示）'))}">sk-••••${esc(k.tail || '????')}</button>
+              <span class="key-cdk">
+                <button class="tail key-reveal" data-act="reveal-key" data-credential="${esc(k.id)}"
+                  title="${esc(t('点一下复制完整 Key（不在界面上明文显示）'))}">sk-••••${esc(k.tail || '????')}</button>
+                <button class="chip-x key-del" data-act="del-key" title="${esc(t('删除这把 Key'))}">${icon('trash')}</button>
+              </span>
               <button class="ghost tiny group-chip ${groupChipOf(p.id, k.group)}" data-act="open-group-picker" title="${k.group ? esc(k.group === groupDisplay(p.id, k.group) ? t('这把 Key 属于这个分组，点这里换') : t('原名：{name} · 点这里换', { name: k.group })) : t('还没选分组，点这里选（会顺便把倍率填好）')}">
                 ${k.group ? t('分组 · {name}', { name: groupDisplay(p.id, k.group) }) : t('选分组')}
               </button>
               <span class="grow"></span>
-              <button class="ghost danger" data-act="del-key">删除</button>
+              <span class="key-label" title="${esc(k.label)}">${esc(k.label)}</span>
             </div>`
           }).join('')}
           <form class="inline-form" data-form="add-key" style="order:-2">
@@ -3780,8 +3782,6 @@ function syncPanelHtml(data = monitorData || {}) {
           value="${esc(String(intervalValue))}" />
         <span class="sync-interval-unit">${t('分钟')}</span>
       </label>
-      <input type="number" min="0" step="0.5" id="monitor-warn" placeholder="告警阈值" title="余额告警阈值（站内额度单位，1:1 充值就是 ¥；0 = 不告警）" value="${data.settings?.balanceWarnUsd ?? 1.5}" />
-      <input type="number" min="0" step="0.01" id="monitor-unit-price" placeholder="默认充值汇率（默认 1）" title="默认充值汇率（所有站口径一致时只填一次）：充 1 元到账 1 单位额度填 1（绝大多数中转站）；充 ¥100 到账 $120 填 0.83。留空 = 1:1" value="${state?.settings?.defaultUnitPrice ?? ''}" />
       <button class="primary" data-act="monitor-save-settings">保存</button>
     </div>`
 }
@@ -4836,7 +4836,8 @@ function openLoginModal(providerId) {
   sessionForm.dataset.provider = providerId
   sessionForm.reset()
   modal.querySelector('[data-act="get-long-token"]').disabled = !provider?.hasAdminToken || !['one-api', 'new-api'].includes(provider?.kind)
-  modal.querySelector('[data-act="renew-site-token"]').disabled = !provider?.tokenRenewal
+  const renewBtn = modal.querySelector('[data-act="renew-site-token"]')
+  if (renewBtn) renewBtn.disabled = !provider?.tokenRenewal
   const form = $('#form-login')
   form.dataset.provider = providerId
   // 账号预填（后端只回用户名，密码永远不回前端）；
@@ -5067,17 +5068,51 @@ function openPricingSheet(providerId, filter = 'all') {
  */
 let rateCheck = { providerId: '', data: null, error: '', loading: false, openGroup: '' }
 
-async function loadRateCheck(providerId) {
-  rateCheck.loading = true
+const RATE_CHECK_CACHE_MS = 7 * 24 * 60 * 60 * 1000
+function rateCheckCacheKey(providerId) {
+  return `manageapi.rateCheck.${providerId}`
+}
+function readRateCheckCache(providerId) {
+  try {
+    const raw = localStorage.getItem(rateCheckCacheKey(providerId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || !parsed.at || !parsed.data) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function loadRateCheck(providerId, { force = false } = {}) {
+  const cached = readRateCheckCache(providerId)
   rateCheck.error = ''
-  paintGroupModels()
+  if (cached) {
+    rateCheck.data = cached.data
+    rateCheck.loading = false
+    rateCheck.openGroup = rateCheck.openGroup || cached.data.current || ''
+    paintGroupModels()
+    // 7 天内不再重新拉；过期或用户点「重新读取」才去站点读
+    if (!force && Date.now() - Number(cached.at || 0) < RATE_CHECK_CACHE_MS) return
+  } else {
+    rateCheck.loading = true
+    paintGroupModels()
+  }
   try {
     const data = await api('GET', `/api/providers/${providerId}/groups?fresh=1`)
     if (rateCheck.providerId !== providerId) return
     rateCheck.data = data
-    rateCheck.openGroup = data.current || ''
+    if (!rateCheck.openGroup) rateCheck.openGroup = data.current || ''
+    try {
+      localStorage.setItem(rateCheckCacheKey(providerId), JSON.stringify({ at: Date.now(), data }))
+    } catch {
+      /* 隐私模式写不进去也不影响本次 */
+    }
   } catch (error) {
-    if (rateCheck.providerId === providerId) rateCheck.error = error.message || String(error)
+    if (rateCheck.providerId === providerId) {
+      rateCheck.error = cached ? '' : error.message || String(error)
+      if (cached) toast(t('倍率核对刷新失败，先显示上次缓存：{err}', { err: error.message || error }), true)
+    }
   }
   rateCheck.loading = false
   paintGroupModels()
@@ -5110,14 +5145,19 @@ function rateCheckView() {
     if (!d.groups?.length) return `<div class="empty small"><p>${t('站点没有返回分组，只能按单价对比。')}</p></div>`
     const rows = d.groups.map((g) => {
       const applied = appliedRateOf(g.name)
+      const localModels = state.modelsByGroup?.[providerId]?.[g.name] || []
+      const imported = localModels.length > 0
       const siteRate = Number.isFinite(g.rate) ? Number(g.rate) : null
       const appliedRate = applied.kind === 'single' ? applied.value : null
       const agree =
-        siteRate !== null && appliedRate !== null && siteRate > 0
-          ? Math.abs(appliedRate - siteRate) / siteRate < 0.05
-          : null
-      const appliedText =
-        applied.kind === 'mixed'
+        !imported
+          ? null
+          : siteRate !== null && appliedRate !== null && siteRate > 0
+            ? Math.abs(appliedRate - siteRate) / siteRate < 0.05
+            : null
+      const appliedText = !imported
+        ? '—'
+        : applied.kind === 'mixed'
           ? t('混合')
           : applied.kind === 'none'
             ? t('未按倍率')
@@ -5132,18 +5172,22 @@ function rateCheckView() {
           <span class="rate-kv" title="${esc(t('你当前应用的倍率（同组模型一致才算数）'))}">${t('已应用')} ${appliedText}</span>
           <span class="rate-kv">${t('{n} 个模型', { n: g.modelCount })}</span>
           ${
-            agree === null
-              ? `<span class="badge">${t('无法核对')}</span>`
-              : agree
-                ? `<span class="badge ok">${t('一致')}</span>`
-                : `<span class="badge warn">${t('不一致')}</span>`
+            !imported
+              ? `<span class="badge" title="这个分组还没拉进本地：去「导入 / 应用倍率」选中它，或一键同步；拉进来后这里会自动出现数据">${t('未导入')}</span>`
+              : agree === null
+                ? `<span class="badge">${t('无法核对')}</span>`
+                : agree
+                  ? `<span class="badge ok">${t('一致')}</span>`
+                  : `<span class="badge warn">${t('不一致')}</span>`
           }
           <span class="pb-caret">${open ? '▾' : '▸'}</span>
         </button>
         ${
           open
             ? `<div class="rate-models">${
-                models.length
+                !imported
+                  ? `<p class="hint">${t('这个分组还没有拉进本地。去「导入 / 应用倍率」选中它，或先一键同步。')}</p>`
+                  : models.length
                   ? models
                       .map(
                         (e) => `<div class="rate-model">
@@ -5515,7 +5559,18 @@ function paintGroupModels() {
 
 // 定价弹窗里的搜索：只过滤本弹窗的行，不动全局筛选。
 // 重画会丢焦点，画完把焦点和光标还回去，不然打一个字就得重新点输入框
-document.addEventListener('change', (event) => {
+document.addEventListener('change', async (event) => {
+  if (event.target.id === 'default-unit-price') {
+    const raw = String(event.target.value || '').trim()
+    try {
+      state = await api('PATCH', '/api/settings', { defaultUnitPrice: raw === '' ? null : Number(raw) })
+      render()
+      toast(t('已保存默认充值汇率'))
+    } catch (error) {
+      toast(error.message || String(error), true)
+    }
+    return
+  }
   const id = event.target.id
   if (id !== 'pricing-sheet-group' && id !== 'pricing-sheet-model') return
   if (!modelsSheet || modelsSheet.kind !== 'pricing') return
@@ -10383,6 +10438,11 @@ function renderBenchmark() {
       <input id="benchmark-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.benchmark)}" />
       <span class="hint" style="margin:0">${layering ? `${matching.length} 条与本地供给相关 · 共 ${entries.length} 条` : `共 ${entries.length} 条`}</span>
       <span style="flex:1"></span>
+      <label class="field-inline" title="${t('所有站口径一致时只填一次：充 1 元到账 1 单位额度填 1（绝大多数中转站）；充 ¥100 到账 $120 填 0.83。留空 = 1:1')}">
+        <span>${t('默认充值汇率')}</span>
+        <input id="default-unit-price" type="number" step="0.01" min="0" placeholder="1"
+          value="${state?.settings?.defaultUnitPrice ?? ''}" style="width:82px" />
+      </label>
       <label class="field-inline" title="${t('站内 $ 与人民币 1:1；R$（真实美元）按汇率折算，切过去所有价格变小（除以汇率）')}">
         <span>${t('价格单位')}</span>
         <select id="display-currency" data-act="display-currency" style="width:110px">
@@ -12151,7 +12211,7 @@ if (chartSiteBtn) {
   }
 
   if (action === 'rate-check-reload') {
-    if (rateCheck.providerId) await loadRateCheck(rateCheck.providerId)
+    if (rateCheck.providerId) await loadRateCheck(rateCheck.providerId, { force: true })
     return
   }
 
