@@ -38,6 +38,11 @@ const site = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x')
   const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)) }
   if (url.pathname === '/api/v1/keys' && req.method === 'GET') return send(200, siteTokens)
+  if (url.pathname === '/api/v1/auth/me') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-Subnexus-Balance-Unit': 'v1-cny' })
+    res.end(JSON.stringify({ code: 0, data: { id: 1 } }))
+    return
+  }
   if (url.pathname === '/api/v1/model-plaza') {
     return send(200, { data: { groups: [
       { id: 1, name: 'g0', platform: 'openai', rate_multiplier: 0.5, models: [{ name: 'm0', pricing: {} }] },
@@ -62,7 +67,7 @@ const site = http.createServer(async (req, res) => {
     await new Promise((r) => setTimeout(r, 60))
     inFlight -= 1
     const id = 100 + created.length
-    created.push({ id, name: parsed.name, group_id: parsed.group_id, group_ids: parsed.group_ids })
+    created.push({ id, name: parsed.name, group_id: parsed.group_id, group_ids: parsed.group_ids, balanceUnit: req.headers['x-subnexus-balance-unit'] || '' })
     return send(200, { code: 0, data: { id, key: `sk-new-${id}`, name: parsed.name, group_id: parsed.group_id } })
   }
   if (url.pathname === '/api/v1/models') return send(200, { data: [{ id: 'm1' }] })
@@ -121,6 +126,7 @@ try {
   ok(maxConcurrent <= 2 && maxConcurrent >= 2, `并发上限生效（实测峰值 ${maxConcurrent}）`)
   ok(created.length === 2 && created.some((c) => c.name === 'claude/g1/0.14') && created.some((c) => c.name === 'gemini/g2/0.25'), '站点收到平台/渠道/倍率的 Key 名', JSON.stringify(created))
   ok(created.some((c) => c.group_id === 2) && created.some((c) => c.group_id === 3), '站点收到正确后台分组 id', JSON.stringify(created))
+  ok(created.every((c) => c.balanceUnit === 'v1-cny'), '站点收到金额单位请求头，避免 BALANCE_UNIT_CHANGED', JSON.stringify(created.map((c) => c.balanceUnit)))
   const db = await store.readDb()
   const creds = db.credentials.filter((c) => c.providerId === provider.id)
   ok(creds.length === 2, '两把 Key 立刻落本地台账', `实际 ${creds.length}`)

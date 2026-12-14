@@ -43,7 +43,7 @@ export function browserLikeHeaders(origin, enabled = true) {
   }
 }
 
-async function requestJson(url, { apiKey, timeoutMs = 15000, headers = {}, method = 'GET', body } = {}) {
+async function requestJson(url, { apiKey, timeoutMs = 15000, headers = {}, method = 'GET', body, extraHeaders = {} } = {}) {
   let response
   try {
     response = await fetch(url, {
@@ -53,6 +53,7 @@ async function requestJson(url, { apiKey, timeoutMs = 15000, headers = {}, metho
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         ...headers,
+        ...extraHeaders,
       },
       body: body === undefined ? undefined : String(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -793,13 +794,24 @@ export async function fetchGroupIndex({ baseUrl, adminToken, timeoutMs = 10000 }
   const origins = originCandidates(baseUrl)
   let payload = null
   let lastError = null
+  let balanceUnit = ''
   for (const origin of origins) {
     try {
+      const response = await fetch(`${origin}/api/v1/auth/me`, {
+        headers: { Accept: 'application/json', Authorization: `Bearer ${adminToken}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      balanceUnit = String(response.headers.get('x-subnexus-balance-unit') || '').trim()
+      if (response.ok) await response.text().catch(() => '')
+      // 这个站要求所有管理请求带上读到的金额单位，否则建 Key 会 409
+      // BALANCE_UNIT_CHANGED；读不到就继续用旧行为，不硬塞空头。
+      const headers = balanceUnit ? { 'X-Subnexus-Balance-Unit': balanceUnit } : {}
       payload = await requestJson(`${origin}/api/v1/groups/available`, {
         apiKey: adminToken,
         timeoutMs,
+        headers,
       })
-      break
+      if (payload) break
     } catch (error) {
       lastError = error
     }
@@ -855,10 +867,11 @@ export async function fetchKeyRoutingMode({ baseUrl, adminToken, timeoutMs = 100
  * 建完立刻落本地是本功能的底线：站点 Key 原文只在响应里出现一次，
  * 留在内存里等整批结束会丢。服务端按组串行写入，调用方只负责调度节奏。
  *
- * @returns {{id:string, key:string, groupId:number, name:string}}
+ * @returns {{id:string, key:string, groupId:number, name:string, balanceUnit:string}}
  */
 export async function createProviderKey({
   baseUrl, adminToken, groupId, groupIds, name, timeoutMs = 10000, retry429 = 2,
+  balanceUnit: explicitBalanceUnit = '',
 }) {
   if (!adminToken) throw new Error('请先填站点管理令牌')
   const id = Number(groupId)
@@ -866,6 +879,22 @@ export async function createProviderKey({
   const origins = originCandidates(baseUrl)
   let lastError = null
   for (const origin of origins) {
+    // yyds / Sub2API 新版要求请求头带当前金额单位；不读就建 Key 会 409。
+    // 每次建之前现读一次，避免站点改单位后还拿旧值硬发。
+    let balanceUnit = String(explicitBalanceUnit || '').trim()
+    if (!balanceUnit) {
+      try {
+        const response = await fetch(`${origin}/api/v1/auth/me`, {
+          headers: { Accept: 'application/json', Authorization: `Bearer ${adminToken}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        balanceUnit = String(response.headers.get('x-subnexus-balance-unit') || '').trim()
+        if (response.ok) await response.text().catch(() => '')
+      } catch {
+        // 老站没有这个头，继续按老协议建 Key
+      }
+    }
+    const headers = balanceUnit ? { 'X-Subnexus-Balance-Unit': balanceUnit } : {}
     const body = {
       name: String(name || 'ManageAPI').trim().slice(0, 120) || 'ManageAPI',
       expires_at: null,
@@ -881,6 +910,7 @@ export async function createProviderKey({
           method: 'POST',
           timeoutMs,
           body: JSON.stringify(body),
+          extraHeaders: headers,
         })
         const data = payload?.data ?? payload
         if (payload?.code !== undefined && payload.code !== 0) {
