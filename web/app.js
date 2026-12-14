@@ -5142,6 +5142,12 @@ function reopenProvPanel(node, pane = 'keys') {
 let modelsSheet = null
 /** 定价弹窗当前页签：pricing / verify / bill */
 let pricingSheetTab = 'pricing'
+/**
+ * 两个工具页签的最近结果：按站点缓存。
+ * 切页签会重建 DOM，不缓存的话校验报告/账单比对会在切走再切回时消失；
+ * 也让「点开页签自动读一次」只在第一次发生，来回切不会反复打接口。
+ */
+const pricingToolCache = { providerId: '', verify: '', verifyReady: false, bill: '' }
 
 function openGroupModels(providerId, group = '') {
   openModelsSheet({ kind: 'group', providerId, group: group || '' })
@@ -5182,6 +5188,12 @@ function openPricingSheet(providerId, filter = 'all') {
   // 定价页里自带价格校验：换站点必须丢掉上一个站点的预览，否则会拿旧目标去跑
   calibPreview = null
   calibJudged = []
+  // 每次打开都从空开始：calibPreview（开始校验要用的目标）没有跨会话缓存，
+  // 留着旧报告会让「开始校验」按钮亮着却点了没反应
+  pricingToolCache.providerId = providerId
+  pricingToolCache.verify = ''
+  pricingToolCache.verifyReady = false
+  pricingToolCache.bill = ''
   pricingSheetTab = 'pricing'
   openModelsSheet({ kind: 'pricing', providerId, filter, q: '' })
   void loadPricingOffers(providerId)
@@ -5757,9 +5769,9 @@ function pricingSheetView() {
         <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" />
         <label class="hint pricing-check"><input type="checkbox" id="calib-only-drifted" /> ${t('只校验已有预警的')}</label>
         <button id="btn-calib-preview" class="ghost">${t('预览目标与花费')}</button>
-        <button id="btn-calib-run" class="primary" disabled>${t('开始校验')}</button>
+        <button id="btn-calib-run" class="primary" ${pricingToolCache.verifyReady ? '' : 'disabled'}>${t('开始校验')}</button>
       </div>
-      <div id="calib-report" class="pricing-tool-result"></div>
+      <div id="calib-report" class="pricing-tool-result">${pricingToolCache.verify}</div>
     </div>`
   const billPanel = `
     <div class="pricing-tool">
@@ -5777,7 +5789,7 @@ function pricingSheetView() {
         </select>
         <button id="btn-calibrate" class="primary">${t('开始比对')}</button>
       </div>
-      <div id="calib-result" class="pricing-tool-result"></div>
+      <div id="calib-result" class="pricing-tool-result">${pricingToolCache.bill}</div>
     </div>`
   const tabBtn = (id, label) =>
     `<button type="button" class="${pricingSheetTab === id ? 'active' : ''}" data-act="pricing-sheet-tab" data-pricing-tab="${id}">${label}</button>`
@@ -10982,14 +10994,17 @@ function calibVerdictBadge(v) {
 
 async function calibPreviewRun() {
   const btn = $('#btn-calib-preview')
+  const pid = $('#calib-target-provider')?.value || pricingToolCache.providerId
   if (btn) btn.disabled = true
   try {
     const res = await api('POST', '/api/price-calibrate/preview', calibTargetsPayload())
+    // 等请求回来时可能已经换了站点：旧站点的目标不能写进新面板
+    if (pricingToolCache.providerId !== pid) return
     calibPreview = res
     const c = res.cost || {}
     const rows = (res.targets || []).slice(0, 12).map((x) => `
       <tr><td>${esc(x.providerName || '—')}</td><td class="mono">${esc(x.group || '—')}</td><td class="mono">${esc(x.upstreamName || '')}</td></tr>`).join('')
-    renderCalibReport(`
+    const html = `
       <div class="hint" style="margin-bottom:8px">
         ${t('将校验 <b>{n}</b> 个供给，预估花费 <b>¥{cost}</b>（每个约 ¥{per}）。确认后点「开始校验」。', {
           n: c.count ?? 0,
@@ -10999,11 +11014,18 @@ async function calibPreviewRun() {
       </div>
       ${rows ? `<table class="table-wrap"><thead><tr><th>${t('站点')}</th><th>${t('分组')}</th><th>${t('模型')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
       ${(res.targets || []).length > 12 ? `<p class="hint">${t('… 还有 {n} 个', { n: res.targets.length - 12 })}</p>` : ''}
-    `)
+    `
+    pricingToolCache.verify = html
+    pricingToolCache.verifyReady = Boolean(c.count > 0)
+    renderCalibReport(html)
     const runBtn = $('#btn-calib-run')
     if (runBtn) runBtn.disabled = !(c.count > 0)
   } catch (error) {
-    renderCalibReport(`<div class="banner danger">${esc(error.message || String(error))}</div>`)
+    if (pricingToolCache.providerId !== pid) return
+    const html = `<div class="banner danger">${esc(error.message || String(error))}</div>`
+    pricingToolCache.verify = html
+    pricingToolCache.verifyReady = false
+    renderCalibReport(html)
   } finally {
     if (btn) btn.disabled = false
   }
@@ -12411,10 +12433,11 @@ document.addEventListener('click', (event) => {
   closeSpendMenu()
 })
 
-// 一键校准：只读比对，不写库
-document.addEventListener('click', async (event) => {
-  const btn = event.target.closest && event.target.closest('#btn-calibrate')
-  if (!btn) return
+/**
+ * 从账单核对：只读比对，不写库。
+ * 结果同时写进 pricingToolCache，切去别的页签再切回来不会丢。
+ */
+async function runBillCalibrate() {
   const providerId = ($('#calib-provider') || {}).value || ''
   const days = ($('#calib-days') || {}).value || '7'
   const box = $('#calib-result')
@@ -12423,12 +12446,22 @@ document.addEventListener('click', async (event) => {
     box.innerHTML = '<p class="hint">先选一个站点。</p>'
     return
   }
-  btn.disabled = true
-  box.innerHTML = '<p class="hint">正在比对…</p>'
+  const btn = $('#btn-calibrate')
+  const pid = pricingToolCache.providerId
+  const remember = (html) => {
+    // 请求期间换了站点：旧站点的结果不写进新面板
+    if (pricingToolCache.providerId !== pid) return
+    pricingToolCache.bill = html
+    // 切过页签的话，开始时拿到的 box 已经被重建替换；写之前重新找当前这份
+    const live = $('#calib-result')
+    if (live) live.innerHTML = html
+  }
+  if (btn) btn.disabled = true
+  remember('<p class="hint">正在比对…</p>')
   try {
     const res = await api('GET', `/api/price-calibrate?providerId=${encodeURIComponent(providerId)}&days=${encodeURIComponent(days)}`)
     if (!res.ok) {
-      box.innerHTML = `<p class="hint">${esc(res.reason || '比对失败')}</p>`
+      remember(`<p class="hint">${esc(res.reason || '比对失败')}</p>`)
       return
     }
     const staleNote = res.stale
@@ -12460,14 +12493,21 @@ document.addEventListener('click', async (event) => {
         ? `<p class="hint">换算入口：${esc(withRate.rateSource)}（rate=${withRate.rate}）；标价 CNY/Mtok × 汇率＝实付人民币</p>`
         : ''
     })()
-    box.innerHTML = `${verdict}${staleNote}${unitNote}${rateNote}
+    remember(`${verdict}${staleNote}${unitNote}${rateNote}
       <table class="mini-table"><thead><tr><th>模型</th><th>分组</th><th class="num">标价 in</th><th class="num">实付 in</th><th class="num">实付≈CNY</th><th class="num">差异</th><th class="num">折扣</th><th class="num">请求数</th></tr></thead>
-      <tbody>${rows}</tbody></table>`
+      <tbody>${rows}</tbody></table>`)
   } catch (error) {
-    box.innerHTML = `<p class="hint">${esc(error.message || '比对失败')}</p>`
+    remember(`<p class="hint">${esc(error.message || '比对失败')}</p>`)
   } finally {
-    btn.disabled = false
+    if (btn) btn.disabled = false
   }
+}
+
+// 一键校准：只读比对，不写库
+document.addEventListener('click', async (event) => {
+  const btn = event.target.closest && event.target.closest('#btn-calibrate')
+  if (!btn) return
+  await runBillCalibrate()
 })
 
 // 点语言菜单以外的地方收起它
@@ -13174,7 +13214,19 @@ if (chartSiteBtn) {
   if (action === 'pricing-sheet-tab') {
     const tab = actionButton.dataset.pricingTab || 'pricing'
     pricingSheetTab = ['pricing', 'verify', 'bill'].includes(tab) ? tab : 'pricing'
+    // 第一次点开工具页签就替用户读一次：只读请求，页签里立刻有内容；
+    // 结果进 pricingToolCache，切走再切回不会重发请求，也不会又变空。
+    let auto = ''
+    if (pricingSheetTab === 'verify' && !pricingToolCache.verify) {
+      pricingToolCache.verify = `<p class="hint">${t('正在读取校验目标…')}</p>`
+      auto = 'verify'
+    } else if (pricingSheetTab === 'bill' && !pricingToolCache.bill) {
+      pricingToolCache.bill = `<p class="hint">${t('正在读取该站账单…')}</p>`
+      auto = 'bill'
+    }
     paintGroupModels()
+    if (auto === 'verify') void calibPreviewRun()
+    else if (auto === 'bill') void runBillCalibrate()
     return
   }
 

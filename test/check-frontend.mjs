@@ -1033,6 +1033,14 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ]
   for (const text of shortForms) ok(app.includes(text), `正文短句在：${text.slice(0, 14)}…`)
   ok(app.includes('pricing-sheet-tab') && app.includes("tabBtn('verify'") && app.includes("tabBtn('bill'"), '价格校验与账单核对都已搬进定价弹窗')
+  ok(app.includes('pricingToolCache') && app.includes('pricingToolCache.verify = html'), '两个工具页签的结果按站点缓存（切走再切回不丢）')
+  ok(app.includes('void calibPreviewRun()'), '点开「价格校验」自动读一次目标与花费')
+  ok(app.includes('void runBillCalibrate()'), '点开「账单核对」自动读一次账单')
+  ok(
+    app.includes('<div id="calib-report" class="pricing-tool-result">${pricingToolCache.verify}</div>') &&
+      app.includes('<div id="calib-result" class="pricing-tool-result">${pricingToolCache.bill}</div>'),
+    '重建面板时把缓存结果写回（页签不会又变空）',
+  )
 
   // ③ 空状态最多一行：不许有「导览式」长文案
   {
