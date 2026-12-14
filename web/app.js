@@ -5357,8 +5357,9 @@ function rateCheckView() {
 let siteCatalog = { providerId: '', data: null, error: '', loading: false, openPlatform: '', openGroup: '' }
 const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
 function siteCatalogCacheKey(providerId) {
-  // v2：旧缓存没有平台字段，按厂家名猜出来的树会混进 ch 这类垃圾分类，直接弃用
-  return `manageapi.siteCatalog.v2.${providerId}`
+  // v3：价目表开始带分组倍率（rate）与宽表字段；v2 缓存里没有 rate，
+  // 不换键的话打开还是一片「没有折后价」的旧数据，看起来像改动没上线
+  return `manageapi.siteCatalog.v3.${providerId}`
 }
 function readSiteCatalogCache(providerId) {
   try {
