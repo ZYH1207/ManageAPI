@@ -5718,7 +5718,6 @@ function pricingSheetView() {
     </select>`
   const head = `
     <div class="gs-meta">
-      <span class="hint">${t('点数字或横杠就地改，回车保存；倍率填了按倍率走，不填按输入/输出单价走')}</span>
       <span class="grow"></span>
       ${groupSel}
       ${modelSel}
