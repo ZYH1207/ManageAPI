@@ -9,7 +9,7 @@
  *   3. 同一条变更重复同步不许记第二条（幂等）
  *   4. 记录里必须有：站、模型、分组、字段、旧值、新值、时间、来源
  */
-import { diffOffer, recordPriceChanges, listPriceChanges, PRICE_FIELDS } from '../core/pricing/price-drift.js'
+import { diffOffer, recordPriceChanges, listPriceChanges, driftedOfferIds, PRICE_FIELDS } from '../core/pricing/price-drift.js'
 
 let fails = 0
 const ok = (cond, name, extra) => {
@@ -87,6 +87,25 @@ console.log('\n[6] 字段白名单')
   ok(PRICE_FIELDS.join(',') === 'inPrice,outPrice,ratio', '只检测三个价格字段（其它字段变了不算改价）', PRICE_FIELDS.join(','))
   const changes = diffOffer({ inPrice: 1, pricingMode: 'manual' }, { inPrice: 1, pricingMode: 'ratio' })
   ok(changes.length === 0, 'pricingMode 变化不产生价格变更记录')
+}
+
+console.log('\n[7] 预警名单：价格校准「只校验已有预警的」用这里')
+{
+  const db = makeDb()
+  recordPriceChanges(db, { providerId: 'p1', offer, changes: [{ field: 'ratio', from: 1, to: 0.9 }], at: '2026-12-05T10:00:00.000Z' })
+  recordPriceChanges(db, {
+    providerId: 'p1',
+    offer: { ...offer, id: 'o2' },
+    changes: [{ field: 'inPrice', from: 2, to: 1.8 }],
+    at: '2026-11-01T10:00:00.000Z',
+  })
+  const now = new Date('2026-12-05T12:00:00.000Z')
+  const ids = driftedOfferIds(db, { days: 7, now })
+  ok(ids.size === 1 && ids.has('o1'), '7 天内只有 o1 进入预警名单', JSON.stringify([...ids]))
+  const wide = driftedOfferIds(db, { days: 60, now })
+  ok(wide.size === 2 && wide.has('o2'), '放宽到 60 天，o1/o2 都在')
+  const none = driftedOfferIds({ priceChanges: [] }, { now })
+  ok(none.size === 0, '没有调价记录 → 空名单（不静默退化成校验全部）')
 }
 
 console.log(`\n${fails === 0 ? '全部通过 ✓' : `失败 ${fails} 项 ✗`}`)

@@ -171,7 +171,7 @@ import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/pr
 import { collectProviderSnapshots } from './monitor-runner.js'
 import { buildLeaderboards, boardWindowSpecs } from '../core/leaderboards.js'
 import { syncProviderLedger, syncAllLedgers, buildLedgerView, BACKFILL_DAYS } from './ledger-runner.js'
-import { diffOffer, recordPriceChanges, listPriceChanges } from '../core/pricing/price-drift.js'
+import { diffOffer, recordPriceChanges, listPriceChanges, driftedOfferIds } from '../core/pricing/price-drift.js'
 import { buildStamp, injectBuildStamp } from './build-stamp.js'
 import { instanceInfo } from './instance-info.js'
 import { runProbes } from './probe-runner.js'
@@ -4391,14 +4391,22 @@ route('POST', /^\/api\/probes\/run$/, async (ctx) => {
 route('POST', /^\/api\/price-calibrate\/preview$/, async (ctx) => {
   const db = await store.readDbCached()
   const offers = (db.offers || []).filter((o) => !o.delistedAt)
+  // 前端只传布尔「只校验已有预警的」：预警名单要在后端展开成 offer id。
+  // 直接传 true 会进 pickCalibrationTargets 的 new Set(true)（不可迭代），接口 500。
+  const rawDrift = ctx.body.onlyDrifted
+  const onlyDrifted = Array.isArray(rawDrift) ? rawDrift : rawDrift ? driftedOfferIds(db, { days: 7 }) : null
   const targets = pcProbe.pickCalibrationTargets(offers, {
     providerIds: ctx.body.providerIds,
     modelKeys: ctx.body.modelKeys,
-    onlyDrifted: ctx.body.onlyDrifted,
+    onlyDrifted,
     ignoredIds: db.settings?.ignoredModels || [],
   })
   return {
     cost: pc.estimateCalibrationCost(targets),
+    // 勾了「只校验已有预警的」时把预警口径一起回：近几天、名单里多少条
+    warning: rawDrift
+      ? { days: 7, offers: Array.isArray(onlyDrifted) ? onlyDrifted.length : onlyDrifted.size }
+      : null,
     targets: targets.map((o) => ({
       offerId: o.id,
       providerId: o.providerId,
@@ -4411,11 +4419,14 @@ route('POST', /^\/api\/price-calibrate\/preview$/, async (ctx) => {
 
 route('POST', /^\/api\/price-calibrate\/run$/, async (ctx) => {
   const db = await store.readDb()
+  const rawDrift = ctx.body.onlyDrifted
+  // 与 preview 同一口径：布尔 → 近 7 天调价预警名单，数组原样尊重
+  const onlyDrifted = Array.isArray(rawDrift) ? rawDrift : rawDrift ? driftedOfferIds(db, { days: 7 }) : null
   // settleMs 允许界面调小（测试或用户不想等），默认由执行器控制
   const result = await pc.calibratePrices(db, {
     providerIds: ctx.body.providerIds,
     modelKeys: ctx.body.modelKeys,
-    onlyDrifted: ctx.body.onlyDrifted,
+    onlyDrifted,
     offerIds: ctx.body.offerIds,
     settleMs: Number.isFinite(Number(ctx.body.settleMs)) ? Number(ctx.body.settleMs) : undefined,
   })

@@ -2104,6 +2104,34 @@ Object.assign(EN, {
   '全部站点': 'All sites',
   '模型名筛选（留空=全部）': 'Filter by model (blank = all)',
   '只校准已有预警的': 'Only ones already flagged',
+  '只校验近 7 天调过价的': 'Only repriced in the last 7 days',
+  '预警=同步时发现站点标价变了（近 7 天有调价记录的供给）。没有调价记录时勾选会校验 0 条。':
+    'Warning = sync saw the site change its list price (repriced within the last 7 days). With no repricing records this filters down to zero targets.',
+  '条供给': 'supplies',
+  '预估': 'Estimated',
+  '每条约': 'About',
+  '近 {days} 天调价预警 <b>{n}</b> 条': 'Repricing warnings in the last {days} days: <b>{n}</b>',
+  '近 {days} 天没有调价记录，预警名单是空的；取消勾选可校验全部供给。':
+    'No repricing records in the last {days} days, so the warning list is empty. Uncheck to verify every supply.',
+  '没有可校验的供给（可能都被忽略了，或都是按次计费）。':
+    'No supplies to verify (all ignored, or all billed per call).',
+  '… 还有 {n} 个，点「开始校验」会全部跑到。': '… and {n} more; Start check covers all of them.',
+  '确认后点「开始校验」，每个供给发一次最小请求，再自动同步该站账单。':
+    'Confirm with Start check: one minimal request per supply, then the site ledger is synced automatically.',
+  '差异超 {p}%：{n} 条': 'Off by more than {p}%: {n}',
+  '差异都在 {p}% 以内': 'All within {p}%',
+  '证据截至': 'Evidence through',
+  '证据已过期，不是现状': 'Evidence is stale',
+  '标价 in': 'Listed in',
+  '实付 in': 'Billed in',
+  '实付≈CNY': 'Billed ≈ CNY',
+  '输入差异': 'Input diff',
+  '输出差异': 'Output diff',
+  '请求': 'Requests',
+  '这个站最近 {days} 天的账单里，没有能和本站供给对上的记录。':
+    'No site ledger rows in the last {days} days match supplies from this site.',
+  '账单是站点账号维度（能识别本站 Key 时已按 Key 过滤）；网关自动选站的请求也会记在这里，所以列表里出现的模型不一定是你手动点过的。标红只看「标价 vs 实付」是否超过阈值，输入、输出两列分开判断。':
+    'The ledger is account-wide (filtered to this site\'s keys when they can be identified). Requests routed automatically by the gateway are recorded here too, so a model in the list was not necessarily picked by you. Red only means the list price and billed price differ beyond the threshold; input and output are judged separately.',
   '标价': 'List price',
   '偏差': 'Deviation',
   '结论': 'Verdict',

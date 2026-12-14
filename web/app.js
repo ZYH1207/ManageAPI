@@ -5767,7 +5767,7 @@ function pricingSheetView() {
       </select>
       <div class="pricing-tool-row">
         <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" />
-        <label class="hint pricing-check"><input type="checkbox" id="calib-only-drifted" /> ${t('只校验已有预警的')}</label>
+        <label class="hint pricing-check" title="${esc(t('预警=同步时发现站点标价变了（近 7 天有调价记录的供给）。没有调价记录时勾选会校验 0 条。'))}"><input type="checkbox" id="calib-only-drifted" /> ${t('只校验近 7 天调过价的')}</label>
         <button id="btn-calib-preview" class="ghost">${t('预览目标与花费')}</button>
         <button id="btn-calib-run" class="primary" ${pricingToolCache.verifyReady ? '' : 'disabled'}>${t('开始校验')}</button>
       </div>
@@ -10996,24 +10996,39 @@ async function calibPreviewRun() {
   const btn = $('#btn-calib-preview')
   const pid = $('#calib-target-provider')?.value || pricingToolCache.providerId
   if (btn) btn.disabled = true
+  const payload = calibTargetsPayload()
   try {
-    const res = await api('POST', '/api/price-calibrate/preview', calibTargetsPayload())
+    const res = await api('POST', '/api/price-calibrate/preview', payload)
     // 等请求回来时可能已经换了站点：旧站点的目标不能写进新面板
     if (pricingToolCache.providerId !== pid) return
     calibPreview = res
     const c = res.cost || {}
+    const n = c.count ?? 0
+    const warn = res.warning || null
+    const driftOnly = Boolean(payload.onlyDrifted)
     const rows = (res.targets || []).slice(0, 12).map((x) => `
-      <tr><td>${esc(x.providerName || '—')}</td><td class="mono">${esc(x.group || '—')}</td><td class="mono">${esc(x.upstreamName || '')}</td></tr>`).join('')
+      <tr><td>${esc(x.providerName || '—')}</td><td><span class="calib-group" title="${esc(x.group || '—')}">${esc(x.group || '—')}</span></td><td class="calib-model">${esc(x.upstreamName || '')}</td></tr>`).join('')
+    const chips = [
+      `<span class="calib-chip"><b>${n}</b> ${t('条供给')}</span>`,
+      `<span class="calib-chip">${t('预估')} <b>¥${Number(c.estimateCny ?? 0).toFixed(4)}</b></span>`,
+      `<span class="calib-chip">${t('每条约')} <b>¥${Number(c.perItemCny ?? 0).toFixed(6)}</b></span>`,
+      warn
+        ? `<span class="calib-chip is-warn">${t('近 {days} 天调价预警 <b>{n}</b> 条', { days: warn.days || 7, n: warn.offers ?? 0 })}</span>`
+        : '',
+    ].join('')
+    const emptyNote = n === 0
+      ? driftOnly
+        ? `<p class="calib-note">${t('近 {days} 天没有调价记录，预警名单是空的；取消勾选可校验全部供给。', { days: warn?.days || 7 })}</p>`
+        : `<p class="calib-note">${t('没有可校验的供给（可能都被忽略了，或都是按次计费）。')}</p>`
+      : ''
     const html = `
-      <div class="hint" style="margin-bottom:8px">
-        ${t('将校验 <b>{n}</b> 个供给，预估花费 <b>¥{cost}</b>（每个约 ¥{per}）。确认后点「开始校验」。', {
-          n: c.count ?? 0,
-          cost: Number(c.estimateCny ?? 0).toFixed(4),
-          per: Number(c.perItemCny ?? 0).toFixed(6),
-        })}
-      </div>
-      ${rows ? `<table class="table-wrap"><thead><tr><th>${t('站点')}</th><th>${t('分组')}</th><th>${t('模型')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
-      ${(res.targets || []).length > 12 ? `<p class="hint">${t('… 还有 {n} 个', { n: res.targets.length - 12 })}</p>` : ''}
+      <div class="calib-summary">${chips}</div>
+      ${emptyNote}
+      ${rows ? `<div class="calib-table-wrap"><table class="calib-table">
+        <thead><tr><th>${t('站点')}</th><th>${t('分组')}</th><th>${t('模型')}</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : ''}
+      ${n > 12 ? `<p class="calib-note">${t('… 还有 {n} 个，点「开始校验」会全部跑到。', { n: n - 12 })}</p>` : ''}
+      ${n > 0 ? `<p class="calib-note">${t('确认后点「开始校验」，每个供给发一次最小请求，再自动同步该站账单。')}</p>` : ''}
     `
     pricingToolCache.verify = html
     pricingToolCache.verifyReady = Boolean(c.count > 0)
@@ -12464,38 +12479,56 @@ async function runBillCalibrate() {
       remember(`<p class="hint">${esc(res.reason || '比对失败')}</p>`)
       return
     }
-    const staleNote = res.stale
-      ? `<p class="hint" style="color:var(--warn-strong)">证据已过期：最后一天 ${esc(res.lastDay || '未知')}，这些数字不是现状</p>`
-      : `<p class="hint">证据最后一天：${esc(res.lastDay || '未知')}</p>`
-    const verdict = res.needsCalibration
-      ? `<p class="hint" style="color:var(--danger-strong)">有 ${res.models.filter((m) => Math.abs(m.inPct ?? 0) > res.thresholdPct || Math.abs(m.outPct ?? 0) > res.thresholdPct).length} 条差异超过 ${res.thresholdPct}%，列出如下（只提示，不改价）</p>`
-      : `<p class="hint" style="color:var(--success-strong)">差异都在 ${res.thresholdPct}% 以内，无需校准。</p>`
-    const rows = (res.models || [])
+    const models = res.models || []
+    const threshold = res.thresholdPct
+    const isBad = (m) =>
+      (m.inPct !== null && m.inPct !== undefined && Math.abs(m.inPct) > threshold) ||
+      (m.outPct !== null && m.outPct !== undefined && Math.abs(m.outPct) > threshold)
+    const badCount = models.filter(isBad).length
+    const unit = (models.find((m) => m.billedUnit && m.billedUnit !== 'unknown') || {}).billedUnit || 'unknown'
+    const diffCell = (pct) =>
+      pct === null || pct === undefined
+        ? '<span class="calib-diff is-none">—</span>'
+        : `<span class="calib-diff ${Math.abs(pct) > threshold ? 'is-bad' : 'is-ok'}">${pct > 0 ? '+' : ''}${pct}%</span>`
+    const rows = models
       .slice(0, 60)
-      .map((m) => {
-        const bad = Math.abs(m.inPct ?? 0) > res.thresholdPct || Math.abs(m.outPct ?? 0) > res.thresholdPct
-        // 单位不可换算时：只给两列原始数字，不给百分比、不给折扣
-        return `<tr${bad ? ' style="color:var(--danger-strong)"' : ''}><td class="mono">${esc(m.modelKey)}</td><td>${esc(m.group || '默认')}</td>
-          <td class="num">${m.listedIn ?? '—'}<span class="hint" style="margin:0"> ${esc(m.listedUnit || 'CNY')}</span></td>
-          <td class="num">${m.billedIn ?? '—'}<span class="hint" style="margin:0"> ${esc(m.billedUnit || 'unknown')}</span></td>
+      .map((m) => `<tr${isBad(m) ? ' class="is-bad"' : ''}>
+          <td class="calib-model">${esc(m.modelKey)}</td>
+          <td><span class="calib-group" title="${esc(m.group || '默认')}">${esc(m.group || '默认')}</span></td>
+          <td class="num">${m.listedIn ?? '—'}</td>
+          <td class="num">${m.billedIn ?? '—'}</td>
           <td class="num">${m.billedInCny === null || m.billedInCny === undefined ? '—' : m.billedInCny}</td>
-          <td class="num">${m.inPct === null || m.inPct === undefined ? '—' : m.inPct + '%'}</td>
-          <td class="num">${m.discount === null || m.discount === undefined ? '—' : m.discount}</td>
-          <td class="num">${m.requests ?? '—'}</td></tr>`
-      })
+          <td class="num">${diffCell(m.inPct)}</td>
+          <td class="num">${diffCell(m.outPct)}</td>
+          <td class="num">${m.discount === null || m.discount === undefined ? '—' : Number(m.discount).toFixed(3)}</td>
+          <td class="num">${m.requests ?? '—'}</td>
+        </tr>`)
       .join('')
-    const unitNote = res.unitBlocked
-      ? `<p class="hint" style="color:var(--warn-strong)">${esc(res.unitReason || '账单单位无法换算')}</p>`
-      : ''
-    const rateNote = (() => {
-      const withRate = (res.models || []).find((m) => m.rateSource)
-      return withRate
-        ? `<p class="hint">换算入口：${esc(withRate.rateSource)}（rate=${withRate.rate}）；标价 CNY/Mtok × 汇率＝实付人民币</p>`
-        : ''
-    })()
-    remember(`${verdict}${staleNote}${unitNote}${rateNote}
-      <table class="mini-table"><thead><tr><th>模型</th><th>分组</th><th class="num">标价 in</th><th class="num">实付 in</th><th class="num">实付≈CNY</th><th class="num">差异</th><th class="num">折扣</th><th class="num">请求数</th></tr></thead>
-      <tbody>${rows}</tbody></table>`)
+    const withRate = models.find((m) => m.rateSource)
+    const chips = [
+      badCount
+        ? `<span class="calib-chip is-bad">${t('差异超 {p}%：{n} 条', { p: threshold, n: badCount })}</span>`
+        : `<span class="calib-chip is-ok">${t('差异都在 {p}% 以内', { p: threshold })}</span>`,
+      `<span class="calib-chip">${t('证据截至')} <b>${esc(res.lastDay || t('未知'))}</b></span>`,
+      res.stale ? `<span class="calib-chip is-warn">${t('证据已过期，不是现状')}</span>` : '',
+      withRate ? `<span class="calib-chip">${t('换算')} ${esc(withRate.rateSource)} ×${withRate.rate}</span>` : '',
+      res.unitBlocked ? `<span class="calib-chip is-warn">${esc(res.unitReason || t('账单单位无法换算'))}</span>` : '',
+    ].join('')
+    const table = rows
+      ? `<div class="calib-table-wrap"><table class="calib-table">
+          <thead><tr>
+            <th>${t('模型')}</th><th>${t('分组')}</th>
+            <th class="num">${t('标价 in')}<span class="th-unit">CNY/Mtok</span></th>
+            <th class="num">${t('实付 in')}<span class="th-unit">${esc(unit)}/Mtok</span></th>
+            <th class="num">${t('实付≈CNY')}<span class="th-unit">CNY/Mtok</span></th>
+            <th class="num">${t('输入差异')}</th><th class="num">${t('输出差异')}</th>
+            <th class="num">${t('折扣')}</th><th class="num">${t('请求')}</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>`
+      : `<p class="calib-note">${t('这个站最近 {days} 天的账单里，没有能和本站供给对上的记录。', { days: res.days || days })}</p>`
+    remember(`${chips ? `<div class="calib-summary">${chips}</div>` : ''}${table}
+      <p class="calib-note">${t('账单是站点账号维度（能识别本站 Key 时已按 Key 过滤）；网关自动选站的请求也会记在这里，所以列表里出现的模型不一定是你手动点过的。标红只看「标价 vs 实付」是否超过阈值，输入、输出两列分开判断。')}</p>`)
   } catch (error) {
     remember(`<p class="hint">${esc(error.message || '比对失败')}</p>`)
   } finally {

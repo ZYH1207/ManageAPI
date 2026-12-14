@@ -5392,6 +5392,53 @@ body.prov-dragging .drop-zone { display: flex; }
 .pricing-tool-row .pricing-check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin: 0; }
 .pricing-tool-result { margin-top: 14px; }
 .pricing-tool-result:empty { display: none; }
+
+/* 校验 / 账单核对的结果：比 .mini-table 宽松，数字右对齐，差异用徽标而不是整行红字 */
+.calib-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.calib-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 12px; color: var(--muted);
+}
+.calib-chip b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.calib-chip.is-bad { color: var(--danger-strong); border-color: color-mix(in srgb, var(--danger-strong) 26%, transparent); background: var(--danger-soft); }
+.calib-chip.is-bad b { color: var(--danger-strong); }
+.calib-chip.is-ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 26%, transparent); background: var(--success-soft); }
+.calib-chip.is-warn { color: var(--warn-strong); border-color: var(--warn-border); background: var(--warn-soft); }
+.calib-table-wrap {
+  border: 1px solid var(--border); border-radius: 12px;
+  overflow: auto; max-height: min(46vh, 430px); background: var(--surface);
+}
+.calib-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+.calib-table th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; font-weight: 500; color: var(--faint); font-size: 11px;
+  letter-spacing: .02em; padding: 8px 9px; white-space: nowrap;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.calib-table th .th-unit { display: block; margin-top: 1px; font-size: 9.5px; font-weight: 400; color: var(--faint); }
+.calib-table th.num, .calib-table td.num { text-align: right; }
+/* 第一列（模型 / 站点）按内容收窄，别把整段空白留给它 */
+.calib-table th:first-child, .calib-table td:first-child { width: 1%; white-space: nowrap; }
+.calib-table td { padding: 8px 9px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
+.calib-table tbody tr:last-child td { border-bottom: none; }
+.calib-table tbody tr:hover td { background: var(--hover); }
+.calib-table tbody tr.is-bad td { background: color-mix(in srgb, var(--danger-strong) 4%, transparent); }
+.calib-table .num { font-variant-numeric: tabular-nums; }
+.calib-table .calib-model { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; white-space: nowrap; }
+.calib-group {
+  display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: middle; color: var(--muted);
+}
+.calib-diff {
+  display: inline-block; min-width: 54px; padding: 2px 7px; border-radius: 6px;
+  text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px;
+}
+.calib-diff.is-bad { color: var(--danger-strong); background: var(--danger-soft); font-weight: 600; }
+.calib-diff.is-ok { color: var(--success); background: var(--success-soft); }
+.calib-diff.is-none { color: var(--faint); }
+.calib-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--faint); }
 .pricing-table.ps-table { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .gs-panel-pricing .ps-table th { font-size: 12px; }
 .gs-panel-pricing .ps-table td { padding-top: 10px; padding-bottom: 10px; }

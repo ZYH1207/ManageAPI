@@ -116,3 +116,25 @@ export function listPriceChanges(db, { days = 30, limit = 200, providerId = '', 
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .slice(0, Math.max(1, Number(limit) || 200))
 }
+
+/**
+ * 近 N 天有调价记录的供给 id 集合。
+ *
+ * 价格校准的「只校验已有预警的」就是这份名单：预警 = 同步时发现站点标价
+ * 和库里旧值不一样（recordPriceChanges 写的记录）。站点刚改过价，正是最该
+ * 用账单反推一次的时候；没改过价的供给重测优先级低。
+ *
+ * 没有任何调价记录时返回空集合——调用方要如实告诉用户「没有预警」，
+ * 不能悄悄退化成「校验全部」。
+ *
+ * @param {object} db
+ * @param {{days?:number, providerId?:string, now?:Date}} options
+ * @returns {Set<string>}
+ */
+export function driftedOfferIds(db, { days = 7, providerId = '', now = new Date() } = {}) {
+  const out = new Set()
+  for (const r of listPriceChanges(db, { days, limit: Number.MAX_SAFE_INTEGER, providerId, now })) {
+    if (r && r.offerId) out.add(String(r.offerId))
+  }
+  return out
+}
