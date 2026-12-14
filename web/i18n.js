@@ -2132,6 +2132,18 @@ Object.assign(EN, {
     'No site ledger rows in the last {days} days match supplies from this site.',
   '账单是站点账号维度（能识别本站 Key 时已按 Key 过滤）；网关自动选站的请求也会记在这里，所以列表里出现的模型不一定是你手动点过的。标红只看「标价 vs 实付」是否超过阈值，输入、输出两列分开判断。':
     'The ledger is account-wide (filtered to this site\'s keys when they can be identified). Requests routed automatically by the gateway are recorded here too, so a model in the list was not necessarily picked by you. Red only means the list price and billed price differ beyond the threshold; input and output are judged separately.',
+  '只看本站网关用过的': 'Only routed by this gateway',
+  '默认只显示本网关实际派过的供给。站点账单是账号维度的，可能混入同一账号其他客户端的用量。':
+    'Shows only supplies this gateway actually routed. The site ledger is account-wide and may include usage from other clients on the same account.',
+  '本站网关用过': 'Routed here',
+  '站账单': 'Site ledger',
+  '行': 'rows',
+  '本站请求': 'This gateway',
+  '站点请求': 'Site ledger',
+  '本站网关最近 {days} 天没有派过这些供给；取消「只看本站网关用过的」可以看整站账单（可能包含同账号其他客户端的用量）。':
+    'This gateway did not route any of these supplies in the last {days} days. Uncheck "Only routed by this gateway" to see the full site ledger (including other clients on the same account).',
+  '站点账单是账号维度：同一把 Key 被其他客户端使用也会记进来。「本站请求」是本网关同窗口实际派过的次数，默认只显示大于 0 的行；标红只看标价与实付是否超阈值，输入、输出分开判断。':
+    'The site ledger is account-wide: other clients using the same key are recorded too. "This gateway" is how many times this gateway actually routed the supply in the same window, and only rows above zero are shown by default. Red only means the list price and billed price differ beyond the threshold; input and output are judged separately.',
   '标价': 'List price',
   '偏差': 'Deviation',
   '结论': 'Verdict',

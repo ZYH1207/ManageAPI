@@ -104,7 +104,8 @@ export function buildCalibration(db, { providerId, days = 7, now = new Date() } 
   let lastDay = null
   for (const offer of db.offers || []) {
     if (!offer || offer.providerId !== id) continue
-    const billed = billedFor(index, offer)
+    // 按分组取实付：同一模型挂多个分组时，不能把 A 组的实付贴到 B 组
+    const billed = billedFor(index, offer, { groupAware: true })
     if (!billed) continue
     const cost = offerCost(offer, settings, benchmarks)
     const listedIn = num(cost.inCnyPerMtok)

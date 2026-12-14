@@ -31,12 +31,12 @@ const day = (offset) => {
 }
 
 /** 造一条聚合后的账单行（字段口径与 site-ledger.aggregateLedgerItems 的输出一致） */
-function ledgerRow({ model, baseIn, baseOut, baseCacheRead, rate = 1, tokens = 1e6, requests = 10 }) {
+function ledgerRow({ model, baseIn, baseOut, baseCacheRead, rate = 1, tokens = 1e6, requests = 10, group = 'default' }) {
   const eff = (v) => (v === null ? null : Math.round(v * rate * 1e6) / 1e6)
   return {
     model,
     groupId: 1,
-    group: 'default',
+    group,
     groupLabel: '默认',
     billUnit: 'token',
     rate,
@@ -222,6 +222,34 @@ console.log('\n[6] 回归防护：不许跨站串味 / 建查同一套别名')
   ok(viaShort && viaLong, 'deepseek-4.1-flash 与 deepseek-v4.1-flash 互查都命中', JSON.stringify([!!viaShort, !!viaLong]))
   ok(viaDated !== null, '配了别名后带日期尾巴的写法也命中同一身份', JSON.stringify(viaDated && viaDated.scope))
   ok(typeof aliased.identify === 'function', '索引自带归一化函数（建查同一套，不各写一份）')
+}
+
+console.log('\n[8] 分组口径：同一模型在不同分组不能互相串价')
+{
+  const near = (a, b) => typeof a === 'number' && Math.abs(a - b) / b < 0.01
+  const db = {
+    ledger: {
+      p1: {
+        [day(0)]: {
+          day: day(0),
+          rows: [
+            // 同一个模型：A 组 0.5 倍、B 组 0.1 倍，实付 5 vs 1
+            ledgerRow({ model: 'gpt-6.1-sol', baseIn: 10, baseOut: 40, baseCacheRead: 0.2, rate: 0.5, group: 'A组' }),
+            ledgerRow({ model: 'gpt-6.1-sol', baseIn: 10, baseOut: 40, baseCacheRead: 0.2, rate: 0.1, group: 'B组' }),
+          ],
+        },
+      },
+    },
+  }
+  const idx = buildBilledIndex(db, { days: 7, now: NOW })
+  const a = billedFor(idx, { upstreamName: 'gpt-6.1-sol', providerId: 'p1', group: 'A组' }, { groupAware: true })
+  const b = billedFor(idx, { upstreamName: 'gpt-6.1-sol', providerId: 'p1', group: 'B组' }, { groupAware: true })
+  ok(a && near(a.in, 5) && b && near(b.in, 1), 'A 组 5 / B 组 1（各自倍率）', [a && a.in, b && b.in].join(' / '))
+  ok(a && a.requests === 10 && b && b.requests === 10, '每组各自的请求数，不合并')
+  const none = billedFor(idx, { upstreamName: 'gpt-6.1-sol', providerId: 'p1', group: 'C组' }, { groupAware: true })
+  ok(none === null, '该组没有账单时返回 null，不拿别的组凑')
+  const legacy = billedFor(idx, { upstreamName: 'gpt-6.1-sol', providerId: 'p1', group: 'C组' })
+  ok(legacy && near(legacy.in, 3), '不传 groupAware 时保持站点模型口径（3）', legacy && legacy.in)
 }
 
 console.log(`\n${fails === 0 ? '全部通过 ✓' : `失败 ${fails} 项 ✗`}`)

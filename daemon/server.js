@@ -1423,6 +1423,28 @@ route('GET', /^\/api\/price-calibrate$/, async (ctx) => {
   const providerId = String(ctx.query.get('providerId') || '')
   const days = Math.max(1, Math.min(60, Number(ctx.query.get('days')) || 7))
   const report = buildCalibration(db, { providerId, days })
+  // 本站网关自己的请求数：站点账单是账号维度，同一把 Key 可能还有别的客户端在用。
+  // 按「分组 + 模型」对齐网关用量账本，界面默认只展示本站确实派过的行。
+  const gwByGroup = new Map()
+  const gwByModel = new Map()
+  try {
+    const usage = await usageSummary({ days })
+    for (const b of usage.buckets || []) {
+      if (b.providerId !== providerId) continue
+      const n = Number(b.row && b.row.requests) || 0
+      if (!n) continue
+      const model = String(b.model || '').toLowerCase()
+      const group = String(b.group || '').toLowerCase()
+      gwByModel.set(model, (gwByModel.get(model) || 0) + n)
+      if (group) {
+        const key = `${group}\x01${model}`
+        gwByGroup.set(key, (gwByGroup.get(key) || 0) + n)
+      }
+    }
+  } catch {
+    /* 用量账本读不到不挡账单核对，只是没有「本站请求」这一列 */
+  }
+  const offerById = new Map((db.offers || []).map((o) => [o.id, o]))
   // 精简：界面只用到这些字段；不带 token、不带账单原文
   return {
     ok: report.ok,
@@ -1438,25 +1460,35 @@ route('GET', /^\/api\/price-calibrate$/, async (ctx) => {
     // 不换算就相除会把汇率混进差异里
     unitBlocked: Boolean(report.unitBlocked),
     unitReason: report.unitReason || null,
-    models: (report.models || []).map((m) => ({
-      modelKey: m.modelKey,
-      group: m.group,
-      listedIn: m.listedIn,
-      listedOut: m.listedOut,
-      listedUnit: m.listedUnit,
-      billedIn: m.billedIn,
-      billedOut: m.billedOut,
-      billedUnit: m.billedUnit,
-      billedInCny: m.billedInCny,
-      billedOutCny: m.billedOutCny,
-      rate: m.rate,
-      rateSource: m.rateSource,
-      unitReason: m.unitReason,
-      inPct: m.inPct,
-      outPct: m.outPct,
-      discount: m.discount,
-      requests: m.requests,
-    })),
+    models: (report.models || []).map((m) => {
+      const offer = offerById.get(m.offerId)
+      const name = String(
+        (offer && (offer.modelKey || offer.upstreamName)) || m.modelKey || m.upstreamName || '',
+      ).toLowerCase()
+      const group = String(m.group || (offer && offer.group) || '').toLowerCase()
+      return {
+        modelKey: m.modelKey,
+        group: m.group,
+        listedIn: m.listedIn,
+        listedOut: m.listedOut,
+        listedUnit: m.listedUnit,
+        billedIn: m.billedIn,
+        billedOut: m.billedOut,
+        billedUnit: m.billedUnit,
+        billedInCny: m.billedInCny,
+        billedOutCny: m.billedOutCny,
+        rate: m.rate,
+        rateSource: m.rateSource,
+        unitReason: m.unitReason,
+        inPct: m.inPct,
+        outPct: m.outPct,
+        discount: m.discount,
+        requests: m.requests,
+        // 本站网关同窗口派过的次数（分组口径）；0 = 这段账单不是本网关产生的
+        gatewayRequests: group ? gwByGroup.get(`${group}\x01${name}`) || 0 : gwByModel.get(name) || 0,
+        gatewayRequestsModel: gwByModel.get(name) || 0,
+      }
+    }),
   }
 })
 

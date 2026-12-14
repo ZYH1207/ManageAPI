@@ -172,7 +172,7 @@ export function buildBilledIndex(db, { days = 7, aliases = null, now = new Date(
         // 站点切片：同一个模型在不同站的折扣可能完全不同（rapid 内部就差 10 倍）
         let site = agg.byProvider.get(providerId)
         if (!site) {
-          site = { providerId, in: 0, out: 0, cacheRead: 0, actualCost: 0, totalCost: 0, requests: 0, days: new Set() }
+          site = { providerId, in: 0, out: 0, cacheRead: 0, actualCost: 0, totalCost: 0, requests: 0, days: new Set(), byGroup: new Map() }
           agg.byProvider.set(providerId, site)
         }
         site.actualCost += num(row.actualCost)
@@ -190,6 +190,34 @@ export function buildBilledIndex(db, { days = 7, aliases = null, now = new Date(
         if (row.effCacheRead !== null && row.effCacheRead !== undefined && cacheTok > 0) {
           site._wCache = (site._wCache || 0) + num(row.effCacheRead) * cacheTok
           site._tCache = (site._tCache || 0) + cacheTok
+        }
+
+        // 分组切片：同一模型在不同分组的倍率不同，标价也按分组给。
+        // 只按模型聚合会把 A 组的实付价贴到 B 组的供给上——同一模型挂多组时必错。
+        const groupName = String(row.group || '').trim()
+        if (groupName) {
+          let g = site.byGroup.get(groupName)
+          if (!g) {
+            g = { group: groupName, in: 0, out: 0, cacheRead: 0, actualCost: 0, totalCost: 0, requests: 0, days: new Set(), lastDay: '' }
+            site.byGroup.set(groupName, g)
+          }
+          g.actualCost += num(row.actualCost)
+          g.totalCost += num(row.totalCost)
+          g.requests += num(row.requests)
+          g.days.add(day)
+          if (!g.lastDay || day > g.lastDay) g.lastDay = day
+          if (row.effIn !== null && row.effIn !== undefined && inTok > 0) {
+            g._wIn = (g._wIn || 0) + num(row.effIn) * inTok
+            g._tIn = (g._tIn || 0) + inTok
+          }
+          if (row.effOut !== null && row.effOut !== undefined && outTok > 0) {
+            g._wOut = (g._wOut || 0) + num(row.effOut) * outTok
+            g._tOut = (g._tOut || 0) + outTok
+          }
+          if (row.effCacheRead !== null && row.effCacheRead !== undefined && cacheTok > 0) {
+            g._wCache = (g._wCache || 0) + num(row.effCacheRead) * cacheTok
+            g._tCache = (g._tCache || 0) + cacheTok
+          }
         }
       }
     }
@@ -218,6 +246,14 @@ export function buildBilledIndex(db, { days = 7, aliases = null, now = new Date(
       site.discount = site.totalCost > 0 ? round6(site.actualCost / site.totalCost) : null
       delete site._wIn; delete site._tIn; delete site._wOut; delete site._tOut
       delete site._wCache; delete site._tCache
+      for (const g of site.byGroup.values()) {
+        g.in = g._tIn > 0 ? round6(g._wIn / g._tIn) : null
+        g.out = g._tOut > 0 ? round6(g._wOut / g._tOut) : null
+        g.cacheRead = g._tCache > 0 ? round6(g._wCache / g._tCache) : null
+        g.discount = g.totalCost > 0 ? round6(g.actualCost / g.totalCost) : null
+        delete g._wIn; delete g._tIn; delete g._wOut; delete g._tOut
+        delete g._wCache; delete g._tCache
+      }
     }
   }
   return index
@@ -228,7 +264,7 @@ export function buildBilledIndex(db, { days = 7, aliases = null, now = new Date(
  * @param {Map} index buildBilledIndex 的结果
  * @param {{upstreamName?:string, modelKey?:string, providerId?:string}} offer
  */
-export function billedFor(index, offer) {
+export function billedFor(index, offer, { groupAware = false } = {}) {
   if (!index || !offer) return null
   const name = String(offer.upstreamName || offer.modelKey || '').trim()
   if (!name) return null
@@ -241,6 +277,29 @@ export function billedFor(index, offer) {
   if (offer.providerId) {
     const site = hit.byProvider.get(String(offer.providerId))
     if (!site) return null
+    // 分组口径：标价是按分组给的，实付也必须按分组取。
+    // 站点没给分组名（byGroup 为空）时才退回站点切片，兼容老站。
+    if (groupAware) {
+      const group = String(offer.group || '').trim()
+      if (group && site.byGroup && site.byGroup.size > 0) {
+        const g = site.byGroup.get(group)
+        // 这个分组没有该模型的账单 → 就是没有实付证据，不拿别的分组来凑
+        if (!g) return null
+        return {
+          in: g.in,
+          out: g.out,
+          cacheRead: g.cacheRead,
+          discount: g.discount,
+          actualCost: round6(g.actualCost),
+          totalCost: round6(g.totalCost),
+          requests: g.requests,
+          days: g.days instanceof Set ? g.days.size : g.days,
+          lastDay: g.lastDay || hit.lastDay,
+          stale: hit.stale,
+          scope: 'provider-group',
+        }
+      }
+    }
     return {
       in: site.in,
       out: site.out,
