@@ -5355,7 +5355,7 @@ function rateCheckView() {
  * 数据来自 /api/providers/:id/site-pricing（可用渠道优先，回落模型广场）；
  * 本地缓存 7 天，打开先用缓存，点「重新读取」才强制刷新。
  */
-let siteCatalog = { providerId: '', data: null, error: '', loading: false, openPlatform: '', openGroup: '' }
+let siteCatalog = { providerId: '', data: null, error: '', loading: false, openPlatform: '', openGroup: '', initialized: false }
 const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
 function siteCatalogCacheKey(providerId) {
   // v3：价目表开始带分组倍率（rate）与宽表字段；v2 缓存里没有 rate，
@@ -5445,8 +5445,15 @@ function siteCatalogView() {
       const local = groupChipOf(providerId, group)
       return local && local !== 'vchip-mixed' ? local : platformChip(platform)
     }
-    const rows = [...platforms.entries()]
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    const platformEntries = [...platforms.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    // 第一次打开默认展开第一个平台：否则看到的只有四个平台行，和「模型广场」
+    // 的版式差得太远，用户会以为改动没生效。仍然不是「全部分组默认铺开」——
+    // 只展开第一个平台，其余平台点开再看，保持阶梯式。
+    if (!siteCatalog.initialized) {
+      siteCatalog.initialized = true
+      if (!siteCatalog.openPlatform && platformEntries.length) siteCatalog.openPlatform = platformEntries[0][0]
+    }
+    const rows = platformEntries
       .map(([platform, bucket]) => {
         const open = siteCatalog.openPlatform === platform
         const groupHtml = [...bucket.groups.entries()]
@@ -13029,7 +13036,7 @@ if (chartSiteBtn) {
   if (action === 'open-site-catalog') {
     const providerId = actionButton.dataset.provider
     if (!providerId) return
-    siteCatalog = { providerId, data: null, error: '', loading: true, openPlatform: '', openGroup: '' }
+    siteCatalog = { providerId, data: null, error: '', loading: true, openPlatform: '', openGroup: '', initialized: false }
     openModelsSheet({ kind: 'catalog', providerId })
     await loadSiteCatalog(providerId)
     return
