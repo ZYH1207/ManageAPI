@@ -2645,6 +2645,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   // 同步主体仍是已有的 Key——导入只是顺手，不能让它把同步撜住。
   const syncTimeoutMs = Math.min(Number(db.settings.probeTimeoutMs) || 15000, 20000)
   let keyImport = { attempted: false, imported: 0, skipped: 0, total: 0, labels: [] }
+  let keyReconcile = { attempted: false, deletedCredentials: 0, deletedOffers: 0, groups: [], keptManual: [] }
   try {
     const adminToken = await inv.ensureAdminToken(provider.id)
     if (adminToken) {
@@ -2653,6 +2654,10 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
       )
       const result = await inv.importProviderKeys(provider.id, fetched.items)
       keyImport = { attempted: true, ...result, source: fetched.source }
+      // 令牌列表是权威名单，空列表 = 站上已经没有 Key；此时也要清本地残留。
+      // 只有读取失败才不清，避免网络/结构异常时批量误删。
+      const reconciliation = await inv.reconcileCredentials(provider.id, fetched.items)
+      keyReconcile = { attempted: true, ...reconciliation }
     }
   } catch (error) {
     keyImport = {
@@ -2668,7 +2673,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   await inv.refreshSiteUnitPrice(provider.id).catch(() => null)
   // 导入可能刚建了新 Key：目标清单要按落库后的台账重取
   let dbNow = db
-  if (keyImport.imported > 0) dbNow = await store.readDb()
+  if (keyImport.imported > 0 || keyReconcile.deletedCredentials.length > 0) dbNow = await store.readDb()
 
   // 同步模型时把该站**所有** Key 都试一遍，取并集。
   // 只试第一个 Key 是个坑：加了一把新 Key 之后，同步用的还是那把旧的，
@@ -2677,6 +2682,29 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
     ? dbNow.credentials.filter((c) => c.id === ctx.body.credentialId)
     : dbNow.credentials.filter((c) => c.providerId === provider.id)
   if (targets.length === 0) {
+    // 后台令牌列表权威地告诉我们「站上已经没有 Key」：本地也刚清完，这是一次成功同步，
+    // 不该再抛 400 把清理结果吞掉。前端会明确提示「清掉 N 把，站点现在没有 Key」。
+    if (keyReconcile.attempted && keyReconcile.deletedCredentials.length > 0) {
+      return {
+        ...(await buildState()),
+        sync: {
+          providerId: provider.id,
+          fetched: 0,
+          added: 0,
+          removed: [],
+          pruned: keyReconcile.deletedOffers,
+          elapsedMs: 0,
+          keysUsed: 0,
+          keysTotal: 0,
+          perKey: [],
+          failures: [],
+          keyImport,
+          keyReconcile,
+          balance: { ok: false, reason: '站点已经没有 Key，跳过余额同步' },
+          groups: { ok: false, skipped: true, error: '站点已经没有 Key，跳过分组识别' },
+        },
+      }
+    }
     // 导入失败的原因（掩码 / 没有令牌列表）直接跟在后面：否则用户只会看到
     // 「还没有 Key」，不知道该去哪拿
     const hint = keyImport?.error ? `：${keyImport.error}` : ''
@@ -2805,6 +2833,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
       perKey,
       failures,
       keyImport,
+      keyReconcile,
       // 余额与分组随同步一起做，前端据此给出一句完整反馈
       balance,
       groups,
@@ -3058,6 +3087,177 @@ route('GET', /^\/api\/providers\/([\w-]+)\/site-pricing$/, async (ctx) => {
     source: pricing.source,
     groups: pricing.groups || [],
     models: pricing.byGroup || [],
+  }
+})
+
+/**
+ * 站点定价页「按分组批量建 Key」的可选项。
+ *
+ * 返回的是站点后台令牌列表里**还没有 Key 的分组**，不是模型广场的全部分组：
+ * 站点建 Key 要的是后台 group id，而模型广场只有名字。两边按归一化后的名字对齐，
+ * 认不出 id 的分组明确列出来，让用户知道为什么不能勾。
+ */
+route('GET', /^\/api\/providers\/([\w-]+)\/key-groups$/, async (ctx) => {
+  const db = await store.readDb()
+  const provider = db.providers.find((p) => p.id === ctx.params[0])
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const adminToken = await inv.ensureAdminToken(provider.id)
+  if (!adminToken) throw new HttpError(400, '请先填站点管理令牌，才能读后台分组和令牌列表')
+
+  const [byId, tokens, pricing] = await Promise.all([
+    withAdminToken(provider.id, (token) => providers.fetchGroupIndex({ baseUrl: provider.baseUrl, adminToken: token })),
+    withAdminToken(provider.id, (token, userId) => providers.fetchTokenList({ baseUrl: provider.baseUrl, adminToken: token, userId, timeoutMs: 20000 })),
+    loadProviderPricing(provider.id).then((r) => r.pricing).catch(() => null),
+  ])
+
+  const normalize = (v) => inv.normalizeGroup(v)
+  const existing = new Map()
+  for (const token of tokens.items || []) {
+    const name = normalize(typeof token?.group === 'string' ? token.group : token?.group?.name)
+    if (name) existing.set(name, (existing.get(name) || 0) + 1)
+  }
+  // 模型广场的分组顺序就是用户在这一页看到的顺序，以它为基准排
+  const names = []
+  for (const model of pricing?.byGroup || []) {
+    const name = normalize(model?.group)
+    if (name && !names.includes(name)) names.push(name)
+  }
+  for (const g of byId.values()) {
+    const name = normalize(g.name)
+    if (name && !names.includes(name)) names.push(name)
+  }
+  const groups = names.map((name) => {
+    const ids = [...byId.values()].filter((g) => normalize(g.name) === name).map((g) => g.id)
+    return {
+      name,
+      groupIds: [...new Set(ids)],
+      rate: [...byId.values()].find((g) => normalize(g.name) === name)?.rate ?? null,
+      existingKeys: existing.get(name) || 0,
+      selectable: ids.length > 0 && !existing.has(name),
+      reason: ids.length === 0
+        ? '后台分组表里找不到这个分组名，无法创建对应 Key'
+        : existing.has(name)
+          ? `这个分组已经有 ${existing.get(name)} 把 Key`
+          : '',
+    }
+  })
+  return { providerId: provider.id, source: tokens.source, groups }
+})
+
+/**
+ * 在站点后台按选中的分组创建 Key，并立刻落进本地台账。
+ *
+ * 节奏：默认 2 并发 + 每完成一批等待 250ms。用户先前用高并发撞过站点 429，
+ * 所以这里是「比串行快，但绝不把站点当压测目标」；429 会在 providers 层退避重试。
+ * 每把 Key 在站点响应里只出现一次，所以建好就落库，整批结束再统一同步模型。
+ */
+/** 建 Key 的标签按用户口径：平台（模型族）+ 渠道名 + 倍率，如 claude/promax/0.14。 */
+function bulkKeyLabel(job, pricing) {
+  const group = job.name || ''
+  const rows = (pricing?.byGroup || []).filter((m) => inv.normalizeGroup(m?.group) === group)
+  const counts = new Map()
+  for (const row of rows) {
+    const platform = String(row?.platform || '').trim().toLowerCase()
+    if (!platform) continue
+    counts.set(platform, (counts.get(platform) || 0) + 1)
+  }
+  // 一个分组可能同时挂多个模型族，按站点定价里出现次数最多的那个命名；平手取字典序
+  const platform = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || 'mixed'
+  const channel = group.replace(/[【】]/g, '').trim() || 'default'
+  const rate = (pricing?.byGroup || []).find((m) => inv.normalizeGroup(m?.group) === group && Number.isFinite(Number(m?.rate)))?.rate
+  const rateText = rate === undefined || rate === null ? 'rate-unknown' : String(Math.round(Number(rate) * 1000) / 1000)
+  return `${platform}/${channel}/${rateText}`.slice(0, 120)
+}
+
+route('POST', /^\/api\/providers\/([\w-]+)\/create-group-keys$/, async (ctx) => {
+  const providerId = ctx.params[0]
+  const db = await store.readDb()
+  const provider = db.providers.find((p) => p.id === providerId)
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const requested = Array.isArray(ctx.body?.groups) ? ctx.body.groups : []
+  if (requested.length === 0) throw new HttpError(400, '请先勾选要建 Key 的分组')
+  if (requested.length > 100) throw new HttpError(400, '一次最多创建 100 把 Key，请分批操作')
+  const concurrency = Math.min(Math.max(Number(ctx.body?.concurrency) || 2, 1), 4)
+  const tokenInfo = await withAdminToken(providerId, async (token, userId) => {
+    const [byId, tokens, pricing] = await Promise.all([
+      providers.fetchGroupIndex({ baseUrl: provider.baseUrl, adminToken: token }),
+      providers.fetchTokenList({ baseUrl: provider.baseUrl, adminToken: token, userId, timeoutMs: 20000 }),
+      loadProviderPricing(providerId).then((r) => r.pricing).catch(() => null),
+    ])
+    return { token, byId, tokens, pricing }
+  })
+  const { token, byId, tokens, pricing } = tokenInfo
+  const normalize = (v) => inv.normalizeGroup(v)
+  const jobs = []
+  const seen = new Set()
+  for (const row of requested) {
+    const name = normalize(row?.name)
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const matches = [...byId.values()].filter((g) => normalize(g.name) === name)
+    const wanted = Array.isArray(row?.groupIds) && row.groupIds.length > 0
+      ? row.groupIds.map(Number).filter((id) => matches.some((g) => g.id === id))
+      : matches.map((g) => g.id)
+    // 不能只按「站点令牌列表里的分组名」判重：刚建好的 Key 列表可能滞后，
+    // 本地台账才是刚落库的权威。两边任一已有 Key 就跳过，避免重复建、重复扣额度。
+    const localHas = db.credentials.some(
+      (c) => c.providerId === providerId && normalize(c.group) === name,
+    )
+    const siteHas = (tokens.items || []).some((t) => {
+      const group = typeof t?.group === 'string' ? t.group : t?.group?.name
+      return normalize(group) === name
+    })
+    if (wanted.length === 0 || localHas || siteHas) continue
+    jobs.push({ name, groupIds: wanted })
+  }
+  if (jobs.length === 0) {
+    return {
+      ...(await buildState()),
+      bulkKeyResult: { total: 0, created: 0, failed: 0, results: [], skippedReason: '选中的分组都已经有 Key，或后台分组表里找不到对应 id' },
+    }
+  }
+
+  const results = []
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor]
+      cursor += 1
+      try {
+        const label = bulkKeyLabel(job, pricing)
+        const created = await providers.createProviderKey({
+          baseUrl: provider.baseUrl,
+          adminToken: token,
+          groupId: job.groupIds[0],
+          groupIds: job.groupIds.length > 1 ? job.groupIds : null,
+          name: label,
+        })
+        await inv.createCredential({
+          providerId,
+          label,
+          secret: created.key,
+          group: job.name,
+          groupSource: 'auto',
+        })
+        results.push({ group: job.name, ok: true, keyId: created.id, tail: created.key.slice(-4) })
+      } catch (error) {
+        results.push({ group: job.name, ok: false, error: error.message || String(error) })
+      }
+      // 每批之间留一点间隔，降低被站点限流的概率
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()))
+
+  const failed = results.filter((r) => !r.ok)
+  return {
+    ...(await buildState()),
+    bulkKeyResult: {
+      total: jobs.length,
+      created: results.length - failed.length,
+      failed: failed.length,
+      results,
+    },
   }
 })
 

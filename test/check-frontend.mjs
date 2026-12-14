@@ -1169,6 +1169,18 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 }
 
 console.log('')
+console.log('\n[批量建 Key] 站点定价页按分组多选，只创建所选的 Key')
+{
+  ok(app.includes('const siteCatalogKeySelection = new Set()'), '选择只存分组名，不缓存 Key 原文')
+  ok(app.includes('data-act="catalog-pick-group-key"') && app.includes('catalog-create-selected-keys'),
+    '分组胶囊可直接勾选，并有单独的创建按钮')
+  ok(app.includes('/key-groups') && app.includes('/create-group-keys'),
+    '候选分组与创建各走一个接口')
+  ok(/concurrency:\s*2/.test(app), '前端默认 2 并发，不做无限并发')
+  const cssBulk = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(cssBulk.includes('.catalog-pick-chip.is-key-picked'), '勾选态有独立样式')
+}
+
 if (failed) {
   console.log(`${failed} 项失败`)
   process.exit(1)

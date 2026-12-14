@@ -790,23 +790,137 @@ export async function fetchUsagePage({
  * @returns {Promise<Map<number, {id:number, name:string, rate:number|null}>>}
  */
 export async function fetchGroupIndex({ baseUrl, adminToken, timeoutMs = 10000 }) {
-  const origin = originOf(baseUrl, { stripApiPrefix: true })
-  if (!origin) throw new Error(`站点地址无法解析：${baseUrl}`)
-  const payload = await requestJson(`${origin}/api/v1/groups/available`, {
-    apiKey: adminToken,
-    timeoutMs,
-  })
+  const origins = originCandidates(baseUrl)
+  let payload = null
+  let lastError = null
+  for (const origin of origins) {
+    try {
+      payload = await requestJson(`${origin}/api/v1/groups/available`, {
+        apiKey: adminToken,
+        timeoutMs,
+      })
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!payload) throw lastError || new Error(`站点地址无法解析：${baseUrl}`)
   const list = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : []
   const index = new Map()
   for (const g of list) {
     if (!g || g.id === undefined || g.id === null) continue
     index.set(Number(g.id), {
       id: Number(g.id),
-      name: String(g.name ?? '').trim(),
+      name: normalizeGroup(g.name),
       rate: typeof g.rate_multiplier === 'number' ? g.rate_multiplier : null,
     })
   }
   return index
+}
+
+/**
+ * 读取站点是否处于单分组模式。
+ *
+ * Sub2API 的建 Key 请求在单分组模式里只认 `group_id`，多分组模式只认
+ * `group_ids`。这里不靠 provider.kind 猜：同一系别的站后台配置也可能不同。
+ * 建 Key 失败时接口原话会带 "Single-group mode uses group_id"，那才是权威线索。
+ */
+export async function fetchKeyRoutingMode({ baseUrl, adminToken, timeoutMs = 10000 }) {
+  const origins = originCandidates(baseUrl)
+  let payload = null
+  let lastError = null
+  for (const origin of origins) {
+    try {
+      payload = await requestJson(`${origin}/api/v1/keys`, { apiKey: adminToken, timeoutMs })
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!payload) throw lastError || new Error(`站点地址无法解析：${baseUrl}`)
+  const data = payload?.data ?? {}
+  const mode = String(data.routing_mode || '').trim().toLowerCase()
+  const items = Array.isArray(data.items) ? data.items : []
+  const inferred = mode === 'multi' || mode === 'multiple' || items.some((k) => k && k.group_id !== undefined && k.group_id !== null)
+    ? 'multi'
+    : mode === 'single' || items.length === 0
+      ? 'single'
+      : 'unknown'
+  return { mode, inferred, keyCount: items.length }
+}
+
+/**
+ * 在站点后台创建一把 API Key，并把站点原文交回调用方落本地台账。
+ *
+ * 建完立刻落本地是本功能的底线：站点 Key 原文只在响应里出现一次，
+ * 留在内存里等整批结束会丢。服务端按组串行写入，调用方只负责调度节奏。
+ *
+ * @returns {{id:string, key:string, groupId:number, name:string}}
+ */
+export async function createProviderKey({
+  baseUrl, adminToken, groupId, groupIds, name, timeoutMs = 10000, retry429 = 2,
+}) {
+  if (!adminToken) throw new Error('请先填站点管理令牌')
+  const id = Number(groupId)
+  if (!Number.isInteger(id) || id <= 0) throw new Error(`站点分组 id 无效：${groupId}`)
+  const origins = originCandidates(baseUrl)
+  let lastError = null
+  for (const origin of origins) {
+    const body = {
+      name: String(name || 'ManageAPI').trim().slice(0, 120) || 'ManageAPI',
+      expires_at: null,
+      quota: 0,
+      ...(Array.isArray(groupIds) && groupIds.length > 0
+        ? { group_ids: groupIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) }
+        : { group_id: id }),
+    }
+    for (let attempt = 0; attempt <= retry429; attempt += 1) {
+      try {
+        const payload = await requestJson(`${origin}/api/v1/keys`, {
+          apiKey: adminToken,
+          method: 'POST',
+          timeoutMs,
+          body: JSON.stringify(body),
+        })
+        const data = payload?.data ?? payload
+        if (payload?.code !== undefined && payload.code !== 0) {
+          throw new Error(String(payload.message || '站点拒绝创建 Key'))
+        }
+        if (!data?.key) throw new Error('站点返回的 Key 原文为空，无法导入')
+        return {
+          id: String(data.id ?? ''),
+          key: String(data.key),
+          groupId: Number(data.group_id ?? id),
+          name: String(data.name || body.name),
+        }
+      } catch (error) {
+        lastError = error
+        // 并发创建最容易撞 429。只对这个状态码退避重试，其它错误立刻停，
+        // 不把「令牌失效」「分组不存在」误当成限流去刷接口。
+        const limited = error?.status === 429 || /429|限流|rate limit/i.test(String(error?.message || ''))
+        if (!limited || attempt === retry429) break
+        await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt))
+      }
+    }
+  }
+  throw lastError || new Error('站点拒绝创建 Key')
+}
+
+/** 删除站点后台令牌；只用于「建好但本地落库失败」的回滚，不供前端直接调用。 */
+export async function deleteProviderKey({ baseUrl, adminToken, keyId, timeoutMs = 10000 }) {
+  if (!adminToken || !keyId) return false
+  const origins = originCandidates(baseUrl)
+  for (const origin of origins) {
+    try {
+      await requestJson(`${origin}/api/v1/keys/${encodeURIComponent(String(keyId))}`, {
+        apiKey: adminToken, method: 'DELETE', timeoutMs,
+      })
+      return true
+    } catch {
+      // 继续试另一个主机前缀
+    }
+  }
+  return false
 }
 
 /**
@@ -934,7 +1048,11 @@ export async function fetchTokenList({ baseUrl, adminToken, userId, timeoutMs = 
         const payload = await requestJson(where, { apiKey: adminToken, timeoutMs,
           headers: userId && attempt.source === 'one-api' ? { 'New-Api-User': String(userId) } : {} })
         const raw = pickTokenArray(payload)
-        if (raw.length === 0) {
+        // 空列表是合法响应：站点把 Key 全删光了，批量建 Key 正是为这个场景做的。
+        // 不能把 data.items=[] 当成「结构不认识」，否则用户永远没法重建。
+        const recognized = Array.isArray(payload?.data?.items) || Array.isArray(payload?.data) ||
+          Array.isArray(payload?.items) || Array.isArray(payload?.tokens) || Array.isArray(payload)
+        if (raw.length === 0 && !recognized) {
           shapeError = `接口有响应但没认出列表结构：${JSON.stringify(payload).slice(0, 120)}`
           tried.push(`${where} 200（结构不认识）`)
           continue

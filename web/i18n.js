@@ -1833,6 +1833,9 @@ Object.assign(EN, {
   '站点已添加': 'Site added',
   '已同步': 'Synced',
   '已同步，新导入 {count} 把密钥': 'Synced — imported {count} new keys from the site',
+  '新导入 {count} 把密钥': 'imported {count} new keys',
+  '清掉 {count} 把失效密钥': 'removed {count} stale keys',
+  '{count} 把密钥分组是手选的，未自动清理': '{count} keys have a manually chosen group and were left alone',
   '点开看每个模型定价了没有，没定价的在这里直接补': 'Open per-model pricing — fill in the missing ones here',
   '定价': 'Pricing',
   '定价修改': 'Edit pricing',
@@ -2373,4 +2376,17 @@ Object.assign(EN, {
   '拦下': 'blocked',
   '每个模型最多发 4 个请求（指纹 + 计费、截断、缓存×2），结果进入评分，路由据此排除可疑的站。':
     'Up to 4 requests per model (fingerprint + billing, truncation, cache ×2). Results feed the score; routing avoids suspect sites.',
+})
+
+// ---- 站点定价：按分组批量建 Key（2026-12-14）
+Object.assign(EN, {
+  '正在读后台分组与令牌列表…': 'Reading site groups and tokens…',
+  '后台 Key 状态读取失败：{err}': 'Could not read site key status: {err}',
+  '勾选分组后创建 Key（一组一把）：已选 {n} 个': 'Select groups to create keys (one per group): {n} selected',
+  '创建所选分组的 Key': 'Create keys for selected groups',
+  '按所选分组在站点后台创建 Key？一组一把，建好后自动导入到本地；已有 Key 的分组会跳过。':
+    'Create site API keys for the selected groups? One key per group; new keys are imported locally right away. Groups that already have a key are skipped.',
+  '已建 {created} 把，失败 {failed} 把': 'Created {created}, failed {failed}',
+  '这个分组已经有 {n} 把 Key': 'This group already has {n} keys',
+  '这个分组已有 Key，或后台分组表里找不到对应 id': 'This group already has a key, or has no matching site group id',
 })
