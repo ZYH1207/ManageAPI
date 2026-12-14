@@ -54,6 +54,12 @@ export function ledgerEntry(entry = {}) {
     pool: entry.pool || null,
     protocol: entry.protocol || null,
     stream: typeof entry.stream === 'boolean' ? entry.stream : null,
+    // 网关请求展示元信息：端点 / 客户端 IP / 推理强度 / 计费方式 / 供给 id
+    endpoint: entry.endpoint || null,
+    clientIp: entry.clientIp || null,
+    reasoningEffort: entry.reasoningEffort || null,
+    billingMode: entry.billingMode || null,
+    offerId: entry.offerId || null,
     attempts: Number(entry.attempts) || 1,
     outcome: entry.outcome || 'unknown',
     ttftMs: entry.ttftMs ?? null,

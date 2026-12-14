@@ -24,6 +24,7 @@ import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
+import { ensureFx } from '../core/pricing/fx.js'
 import { syncReferenceBenchmarks } from '../core/pricing/reference-sync.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
 import { baseBasisOf } from '../core/pricing/peak-basis.js'
@@ -5120,15 +5121,103 @@ route('GET', /^\/api\/usage$/, async (ctx) => {
   const { from, to } = usageRangeParams(ctx)
   // 模型名归一：同一个模型在不同站写法不一，用量表里不该出现两行
   const db = await store.readDb()
-  return {
-    usage: await usageSummary({
-      days,
-      from,
-      to,
-      resolveModel: (name) => inv.modelIdentityKey(name, db.settings?.modelAliases || {}),
-    }),
-  }
+  const usage = await usageSummary({
+    days,
+    from,
+    to,
+    resolveModel: (name) => inv.modelIdentityKey(name, db.settings?.modelAliases || {}),
+  })
+  // 费用是估算（站点标价 × token），和总量同一批桶算，筛范围时不会各说各话
+  return { usage, cost: usageCosts(usage, db, await bench.readBenchmarks()) }
 })
+
+/** 供给索引：按「站点+分组+模型身份键」找最贴近的那条，算用量费用用 */
+function usageOfferIndex(db) {
+  const aliases = db.settings?.modelAliases || {}
+  const identity = (name) => inv.modelIdentityKey(String(name || ''), aliases)
+  const byKey = new Map()
+  const byProviderModel = new Map()
+  const byModel = new Map()
+  for (const offer of db.offers || []) {
+    if (!offer || offer.delistedAt) continue
+    const model = identity(offer.modelKey || offer.upstreamName)
+    const group = offer.group || ''
+    byKey.set(`${offer.providerId}||${group}||${model}`, offer)
+    const pm = `${offer.providerId}||${model}`
+    if (!byProviderModel.has(pm)) byProviderModel.set(pm, offer)
+    if (!byModel.has(model)) byModel.set(model, offer)
+  }
+  return { byKey, byProviderModel, byModel, identity }
+}
+
+/** 一行 token 用量按供给价折成人民币；返回 { actual, standard }，算不出就是 null */
+function usageRowCost(row, offer, settings, benchmarks) {
+  const cost = pricing.offerCost(offer, settings, benchmarks)
+  if (cost?.perCall) {
+    const per = Number(cost.callPriceCny)
+    return { actual: Number.isFinite(per) ? per * (Number(row.requests) || 1) : null, standard: null }
+  }
+  const inP = cost?.inCnyPerMtok
+  const outP = cost?.outCnyPerMtok
+  if (inP === null || inP === undefined) {
+    if (outP === null || outP === undefined) return { actual: null, standard: null }
+  }
+  const readP = cost?.cacheReadCnyPerMtok ?? inP ?? 0
+  const writeP = cost?.cacheWriteCnyPerMtok ?? inP ?? 0
+  const actual =
+    ((Number(row.input) || 0) * (inP || 0) +
+      (Number(row.output) || 0) * (outP || 0) +
+      (Number(row.cached) || 0) * readP +
+      (Number(row.cacheCreation) || 0) * writeP) /
+    1e6
+  const entry = benchmarks ? bench.benchmarkEntry(benchmarks, offer.modelKey || offer.upstreamName) : null
+  const official = pricing.officialCost(entry, settings)
+  // 标准成本：官方输入/输出价 × token；缓存读按官方输入价的 10% 估（基准价表没有
+  // 缓存价字段，不估的话会把 8 亿缓存 token 全按输入价算，标准成本虚高几十倍）
+  const fx = Number(ensureFx(settings).rates?.CNY) || 6.7
+  const toCny = (value) => (value === null || value === undefined ? null : Number(value) * (official?.currency === 'RUSD' ? fx : 1))
+  const inCny = official ? toCny(official.in) : null
+  const outCny = official ? toCny(official.out) : null
+  const standard = official && (inCny !== null || outCny !== null)
+    ? ((Number(row.input) || 0) * (inCny || 0) +
+        (Number(row.output) || 0) * (outCny || 0) +
+        (Number(row.cached) || 0) * (inCny || 0) * 0.1) /
+      1e6
+    : null
+  return { actual, standard }
+}
+
+function usageCosts(summary, db, benchmarks) {
+  const index = usageOfferIndex(db)
+  const total = { actual: 0, standard: 0, pricedRequests: 0 }
+  const byModel = {}
+  const byGroup = {}
+  const bump = (map, key, cost, requests) => {
+    if (!map[key]) map[key] = { actual: 0, standard: 0, pricedRequests: 0 }
+    if (cost.actual !== null) {
+      map[key].actual += cost.actual
+      map[key].pricedRequests += requests || 0
+    }
+    if (cost.standard !== null) map[key].standard += cost.standard
+  }
+  for (const bucket of summary.buckets || []) {
+    const row = bucket.row || {}
+    const model = index.identity(bucket.model)
+    const offer =
+      index.byKey.get(`${bucket.providerId}||${bucket.group || ''}||${model}`) ||
+      index.byProviderModel.get(`${bucket.providerId}||${model}`) ||
+      index.byModel.get(model)
+    if (!offer) continue
+    const cost = usageRowCost(row, offer, db.settings || {}, benchmarks)
+    if (cost.actual === null && cost.standard === null) continue
+    if (cost.actual !== null) total.actual += cost.actual
+    if (cost.standard !== null) total.standard += cost.standard
+    if (cost.actual !== null) total.pricedRequests += Number(row.requests) || 0
+    bump(byModel, model, cost, row.requests)
+    bump(byGroup, `${bucket.providerId}||${bucket.group || ''}`, cost, row.requests)
+  }
+  return { total, byModel, byGroup }
+}
 
 /**
  * 详细用量。三个数字各来自**明确写在这里**的三个地方，口径不许混：
@@ -5213,6 +5302,50 @@ route('GET', /^\/api\/usage\/detail$/, async (ctx) => {
   }
   matched.sort((a, b) => b.tsMs - a.tsMs)
 
+  // 逐条明细补费用（估算）与端点/趋势聚合。费用用全量 offers 算，
+  // 包括已被忽略的模型——历史请求确实发生过，不能因为现在忽略就消失。
+  const costIndex = usageOfferIndex(dbForAliases)
+  const usageBench = await bench.readBenchmarks()
+  const byEndpoint = new Map()
+  const trend = new Map()
+  const detailCost = { actual: 0, standard: 0 }
+  const addAgg = (map, key, row) => {
+    if (!map.has(key)) {
+      map.set(key, { key, requests: 0, input: 0, output: 0, cached: 0, cacheCreation: 0, costCny: 0, standardCny: 0 })
+    }
+    const item = map.get(key)
+    item.requests += 1
+    item.input += Number(row.input) || 0
+    item.output += Number(row.output) || 0
+    item.cached += Number(row.cached) || 0
+    item.cacheCreation += Number(row.cacheCreation) || 0
+    item.costCny += Number(row.costCny) || 0
+    item.standardCny += Number(row.standardCny) || 0
+  }
+  for (const row of matched) {
+    const model = costIndex.identity(row.model)
+    const offer =
+      costIndex.byKey.get(`${row.providerId || ''}||${row.group || ''}||${model}`) ||
+      costIndex.byProviderModel.get(`${row.providerId || ''}||${model}`) ||
+      costIndex.byModel.get(model)
+    if (offer) {
+      const cost = usageRowCost(row, offer, dbForAliases.settings || {}, usageBench)
+      row.costCny = cost.actual
+      row.standardCny = cost.standard
+      row.billingMode = row.billingMode || (offer.priceUnit === 'per_call' ? 'per_call' : 'token')
+      if (cost.actual !== null) detailCost.actual += cost.actual
+      if (cost.standard !== null) detailCost.standard += cost.standard
+    }
+    addAgg(byEndpoint, row.endpoint || '未知', row)
+    // 24 小时内按小时看，长区间按天看——和截图里的「粒度」一致
+    const bucketKey = days <= 2 ? row.ts.slice(0, 13) : row.ts.slice(0, 10)
+    addAgg(trend, bucketKey, row)
+  }
+  for (const item of [...byEndpoint.values(), ...trend.values()]) {
+    const denom = item.input + item.cached + item.cacheCreation
+    item.cacheHitRate = denom > 0 ? (item.cached / denom) * 100 : null
+  }
+
   return {
     days,
     totals: summary.totals,
@@ -5220,6 +5353,9 @@ route('GET', /^\/api\/usage\/detail$/, async (ctx) => {
     filter,
     facets,
     requests: matched.slice(0, limit),
+    cost: detailCost,
+    byEndpoint: [...byEndpoint.values()].sort((a, b) => b.requests - a.requests),
+    trend: [...trend.values()].sort((a, b) => a.key.localeCompare(b.key)),
     window: {
       source,
       available: matched.length,
@@ -7361,6 +7497,30 @@ async function handleFaultSignals({
   }
 }
 
+/**
+ * 网关请求的展示元信息：端点、客户端 IP、推理强度。
+ * 只用于账本/明细展示，不参与路由、计费与鉴权。
+ */
+function reasoningEffortOf(body) {
+  const raw = body?.reasoning_effort ?? body?.reasoning?.effort ?? body?.thinking?.effort
+  if (typeof raw === 'string' && raw.trim()) return raw.trim().toLowerCase()
+  const budget = Number(body?.thinking?.budget_tokens)
+  if (Number.isFinite(budget) && budget > 0) return budget >= 8000 ? 'high' : budget >= 2000 ? 'medium' : 'low'
+  return null
+}
+
+function gatewayRequestMeta(req, body) {
+  let endpoint = ''
+  try {
+    endpoint = new URL(String(req?.url || ''), 'http://local').pathname
+  } catch {
+    endpoint = String(req?.url || '').split('?')[0]
+  }
+  const forwarded = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim()
+  const clientIp = (forwarded || req?.socket?.remoteAddress || '').replace(/^::ffff:/, '')
+  return { endpoint: endpoint || null, clientIp: clientIp || null, reasoningEffort: reasoningEffortOf(body) }
+}
+
 async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = false, protocol = 'chat') {
   // Anthropic 入口：客户端发来的是 /v1/messages 的形状（system 顶层、content 块数组、
   // tool_use/tool_result），而路由、评分、计费、空回合守卫、工具调用本地重建全都只认
@@ -7376,6 +7536,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     anthropicSink = attachAnthropicSink(res)
   }
   let body = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+  const requestMeta = gatewayRequestMeta(req, body)
 
   // 「模型 × 站点」的模型名后缀：静态配置块里的条目是 `<真实模型名>:<站点短码>`。
   // 那条 provider 由宿主官方路由直连网关、不经过插件，所以**网关自己认后缀**：
@@ -8164,10 +8325,13 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           queueRouting({
             model,
             pool,
+    ...requestMeta,
             autoRoute: autoRoutePick ? { reason: autoRoutePick.reason } : null,
             keyId: keyRecord?.id ?? null,
             keyName: keyRecord?.name ?? null,
             chosenOfferId: candidate.offer.id,
+            offerId: candidate.offer.id,
+            billingMode: candidate.offer.priceUnit === 'per_call' ? 'per_call' : 'token',
             chosenProviderId: candidate.offer.providerId,
             chosenProviderName: candidate.provider.name,
             upstreamModel: candidate.offer.upstreamName,
@@ -8226,6 +8390,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         queueRouting({
           model,
           pool,
+    ...requestMeta,
           // 接管标记：路由日志里能看出这一单是被自动路由改派的，
           // 而不是客户端真的点名了这个模型；clientToggled 记下客户端这一单
           // 顺带把开关拨成了什么（on/off），排查「谁把我的自动路由关了」时用
@@ -8237,6 +8402,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           keyId: keyRecord?.id ?? null,
           keyName: keyRecord?.name ?? null,
           chosenOfferId: candidate.offer.id,
+          offerId: candidate.offer.id,
+          billingMode: candidate.offer.priceUnit === 'per_call' ? 'per_call' : 'token',
           chosenProviderId: candidate.offer.providerId,
           chosenProviderName: candidate.provider.name,
           upstreamModel: candidate.offer.upstreamName,
@@ -8486,6 +8653,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   queueRouting({
     model,
     pool,
+    ...requestMeta,
     // 整单失败也要记「被自动路由改派过」：否则排查时分不清客户端真的点名了这个模型，
     // 还是冠军被带崩后连带全灭
     autoRoute: autoRoutePick

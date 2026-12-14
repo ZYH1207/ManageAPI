@@ -9056,6 +9056,8 @@ let lastCreatedGatewayKey = null
 // 只在网关页可见时拉一次（点「刷新」可强制重拉）；自动轮询仍走轻量 state.routing，
 // 不给每次 15 秒轮询都加一个明细请求。
 let gwLog = { data: null, loading: false, loadedOnce: false, error: null, seq: 0 }
+/** 网关最近请求的筛选条件（照中转站用量页：站点 / Key / 模型 / 分组 / 类型 / 类别 / 计费） */
+const gwFilters = { provider: '', key: '', model: '', group: '', type: '', kind: '', billing: '' }
 
 async function loadGatewayLog({ force = false } = {}) {
   if (gwLog.loading) return
@@ -9292,13 +9294,24 @@ function renderGateway() {
   const gwAll = gwLog.data?.requests || []
   const gwWin = gwLog.data?.window || {}
   const gwFilter = (filters.gwlog || '').trim().toLowerCase()
-  const gwRows = gwFilter
-    ? gwAll.filter((r) =>
-        [r.model, r.keyName, r.providerName, r.group, r.upstreamModel]
-          .filter(Boolean)
-          .some((s) => String(s).toLowerCase().includes(gwFilter)),
-      )
-    : gwAll
+  const kindOf = (r) => (r.outcome === 'ok' ? 'ok' : r.outcome === 'client-aborted' ? 'client-aborted' : r.outcome === 'stream-broken' ? 'stream-broken' : 'failed')
+  const gwRows = gwAll.filter((r) => {
+    if (gwFilter) {
+      const hay = [r.model, r.keyName, r.providerName, r.group, r.upstreamModel]
+        .filter(Boolean)
+        .some((s) => String(s).toLowerCase().includes(gwFilter))
+      if (!hay) return false
+    }
+    if (gwFilters.provider && r.providerId !== gwFilters.provider) return false
+    if (gwFilters.key && r.keyId !== gwFilters.key) return false
+    if (gwFilters.model && r.model !== gwFilters.model) return false
+    if (gwFilters.group && (r.group || '') !== gwFilters.group) return false
+    if (gwFilters.type === 'stream' && r.stream !== true) return false
+    if (gwFilters.type === 'non' && r.stream !== false) return false
+    if (gwFilters.kind && kindOf(r) !== gwFilters.kind) return false
+    if (gwFilters.billing && r.billingMode !== gwFilters.billing) return false
+    return true
+  })
   const gwOkShown = gwRows.filter((r) => r.outcome === 'ok').length
   const sourceNote =
     gwWin.source === 'log'
@@ -9306,12 +9319,47 @@ function renderGateway() {
       : gwWin.capped
         ? t('近 7 天共 {n} 单，只展示最新 {m} 单', { n: gwWin.available, m: gwWin.shown })
         : ''
+  // 下拉选项都从当前这批复请求里取：筛出「0 条」说明真的没有，不拿全库列表骗人
+  const optionPairs = (pairs) => {
+    const seen = new Map()
+    for (const [value, label] of pairs) {
+      if (value && !seen.has(value)) seen.set(value, label || value)
+    }
+    return [...seen.entries()]
+  }
+  const gwSelect = (field, label, options) => `
+    <label class="gwf-field">
+      <span>${label}</span>
+      <select data-gwfilter="${field}">
+        <option value="">${t('请选择')}</option>
+        ${options.map(([value, text]) => `<option value="${esc(value)}" ${gwFilters[field] === value ? 'selected' : ''}>${esc(text)}</option>`).join('')}
+      </select>
+    </label>`
+  const gwfBar = `
+    <div class="card gwf-card">
+      <div class="gwf-grid">
+        ${gwSelect('provider', t('站点'), optionPairs(gwAll.map((r) => [r.providerId, r.providerName])))}
+        ${gwSelect('key', t('API 密钥'), optionPairs(gwAll.map((r) => [r.keyId, r.keyName])))}
+        ${gwSelect('model', t('模型'), optionPairs(gwAll.map((r) => [r.model, r.model])))}
+        ${gwSelect('group', t('分组'), optionPairs(gwAll.map((r) => [r.group, r.group])))}
+        ${gwSelect('type', t('类型'), [['stream', t('流式')], ['non', t('非流式')]])}
+        ${gwSelect('kind', t('请求类别'), [['ok', t('成功')], ['failed', t('失败')], ['client-aborted', t('客户端断开')], ['stream-broken', t('断流')]])}
+        ${gwSelect('billing', t('计费模式'), [['token', t('按量')], ['per_call', t('按次')]])}
+        <span class="grow"></span>
+        <div class="gwf-actions">
+          <button class="ghost tiny with-icon" data-act="gwlog-refresh" title="${t('重新载入最近请求（含明细字段）')}">${icon('refresh')}${t('刷新')}</button>
+          <button class="ghost tiny" data-act="gwlog-filter-reset">${t('重置')}</button>
+          ${colMenuHtml('gwlog', GWLOG_COLS)}
+          <button class="ghost tiny with-icon" data-act="gwlog-export" title="${esc(t('导出路由历史全字段（最近 500 单），CSV 可用 Excel 打开'))}">${icon('download')}${t('导出 CSV')}</button>
+        </div>
+      </div>
+    </div>`
   const logRows = gwLog.error
-    ? `<tr><td colspan="8" style="text-align:center;color:var(--danger);padding:24px">${esc(gwLog.error)}</td></tr>`
+    ? `<tr><td colspan="14" style="text-align:center;color:var(--danger);padding:24px">${esc(gwLog.error)}</td></tr>`
     : gwLog.loading && !gwRows.length
-      ? `<tr><td colspan="8" style="text-align:center;color:var(--faint);padding:24px">${t('正在载入最近请求…')}</td></tr>`
+      ? `<tr><td colspan="14" style="text-align:center;color:var(--faint);padding:24px">${t('正在载入最近请求…')}</td></tr>`
       : gwRows.length === 0
-        ? `<tr><td colspan="8" style="text-align:center;color:var(--faint);padding:28px">${gwFilter ? t('没有匹配的请求') : t('还没有请求经过网关')}</td></tr>`
+        ? `<tr><td colspan="14" style="text-align:center;color:var(--faint);padding:28px">${gwFilter ? t('没有匹配的请求') : t('还没有请求经过网关')}</td></tr>`
         : gwRows
             .map((r) => {
               const ok = r.outcome === 'ok'
@@ -9355,18 +9403,28 @@ function renderGateway() {
                   ? ` <span class="badge" title="${t('这一单是被自动路由改派的，不是客户端真的点名了这个模型')}">${t('接管')}</span>`
                   : ''
               }${
-                r.stream === true
-                  ? ` <span class="badge">${t('流式')}</span>`
-                  : r.stream === false
-                    ? ` <span class="badge">${t('非流式')}</span>`
-                    : ''
-              }${r.protocol ? ` <span class="badge" title="${t('客户端进站走的协议')}">${esc(r.protocol)}</span>` : ''}${
                 r.upstreamModel && r.upstreamModel !== r.model
                   ? `<div class="cell-subline mono">${t('上游 {name}', { name: r.upstreamModel })}</div>`
                   : ''
               }</td>
+        <td class="gwf-effort">${
+                r.reasoningEffort
+                  ? `<span class="badge">${esc({ high: 'High', medium: 'Medium', low: 'Low' }[String(r.reasoningEffort).toLowerCase()] || r.reasoningEffort)}</span>`
+                  : '—'
+              }</td>
+        <td class="mono gwf-endpoint" title="${esc(r.endpoint || '')}">${esc(r.endpoint || '—')}</td>
+        <td class="mono gwf-ip">${esc(r.clientIp || '—')}</td>
         <td data-col="site">${r.providerName ? `${esc(r.providerName)}${r.group ? ` ${groupChipHtml(r.providerId, r.group, { pool: r.pool })}` : ''}` : `<span class="badge danger">${t('全部失败')}</span>`}${failureSub}${streamErrSub}</td>
+        <td class="gwf-type">${
+                r.stream === true ? `<span class="badge">${t('流式')}</span>` : r.stream === false ? `<span class="badge">${t('非流式')}</span>` : '—'
+              }${r.protocol ? ` <span class="badge" title="${t('客户端进站走的协议')}">${esc(r.protocol)}</span>` : ''}</td>
+        <td class="gwf-billing">${
+                r.billingMode === 'per_call' ? t('按次') : r.billingMode === 'token' ? t('按量') : '—'
+              }</td>
         <td class="num" data-col="tokens">${tokens}</td>
+        <td class="num gwf-cost" title="${t('按站点标价与 token 估算')}">${
+                r.costCny === null || r.costCny === undefined ? '—' : priceText(r.costCny)
+              }</td>
         <td class="num" data-col="cachehit">${cacheHit}</td>
         <td data-col="latency">${latency}</td>
         <td data-col="outcome">${ok ? `<span class="badge ok">${t('成功')}</span>` : clientAborted ? `<span class="badge" title="${t('客户端主动断开请求，不予处理')}">${t('客户端断开')}</span>` : `<span class="badge danger" title="${esc(r.outcome)}">${esc(OUTCOME_LABEL[r.outcome] ? t(OUTCOME_LABEL[r.outcome]) : r.outcome)}</span>`}</td>
@@ -9376,23 +9434,26 @@ function renderGateway() {
 
   const logBlock = `
     <h3 class="section-title">${t('最近请求')}</h3>
+    ${gwfBar}
     <div class="table-wrap ${colHideClass('gwlog')}">
       <div class="gwlog-toolbar" style="margin-bottom:10px">
         <span class="hint" style="margin:0">${t('{ok} / {total} 单成功', { ok: gwOkShown, total: gwRows.length })}${gwFilter ? t('（已筛选）') : ''}${sourceNote ? ` · ${sourceNote}` : ''}</span>
         <span class="grow"></span>
         <input id="gwlog-search" class="search" type="search" placeholder="${t('搜模型 / Key / 站点…')}" value="${esc(filters.gwlog)}" />
-        <button class="ghost tiny with-icon" data-act="gwlog-refresh" title="${t('重新载入最近请求（含明细字段）')}">${icon('refresh')}${t('刷新')}</button>
-        ${colMenuHtml('gwlog', GWLOG_COLS)}
-        <button class="ghost tiny with-icon" data-act="gwlog-export" title="${esc(t('导出路由历史全字段（最近 500 单），CSV 可用 Excel 打开'))}">${icon('download')}${t('导出 CSV')}</button>
-
       </div>
-      <table>
+      <table class="gwlog-table">
         <thead><tr>
           <th>${t('时间')}</th>
-          <th data-col="key">${t('Key')}</th>
+          <th data-col="key">${t('API 密钥')}</th>
           <th data-col="model">${t('模型')}</th>
+          <th>${t('推理强度')}</th>
+          <th>${t('端点')}</th>
+          <th>${t('IP')}</th>
           <th data-col="site">${t('站点 / 分组')}</th>
+          <th>${t('类型')}</th>
+          <th>${t('计费')}</th>
           <th class="num" data-col="tokens">TOKEN</th>
+          <th class="num">${t('费用')}</th>
           <th class="num" data-col="cachehit" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('命中率')}</th>
           <th data-col="latency">${t('延迟')}</th>
           <th data-col="outcome">${t('结果')}</th>
@@ -9577,6 +9638,24 @@ let usageRange = 30
 let usageCustom = null
 let usageData = null
 
+/**
+ * 拉用量页数据：汇总（全量聚合 + 费用）与逐条明细（端点/趋势）。
+ * 明细只用于分布图与趋势，拉不到时整页照常显示，只是那两块空着。
+ */
+async function loadUsageData(days = usageRange) {
+  const query = usageCustom?.from && usageCustom?.to ? usageRangeQuery() : `days=${days}`
+  const res = await api('GET', `/api/usage?${query}`)
+  const detail = await api('GET', `/api/usage/detail?${query}&limit=10000`).catch(() => null)
+  usageData = {
+    ...res.usage,
+    cost: res.cost || null,
+    dash: detail
+      ? { byEndpoint: detail.byEndpoint || [], trend: detail.trend || [], cost: detail.cost || null }
+      : null,
+  }
+  return usageData
+}
+
 /** 区间参数的查询串：自定义优先 */
 function usageRangeQuery() {
   if (usageCustom?.from && usageCustom?.to) {
@@ -9600,6 +9679,114 @@ function todayKey() {
 
 function tokenTotal(row) {
   return (row?.input || 0) + (row?.output || 0)
+}
+/** 用量页的「总 Token」口径：输入 + 输出 + 缓存读（和中转站的统计一致） */
+function usageTokenTotal(row) {
+  return (row?.input || 0) + (row?.output || 0) + (row?.cached || 0)
+}
+
+const USAGE_COLORS = ['var(--accent)', '#3b82f6', '#f59e0b', '#8b5cf6', '#ef4444', '#14b8a6', '#ec4899', '#64748b']
+
+/** 环形图：按 value 占比画，中心留白放总数 */
+function usageDonutSvg(items) {
+  const list = (items || []).filter((item) => Number(item.value) > 0)
+  const total = list.reduce((sum, item) => sum + Number(item.value), 0)
+  if (!total) return `<div class="usage-chart-empty">${t('暂无数据')}</div>`
+  const r = 54
+  const circ = 2 * Math.PI * r
+  let offset = 0
+  const arcs = list
+    .map((item, index) => {
+      const len = (Number(item.value) / total) * circ
+      const html = `<circle cx="70" cy="70" r="${r}" fill="none" stroke="${item.color || USAGE_COLORS[index % USAGE_COLORS.length]}" stroke-width="18" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" />`
+      offset += len
+      return html
+    })
+    .join('')
+  return `<svg class="usage-donut" viewBox="0 0 140 140" role="img" aria-label="${esc(t('分布图'))}">
+    <circle cx="70" cy="70" r="${r}" fill="none" stroke="var(--divider)" stroke-width="18" />
+    <g transform="rotate(-90 70 70)">${arcs}</g>
+  </svg>`
+}
+
+/** Token 趋势：输入/输出/缓存三条折线 + 命中率虚线（右轴 0-100%） */
+function usageTrendSvg(points) {
+  const list = (points || []).filter(Boolean)
+  if (list.length < 2) return `<div class="usage-chart-empty">${t('数据点不够，先积累一些请求')}</div>`
+  const width = 620
+  const height = 190
+  const pad = { l: 44, r: 38, t: 12, b: 30 }
+  const innerW = width - pad.l - pad.r
+  const innerH = height - pad.t - pad.b
+  const maxToken = Math.max(1, ...list.map((p) => Math.max(p.input || 0, p.output || 0, p.cached || 0)))
+  const x = (i) => pad.l + (innerW * i) / (list.length - 1)
+  const y = (v) => pad.t + innerH - (innerH * (Number(v) || 0)) / maxToken
+  const line = (field) =>
+    list
+      .map((p, i) => `${x(i)},${y(p[field])}`)
+      .join(' ')
+  const grid = [0, 0.25, 0.5, 0.75, 1]
+    .map((frac) => {
+      const yy = pad.t + innerH * frac
+      return `<line x1="${pad.l}" y1="${yy}" x2="${width - pad.r}" y2="${yy}" stroke="var(--divider)" stroke-dasharray="3 4" />`
+    })
+    .join('')
+  const labels = list
+    .map((p, i) => {
+      if (list.length > 8 && i % Math.ceil(list.length / 6) !== 0 && i !== list.length - 1) return ''
+      const label = String(p.label || p.key || '')
+      const text = label.length > 10 ? label.slice(5) : label
+      return `<text x="${x(i)}" y="${height - 8}" text-anchor="middle" font-size="9" fill="var(--faint)">${esc(text)}</text>`
+    })
+    .join('')
+  const hitLine = list
+    .map((p, i) => {
+      const pct = p.cacheHitRate === null || p.cacheHitRate === undefined ? null : Number(p.cacheHitRate)
+      return pct === null ? null : `${x(i)},${pad.t + innerH - (innerH * pct) / 100}`
+    })
+    .filter(Boolean)
+    .join(' ')
+  return `<svg class="usage-trend" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(t('Token 使用趋势'))}">
+    ${grid}
+    <polyline fill="none" stroke="${USAGE_COLORS[1]}" stroke-width="2" points="${line('input')}" />
+    <polyline fill="none" stroke="${USAGE_COLORS[2]}" stroke-width="2" points="${line('output')}" />
+    <polyline fill="none" stroke="${USAGE_COLORS[3]}" stroke-width="2" points="${line('cached')}" />
+    ${hitLine ? `<polyline fill="none" stroke="${USAGE_COLORS[0]}" stroke-width="1.6" stroke-dasharray="4 3" points="${hitLine}" />` : ''}
+    ${labels}
+  </svg>`
+}
+
+/** 分布卡里的表格行 */
+function usageDistRows(items, { nameOf, costOf }) {
+  return (items || [])
+    .map((item, index) => {
+      const cost = costOf ? costOf(item) : null
+      return `<tr>
+        <td class="usage-dist-name"><span class="usage-dot" style="background:${item.color || USAGE_COLORS[index % USAGE_COLORS.length]}"></span>${esc(nameOf(item))}</td>
+        <td class="num">${formatTokens(item.requests || 0)}</td>
+        <td class="num">${formatTokens(usageTokenTotal(item))}</td>
+        <td class="num usage-cost">${cost && cost.actual !== undefined ? priceText(cost.actual) : '—'}</td>
+        <td class="num usage-standard">${cost && cost.standard !== undefined ? priceText(cost.standard) : '—'}</td>
+      </tr>`
+    })
+    .join('')
+}
+
+/** 用量页的分布卡片（模型 / 分组 / 端点） */
+function usageDistCard({ title, items, costOf }) {
+  const rows = usageDistRows(items, { nameOf: (item) => item.label, costOf })
+  return `<div class="card usage-dist-card">
+    <div class="card-head"><h3>${title}</h3></div>
+    <div class="usage-dist-body">
+      ${usageDonutSvg(items)}
+      <div class="usage-dist-table">
+        <table class="mini-table">
+          <thead><tr><th>${t('名称')}</th><th class="num">${t('请求')}</th><th class="num">Token</th><th class="num">${t('实际')}</th><th class="num">${t('标准')}</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="5" class="usage-chart-empty">${t('暂无数据')}</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+  </div>`
 }
 
 /**
@@ -9740,55 +9927,103 @@ function renderUsage() {
         time: fmtDateTime(usage.clearedAt),
       })}</div>`
 
+  // 分布数据：模型 / 分组 / 端点（端点来自逐条明细，历史行没有就标「未知」）
+  const costData = usage.cost || {}
+  const dash = usage.dash || {}
+  const modelItems = Object.entries(usage.byModel || {})
+    .sort((a, b) => usageTokenTotal(b[1]) - usageTokenTotal(a[1]))
+    .slice(0, 8)
+    .map(([model, row], index) => ({
+      key: model,
+      label: displayModel(model),
+      ...row,
+      value: usageTokenTotal(row),
+      color: USAGE_COLORS[index % USAGE_COLORS.length],
+    }))
+  const groupCostMap = new Map(
+    Object.entries(costData.byGroup || {}).map(([key, value]) => [key.replace('||', '\u0001'), value]),
+  )
+  const groupItems = Object.entries(usage.byGroup || {})
+    .sort((a, b) => usageTokenTotal(b[1]) - usageTokenTotal(a[1]))
+    .slice(0, 8)
+    .map(([key, row], index) => {
+      const providerName = state.providers.find((p) => p.id === row.providerId)?.name || row.providerId
+      return {
+        key,
+        label: `${providerName} · ${row.group || t('未分组')}`,
+        ...row,
+        value: usageTokenTotal(row),
+        color: USAGE_COLORS[index % USAGE_COLORS.length],
+      }
+    })
+  const endpointItems = (dash.byEndpoint || [])
+    .slice(0, 8)
+    .map((row, index) => ({
+      ...row,
+      label: row.key || t('未知'),
+      value: usageTokenTotal(row),
+      color: USAGE_COLORS[index % USAGE_COLORS.length],
+    }))
+  const trendPoints = (dash.trend && dash.trend.length ? dash.trend : dayEntries.map(([day, row]) => ({ key: day, ...row })))
+  const costTotal = costData.total || {}
+  const costText = (value) => (value === null || value === undefined ? '—' : priceText(value))
+
   view.innerHTML = `
     ${seg}
     ${clearedNote}
-    <div class="stats" style="margin-top:16px">
-      <div class="stat"><div class="k">请求数</div><div class="v">${totals.requests}</div></div>
-      <div class="stat"><div class="k">输入 token</div><div class="v">${formatTokens(totals.input)}</div></div>
-      <div class="stat"><div class="k">缓存读</div><div class="v">${formatTokens(totals.cached)}</div></div>
-      <div class="stat"><div class="k">缓存写</div><div class="v">${formatTokens(totals.cacheCreation)}</div></div>
-      <div class="stat"><div class="k">输出 token</div><div class="v">${formatTokens(totals.output)}</div></div>
-      <div class="stat"><div class="k">命中率</div><div class="v">${pct(totals.cacheHitRate)}</div></div>
-      <div class="stat"><div class="k">平均首字</div><div class="v">${msText(totals.avgTtftMs)}</div></div>
-      <div class="stat" title="${esc(
-        totals.avgTps === null
-          ? t('老数据算不出准确速度：只有流式请求的耗时能分开算，新的流式请求进来后这里会有值。')
-          : '',
-      )}"><div class="k">生成速度</div><div class="v">${
-        totals.avgTps === null ? '—' : `${tpsText(totals.avgTps)}<small>tok/s</small>`
-      }</div></div>
-      <div class="stat" title="${esc(t('站方没服务好的次数（全部候选失败 / 断流）。客户端自己按 Esc 或到点取消不记在这里，见旁边那格。'))}"><div class="k">${t('错误')}</div><div class="v">${totals.errors || 0}</div></div>
-      <div class="stat" title="${esc(t('客户端自己断开的次数：没拿到完整结果，但不是站方的问题，所以不进「错误」也不进成功率。'))}"><div class="k">${t('客户端断开')}</div><div class="v">${totals.clientAborts || 0}</div></div>
+    <div class="usage-stats">
+      <div class="usage-stat-card">
+        <div class="usage-stat-icon">▤</div>
+        <div><div class="k">${t('总请求数')}</div><div class="v">${formatTokens(totals.requests || 0)}</div><div class="s">${t('所选范围内')}</div></div>
+      </div>
+      <div class="usage-stat-card">
+        <div class="usage-stat-icon">▦</div>
+        <div><div class="k">${t('总 Token')}</div><div class="v">${formatTokens(usageTokenTotal(totals))}</div>
+          <div class="s">${t('输入 {i} / 输出 {o} / 缓存 {c}', {
+            i: formatTokens(totals.input),
+            o: formatTokens(totals.output),
+            c: `${formatTokens(totals.cached)}（${pct(totals.cacheHitRate)}）`,
+          })}</div></div>
+      </div>
+      <div class="usage-stat-card">
+        <div class="usage-stat-icon">$</div>
+        <div><div class="k">${t('总消费')}</div><div class="v usage-cost">${costText(costTotal.actual)}</div>
+          <div class="s">${t('标准 {v}', { v: costText(costTotal.standard) })}</div></div>
+      </div>
+      <div class="usage-stat-card">
+        <div class="usage-stat-icon">◷</div>
+        <div><div class="k">${t('平均耗时')}</div><div class="v">${msText(totals.avgLatencyMs)}</div>
+          <div class="s">${t('首字 {t} · 平均 {s} tok/s', { t: msText(totals.avgTtftMs), s: totals.avgTps === null ? '—' : tpsText(totals.avgTps) })}</div></div>
+      </div>
     </div>
 
-    <h3 class="section-title">按天</h3>
-    <div class="card" style="padding:14px 16px 10px">
-      <div class="bars">${bars}</div>
-      <div class="hint" style="margin-top:8px">柱高按 token 总量，悬停看当天明细。</div>
+    <div class="usage-dash-grid">
+      ${usageDistCard({ title: t('模型分布'), items: modelItems, costOf: (item) => costData.byModel?.[item.key] })}
+      ${usageDistCard({ title: t('分组使用分布'), items: groupItems, costOf: (item) => groupCostMap.get(item.key) })}
+      ${usageDistCard({
+        title: t('端点分布'),
+        items: endpointItems,
+        costOf: (item) => ({ actual: item.costCny, standard: item.standardCny }),
+      })}
+      <div class="card usage-trend-card">
+        <div class="card-head">
+          <h3>${t('Token 使用趋势')}</h3>
+          <div class="usage-legend">
+            <span><i style="background:${USAGE_COLORS[1]}"></i>${t('输入')}</span>
+            <span><i style="background:${USAGE_COLORS[2]}"></i>${t('输出')}</span>
+            <span><i style="background:${USAGE_COLORS[3]}"></i>${t('缓存')}</span>
+            <span><i class="dash" style="background:${USAGE_COLORS[0]}"></i>${t('命中率')}</span>
+          </div>
+        </div>
+        ${usageTrendSvg(trendPoints)}
+      </div>
     </div>
 
-    <h3 class="section-title">按 Key</h3>
+    <h3 class="section-title">${t('按 Key')}</h3>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Key</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('缓存读')}</th><th class="num">${t('命中率')}</th><th class="num">${t('平均首字')}</th></tr></thead>
+        <thead><tr><th>Key</th><th class="num">${t('请求')}</th><th class="num">${t('输入')}</th><th class="num">${t('输出')}</th><th class="num" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('缓存读')}</th><th class="num">${t('命中率')}</th><th class="num">${t('平均首字')}</th></tr></thead>
         <tbody>${keyRows || emptyRow(7)}</tbody>
-      </table>
-    </div>
-
-    <h3 class="section-title">按模型</h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>模型</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('缓存读')}</th><th class="num">${t('命中率')}</th><th class="num">${t('平均首字')}</th></tr></thead>
-        <tbody>${modelRows || emptyRow(7)}</tbody>
-      </table>
-    </div>
-
-    <h3 class="section-title">按站点</h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>站点</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('缓存读')}</th><th class="num">${t('命中率')}</th><th class="num">${t('平均耗时')}</th></tr></thead>
-        <tbody>${providerRows || emptyRow(7)}</tbody>
       </table>
     </div>
 
@@ -11889,6 +12124,15 @@ function setTab(name) {
   if (name === 'usage') {
     renderUsage()
     translateDom($('#view-usage') || document.body)
+    // 首次进页 / 还没有费用与明细时补拉一次：state.usage 只有聚合，没有费用和端点
+    if (!usageData || !usageData.cost) {
+      void loadUsageData()
+        .then(() => {
+          renderUsage()
+          translateDom($('#view-usage') || document.body)
+        })
+        .catch(() => {})
+    }
   }
   if (name === 'protocol') {
     setProtocolViewMode(protocolViewMode, { resetStore: false })
@@ -12272,9 +12516,8 @@ document.addEventListener('click', async (event) => {
     if (days === usageRange && usageData && !wasCustom) return
     await withBusy(rangeBtn, async () => {
       usageCustom = null
-      const res = await api('GET', `/api/usage?days=${days}`)
-      usageData = res.usage
       usageRange = days
+      await loadUsageData(days)
       renderUsage()
       // renderUsage 内部不走 t()，英文界面下靠这层 DOM 翻译兜底
       translateDom($('#view-usage') || document.body)
@@ -12429,8 +12672,7 @@ if (chartSiteBtn) {
     await withBusy(actionButton, async () => {
       usageCustom = { from, to, open: true }
       try {
-        const res = await api('GET', `/api/usage?${usageRangeQuery()}`)
-        usageData = res.usage
+        await loadUsageData()
       } catch (error) {
         usageCustom = null
         throw error
@@ -14358,6 +14600,13 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'gwlog-filter-reset') {
+    for (const key of Object.keys(gwFilters)) gwFilters[key] = ''
+    filters.gwlog = ''
+    renderGateway()
+    return
+  }
+
   if (action === 'toggle-autorefresh') {
     setAutoRefresh(!autoRefresh)
     // 切换必须有提示：绿色=开着（每 15 秒一次），灰色=关了
@@ -15693,6 +15942,16 @@ document.addEventListener('input', (event) => {
       /* type=search 不支持选区，忽略 */
     }
   }
+})
+
+// 网关最近请求的下拉筛选：就地记条件并重画（输入框里的搜索词不动）
+document.addEventListener('change', (event) => {
+  const select = event.target.closest?.('[data-gwfilter]')
+  if (!select) return
+  const field = select.dataset.gwfilter
+  if (!(field in gwFilters)) return
+  gwFilters[field] = select.value
+  renderGateway()
 })
 
 document.addEventListener('change', async (event) => {
