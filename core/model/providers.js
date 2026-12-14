@@ -563,6 +563,28 @@ export async function tryBalanceWithKeys({ baseUrl, apiKeys = [], adminToken, us
  *
  * @returns {Promise<{groups:Array, models:Array, byGroup:Array, raw:any}>}
  */
+/**
+ * 拉渠道监控（Sub2API 的 /api/v1/channel-monitors）。
+ *
+ * 返回每条渠道的当前状态、7 天可用率、延迟、缓存命中率、平均输出速度
+ * 与最近 60 次探测时间线——和站点后台「渠道状态」页同一份数据。
+ * 令牌失效/接口不存在由调用方区分（error.status）。
+ */
+export async function fetchChannelMonitors({ baseUrl, adminToken, timeoutMs = 15000 }) {
+  const origin = originOf(baseUrl, { stripApiPrefix: true })
+  if (!origin) throw new Error(`站点地址无法解析：${baseUrl}`)
+  const payload = await requestJson(`${origin}/api/v1/channel-monitors`, {
+    apiKey: adminToken,
+    timeoutMs,
+  })
+  const items = Array.isArray(payload?.data?.items)
+    ? payload.data.items
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : []
+  return items
+}
+
 export async function fetchAvailableChannels({ baseUrl, adminToken, timeoutMs = 10000 }) {
   const origin = originOf(baseUrl, { stripApiPrefix: true })
   if (!origin) throw new Error(`站点地址无法解析：${baseUrl}`)

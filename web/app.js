@@ -2030,6 +2030,7 @@ function render() {
   renderProbes()
   renderGateway()
   renderUsage()
+  renderChannels()
   renderBenchmark()
   renderDiagnosis()
   renderDiagnostics()
@@ -9798,6 +9799,161 @@ function hitCell(rate) {
   return pctCell(rate)
 }
 
+// --------------------------------------------------------------- 渠道状态
+
+let channelsData = null
+let channelsLoading = false
+let channelsError = ''
+let channelsDays = 7
+let channelsProvider = ''
+let channelsQuery = ''
+
+const CHANNEL_STATUS = {
+  operational: { label: '正常', cls: 'ok' },
+  degraded: { label: '降级', cls: 'warn' },
+  error: { label: '错误', cls: 'danger' },
+  failed: { label: '失败', cls: 'danger' },
+  offline: { label: '离线', cls: 'danger' },
+  unknown: { label: '未知', cls: '' },
+}
+function channelStatusOf(status) {
+  return CHANNEL_STATUS[String(status || 'unknown').toLowerCase()] || { label: status, cls: '' }
+}
+/** 渠道接口给的是百分数（97.81），个别站给 0-1；两种都归一成带 % 的文本 */
+function channelPct(value) {
+  if (value === null || value === undefined) return '—'
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return `${(n <= 1 ? n * 100 : n).toFixed(1)}%`
+}
+function channelDisplayName(name) {
+  return String(name || '').replace(/^【[0-9]+(?:\.[0-9]+)?】/, '')
+}
+
+async function loadChannels({ force = false } = {}) {
+  if (channelsLoading) return
+  channelsLoading = true
+  renderChannels()
+  try {
+    const res = await api('GET', `/api/channels/status?days=${channelsDays}`)
+    channelsData = res
+    channelsError = ''
+  } catch (error) {
+    channelsData = null
+    channelsError = error.message || String(error)
+  } finally {
+    channelsLoading = false
+    renderChannels()
+    translateDom($('#view-channels') || document.body)
+  }
+}
+
+function renderChannels() {
+  const view = $('#view-channels')
+  if (!view) return
+  const data = channelsData
+  const providers = data?.providers || []
+  const q = channelsQuery.trim().toLowerCase()
+  const siteOpts = (state.providers || []).map((p) => ({ id: p.id, name: p.name }))
+  const filtered = providers
+    .filter((p) => !channelsProvider || p.providerId === channelsProvider)
+    .map((p) => ({
+      ...p,
+      items: (p.items || []).filter((item) => {
+        if (!q) return true
+        return [item.name, item.group, item.primaryModel, ...(item.extraModels || [])]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(q))
+      }),
+    }))
+  const allItems = filtered.flatMap((p) => p.items)
+  const healthy = allItems.filter((item) => channelStatusOf(item.status).cls === 'ok').length
+  const bad = allItems.filter((item) => channelStatusOf(item.status).cls === 'danger').length
+  const updated = data?.at ? fmtDateTime(data.at) : ''
+
+  const toolbar = `
+    <div class="card ch-toolbar-card">
+      <div class="ch-toolbar">
+        <label class="gwf-field"><span>${t('站点')}</span>
+          <select id="ch-provider">
+            <option value="">${t('全部站点')}</option>
+            ${siteOpts.map((p) => `<option value="${esc(p.id)}" ${channelsProvider === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="gwf-field"><span>${t('时间范围')}</span>
+          <select id="ch-days">
+            ${[7, 15, 30].map((d) => `<option value="${d}" ${channelsDays === d ? 'selected' : ''}>${t('近 {n} 天', { n: d })}</option>`).join('')}
+          </select>
+        </label>
+        <label class="gwf-field ch-search-field"><span>${t('搜索')}</span>
+          <input id="ch-search" class="search" type="search" placeholder="${t('搜分组 / 渠道 / 模型…')}" value="${esc(channelsQuery)}" />
+        </label>
+        <span class="grow"></span>
+        <div class="ch-toolbar-actions">
+          <span class="hint">${t('{ok} 正常 · {bad} 错误 · 共 {n} 条', { ok: healthy, bad, n: allItems.length })}${updated ? ` · ${t('更新于 {time}', { time: updated })}` : ''}</span>
+          <button class="ghost tiny with-icon" data-act="channels-refresh">${icon('refresh')}${t('刷新')}</button>
+        </div>
+      </div>
+    </div>`
+
+  const body = () => {
+    if (channelsLoading && !data) return `<div class="empty"><h3>${t('正在读取各站渠道状态…')}</h3><p>${t('需要站点后台令牌；第一次打开会逐站拉一次。')}</p></div>`
+    if (channelsError) return `<div class="empty"><h3>${t('读取失败')}</h3><p>${esc(channelsError)}</p><button class="primary" data-act="channels-refresh">${t('重试')}</button></div>`
+    if (!data) return ''
+    if (!filtered.some((p) => p.items.length || p.error)) return `<div class="empty"><h3>${t('没有匹配的渠道')}</h3></div>`
+    return filtered
+      .map((p) => {
+        if (!p.ok) {
+          return `<div class="card ch-site-block">
+            <div class="card-head"><h3>${esc(p.providerName)}</h3><span class="badge warn">${p.unavailable ? t('不支持') : t('读取失败')}</span></div>
+            <p class="hint" style="margin:0">${esc(p.error || '')}</p>
+          </div>`
+        }
+        const cards = p.items
+          .map((item) => {
+            const st = channelStatusOf(item.status)
+            const timeline = (item.timeline || [])
+              .map((point) => {
+                const ps = channelStatusOf(point.status)
+                const title = `${point.at ? fmtDateTime(point.at) : ''} · ${ps.label}${point.latencyMs === null ? '' : ` · ${point.latencyMs}ms`}`
+                return `<i class="ch-bar ${ps.cls}" title="${esc(title)}"></i>`
+              })
+              .join('')
+            const showRate = Number.isFinite(Number(item.rate)) && Number(item.rate) > 0
+            return `<div class="ch-card">
+              <div class="ch-head">
+                <span class="ch-status ${st.cls}">${st.label}</span>
+                <div class="ch-title">
+                  <b title="${esc(item.name)}">${esc(channelDisplayName(item.name))}</b>
+                  <div class="ch-sub">${item.group ? esc(item.group) : t('未标注分组')}</div>
+                </div>
+                ${showRate ? `<span class="ch-rate">×${Math.round(Number(item.rate) * 1e4) / 1e4}</span>` : ''}
+              </div>
+              <div class="ch-model mono">${esc(item.provider || '—')} · ${esc(item.primaryModel || '—')}${(item.extraModels || []).length ? ` <span class="badge">+${item.extraModels.length}</span>` : ''}</div>
+              <div class="ch-stats">
+                <div><span>${t('对话延迟')}</span><b>${item.latencyMs === null ? '—' : `${item.latencyMs} ms`}</b></div>
+                <div><span>${t('可用率 · 7 天')}</span><b>${channelPct(item.availability)}</b></div>
+                <div><span>${t('平均输出')}</span><b>${item.outputTps === null ? '—' : `${item.outputTps.toFixed(1)} tok/s`}</b></div>
+                <div><span>${t('缓存命中率')}</span><b>${channelPct(item.cacheHitRate)}</b></div>
+              </div>
+              <div class="ch-timeline-wrap">
+                <span class="ch-timeline-label">${t('近 60 次记录')}</span>
+                <div class="ch-timeline">${timeline || `<span class="hint">${t('还没有探测记录')}</span>`}</div>
+              </div>
+            </div>`
+          })
+          .join('')
+        return `<div class="ch-site-block">
+          <div class="ch-site-head"><b>${esc(p.providerName)}</b><span class="hint">${t('{n} 条渠道', { n: p.items.length })}</span></div>
+          <div class="ch-grid">${cards || `<div class="empty small"><p>${t('没有匹配的渠道')}</p></div>`}</div>
+        </div>`
+      })
+      .join('')
+  }
+
+  view.innerHTML = `${toolbar}${body()}`
+}
+
 function renderUsage() {
   const view = $('#view-usage')
   if (!view) return
@@ -11883,7 +12039,7 @@ const SIDEBAR_KEY = 'manageapi.sidebarCollapsed'
   }
 })()
 
-const TABS = ['overview', 'monitor', 'route', 'decision', 'priceboard', 'probes', 'protocol', 'gateway', 'usage', 'benchmark', 'diagnosis']
+const TABS = ['overview', 'monitor', 'route', 'decision', 'priceboard', 'probes', 'protocol', 'gateway', 'usage', 'channels', 'benchmark', 'diagnosis']
 
 /** 暂时隐藏但代码全部保留的 tab：恢复 = index.html 取消导航注释 + 从这里移除。
  *  隐藏视图的循环必须包含它们，否则切页时 #view-free 不会被动收起来。 */
@@ -11997,6 +12153,7 @@ const TAB_META = {
   protocol: { title: '协议探查', sub: '表面协议 · 真实协议 · 原生能力差异' },
   gateway: { title: '网关', sub: '一个入口接管全部流量' },
   usage: { title: '用量', sub: '按 Key / 模型 / 站点统计' },
+  channels: { title: '渠道状态', sub: '各站公布的渠道健康、近 60 次探测与缓存表现' },
   benchmark: { title: '基准价', sub: '倍率换算的参照物' },
   // 诊断系统 = 报错归因 + 异常诊断 + 一键体检 + 空回合守卫（同一件事的四个视角，
   // 不分两个侧边栏入口：它们是同一份台账的不同切面，分开了用户要在两页来回对）
@@ -12131,6 +12288,11 @@ function setTab(name) {
         })
         .catch(() => {})
     }
+  }
+  if (name === 'channels') {
+    if (!channelsData && !channelsLoading) void loadChannels()
+    renderChannels()
+    translateDom($('#view-channels') || document.body)
   }
   if (name === 'protocol') {
     setProtocolViewMode(protocolViewMode, { resetStore: false })
@@ -14591,6 +14753,11 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'channels-refresh') {
+    await withBusy(actionButton, () => loadChannels({ force: true }))
+    return
+  }
+
   if (action === 'gwlog-refresh') {
     await withBusy(actionButton, () => loadGatewayLog({ force: true }))
     if (gwLog.error) toast(`${t('载入失败')}：${gwLog.error}`, true)
@@ -15939,6 +16106,31 @@ document.addEventListener('input', (event) => {
     } catch {
       /* type=search 不支持选区，忽略 */
     }
+  }
+})
+
+// 渠道状态页：站点 / 时间范围切换、搜索
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'ch-provider') {
+    channelsProvider = event.target.value
+    renderChannels()
+    return
+  }
+  if (event.target.id === 'ch-days') {
+    channelsDays = Number(event.target.value) || 7
+    void loadChannels({ force: true })
+  }
+})
+document.addEventListener('input', (event) => {
+  if (event.target.id !== 'ch-search') return
+  channelsQuery = event.target.value
+  renderChannels()
+  translateDom($('#view-channels') || document.body)
+  const input = $('#ch-search')
+  if (input) {
+    input.focus()
+    const len = input.value.length
+    try { input.setSelectionRange(len, len) } catch { /* type=search */ }
   }
 })
 

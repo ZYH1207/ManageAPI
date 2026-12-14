@@ -3658,6 +3658,109 @@ route('POST', /^\/api\/fx\/refresh$/, async () => {
   return result
 })
 
+/**
+ * 渠道状态：把各站后台「渠道状态」的监控数据拉回来（只读）。
+ *
+ * 数据源是 Sub2API 的 /api/v1/channel-monitors：每条渠道的当前状态、
+ * 7 天可用率、对话延迟、缓存命中率、平均输出速度和最近 60 次探测时间线。
+ * 30 秒缓存，避免每次刷新都打一遍站点；站点自己约 60 秒才更新一轮。
+ */
+const channelStatusCache = new Map()
+const channelNum = (value) => (value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null)
+function normalizeChannelMonitor(item) {
+  const name = String(item?.name || '')
+  const rateMatch = name.match(/^【([0-9]+(?:\.[0-9]+)?)】/)
+  return {
+    id: item?.id ?? null,
+    name,
+    provider: item?.provider || null,
+    group: item?.group_name || '',
+    primaryModel: item?.primary_model || '',
+    status: item?.primary_status || 'unknown',
+    latencyMs: channelNum(item?.primary_latency_ms),
+    pingMs: channelNum(item?.primary_ping_latency_ms),
+    availability: channelNum(item?.availability_7d),
+    cacheHitRate: channelNum(item?.usage_metrics?.cache_hit_rate),
+    outputTps: channelNum(item?.usage_metrics?.average_output_tps),
+    windowHours: channelNum(item?.usage_metrics?.window_hours),
+    updatedAt: item?.usage_metrics?.updated_at || null,
+    enabled: item?.enabled !== false,
+    visibility: item?.visibility || '',
+    extraModels: Array.isArray(item?.extra_models)
+      ? item.extra_models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean)
+      : [],
+    timeline: (Array.isArray(item?.timeline) ? item.timeline : []).slice(-60).map((point) => ({
+      status: point?.status || 'unknown',
+      latencyMs: channelNum(point?.latency_ms),
+      pingMs: channelNum(point?.ping_latency_ms),
+      at: point?.checked_at || null,
+    })),
+    rate: rateMatch ? Number(rateMatch[1]) : null,
+  }
+}
+
+route('GET', /^\/api\/channels\/status$/, async (ctx) => {
+  const days = Math.min(Math.max(channelNum(ctx.query.get('days')) || 7, 1), 90)
+  const only = String(ctx.query.get('providerId') || '')
+  const db = await store.readDbCached()
+  const targets = db.providers.filter((p) => !p.paused && (!only || p.id === only))
+  const providersOut = []
+  await Promise.all(
+    targets.map(async (provider) => {
+      if (provider.kind !== 'sub2api') {
+        providersOut.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          kind: provider.kind,
+          ok: false,
+          unavailable: true,
+          error: '这个系别没有渠道监控接口（目前只有 Sub2API 有 /channel-monitors）',
+          items: [],
+        })
+        return
+      }
+      const cacheKey = `${provider.id}:${days}`
+      const cached = channelStatusCache.get(cacheKey)
+      if (cached && Date.now() - cached.at < 30_000) {
+        providersOut.push(cached.data)
+        return
+      }
+      try {
+        let token = await inv.ensureAdminToken(provider.id)
+        let items
+        try {
+          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
+        } catch (error) {
+          if (!/40[13]/.test(String(error?.message || ''))) throw error
+          const relogin = await inv.autoRelogin(provider.id)
+          if (!relogin.ok) throw error
+          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: relogin.token })
+        }
+        const data = {
+          providerId: provider.id,
+          providerName: provider.name,
+          kind: provider.kind,
+          ok: true,
+          items: items.map(normalizeChannelMonitor),
+        }
+        channelStatusCache.set(cacheKey, { at: Date.now(), data })
+        providersOut.push(data)
+      } catch (error) {
+        providersOut.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          kind: provider.kind,
+          ok: false,
+          error: String(error?.message || error),
+          items: [],
+        })
+      }
+    }),
+  )
+  providersOut.sort((a, b) => String(a.providerName).localeCompare(String(b.providerName)))
+  return { days, providers: providersOut, at: new Date().toISOString() }
+})
+
 route('GET', /^\/api\/monitor$/, async (ctx) => {
   const days = Math.min(Math.max(Number(ctx.query.get('days')) || 7, 1), 90)
   return monitorView(days)
