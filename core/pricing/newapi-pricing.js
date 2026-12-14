@@ -167,9 +167,10 @@ export async function fetchNewApiPricing({ baseUrl, timeoutMs = 15000 }) {
     if (!model) continue
     model.platform = vendorName.get(String(entry.vendor_id ?? '')) || null
     models.push(model)
-    // 分组维度：一个模型可能挂在多个分组里，界面按分组数模型/落价都要它
+    // 分组维度：一个模型可能挂在多个分组里，界面按分组数模型/落价都要它。
+    // rate 一起带上：站点定价要显示分组倍率和折后价
     for (const group of entry.enable_groups || []) {
-      if (typeof group === 'string' && group) byGroup.push({ ...model, group })
+      if (typeof group === 'string' && group) byGroup.push({ ...model, group, rate: num(ratioTable[group]) })
     }
   }
 

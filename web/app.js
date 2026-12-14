@@ -5428,13 +5428,6 @@ function siteCatalogView() {
     }
     // 站点标价的原样展示：数字收敛到 6 位小数，别把 0.7999999999999999 这种浮点尾巴带出来
     const num = (v) => (v === null || v === undefined ? '—' : String(Math.round(Number(v) * 1e6) / 1e6))
-    const priceOf = (m) => {
-      if (m.billingMode && m.billingMode !== 'token') return `${num(m.callPrice)} / 次`
-      const parts = [`入 ${num(m.inPrice)}`, `出 ${num(m.outPrice)}`]
-      if (m.cacheReadPrice !== null && m.cacheReadPrice !== undefined) parts.push(`缓读 ${num(m.cacheReadPrice)}`)
-      if (m.cacheWritePrice !== null && m.cacheWritePrice !== undefined) parts.push(`缓写 ${num(m.cacheWritePrice)}`)
-      return `${parts.join(' · ')} /M`
-    }
     // 平台和分组都用站点分组胶囊那套厂牌颜色，不再是整片白
     const platformChip = (platform) => {
       const key = String(platform || '').toLowerCase()
@@ -5463,19 +5456,63 @@ function siteCatalogView() {
           })
           .map(([group, list]) => {
             const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
+            const mult = rate === null ? 1 : rate
             const groupOpen = siteCatalog.openGroup === `${platform}::${group}`
-            const items = list
+            const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
+            const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
+            const cacheCell = (read, write, paid) => {
+              if (read === null || read === undefined) {
+                if (write === null || write === undefined) return '<td class="catalog-cache'+(paid?' catalog-paid':'')+'">—</td>'
+              }
+              const lines = []
+              if (write !== null && write !== undefined) lines.push(`写 ${paid ? paidPrice(write) : num(write)}`)
+              if (read !== null && read !== undefined) lines.push(`读 ${paid ? paidPrice(read) : num(read)}`)
+              return `<td class="catalog-cache${paid ? ' catalog-paid' : ''}">${lines.join('<br>')}</td>`
+            }
+            const rows = list
               .slice()
               .sort((a, b) => String(a.name).localeCompare(String(b.name)))
-              .map((m) => `<div class="rate-model catalog-model"><span class="mono catalog-model-name">${esc(m.name)}</span><span class="grow"></span><span class="catalog-price">${esc(priceOf(m))}</span></div>`)
+              .map((m) => {
+                const perCall = Boolean(m.billingMode && m.billingMode !== 'token')
+                const modelCell = `<td class="mono catalog-model-name">${esc(m.name)}${perCall ? ' <span class="badge">按次</span>' : ''}</td>`
+                if (perCall) {
+                  return `<tr>${modelCell}
+                    <td class="num catalog-paid">${esc(num(m.callPrice))} / 次</td><td class="num catalog-paid">—</td><td class="catalog-cache catalog-paid">—</td>
+                    <td class="num">—</td><td class="num">—</td><td class="catalog-cache">—</td>
+                    <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
+                }
+                return `<tr>${modelCell}
+                  <td class="num catalog-paid">${paidPrice(m.inPrice)}</td>
+                  <td class="num catalog-paid">${paidPrice(m.outPrice)}</td>
+                  ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, true)}
+                  <td class="num">${officialPrice(m.inPrice)}</td>
+                  <td class="num">${officialPrice(m.outPrice)}</td>
+                  ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, false)}
+                  <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
+              })
               .join('')
+            const tableHtml = `<div class="catalog-table-wrap"><table class="catalog-price-table">
+              <thead>
+                <tr>
+                  <th rowspan="2">${t('模型')}</th>
+                  <th colspan="3" class="catalog-paid-head">${t('实付价格（折后）$/1M token')}</th>
+                  <th colspan="3">${t('官方价格 $/1M token')}</th>
+                  <th rowspan="2">${t('折扣倍率')}</th>
+                </tr>
+                <tr>
+                  <th class="num catalog-paid-head">${t('输入')}</th><th class="num catalog-paid-head">${t('输出')}</th><th class="num catalog-paid-head">${t('缓存')}</th>
+                  <th class="num">${t('输入')}</th><th class="num">${t('输出')}</th><th class="num">${t('缓存')}</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table></div>`
             return `<div class="catalog-group">
               <button type="button" class="catalog-group-head" data-act="catalog-toggle-group" data-platform="${esc(platform)}" data-group="${esc(group)}">
-                <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv">×${Math.round(rate * 1e4) / 1e4}</span>`}
+                <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
                 <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
                 <span class="pb-caret">${groupOpen ? '▾' : '▸'}</span>
               </button>
-              ${groupOpen ? `<div class="rate-models">${items}</div>` : ''}
+              ${groupOpen ? tableHtml : ''}
             </div>`
           })
           .join('')
@@ -5509,8 +5546,7 @@ function siteCatalogView() {
       : t('站点公布的分组与单价'),
     models: [],
     customBody: `
-      <div class="gs-meta">
-        <span class="hint">${t('只读：按站点公布的价目表展示，平台 → 分组 → 模型；价格单位是站点标价 / 百万 token（缓读/缓写同），按次模型标 / 次。')}</span>
+      <div class="gs-meta catalog-toolbar">
         <span class="grow"></span>
         <button class="ghost tiny" data-act="catalog-reload">${t('重新读取')}</button>
       </div>
@@ -5801,7 +5837,10 @@ function paintGroupModels() {
 
   // 定价清单四列（模型/三数字/币种单位/操作），默认 520px 装不下；其余清单维持窄面板
   const panel = sheet.querySelector('.modal-panel')
-  if (panel) panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck', 'catalog'].includes(modelsSheet.kind))
+  if (panel) {
+    panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck', 'catalog'].includes(modelsSheet.kind))
+    panel.classList.toggle('gs-panel-catalog', modelsSheet.kind === 'catalog')
+  }
 
   const provider = (state.providers || []).find((p) => p.id === modelsSheet.providerId)
   const view =

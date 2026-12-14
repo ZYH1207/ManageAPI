@@ -383,6 +383,8 @@ input:focus, select:focus {
 .gs-panel { width: min(520px, calc(100vw - 40px)); max-height: min(680px, calc(100vh - 80px)); }
 /* 定价清单四列装得下就行，不贪宽：模型名+分组胶囊 / 三数字 / 币种 / 标为免费 */
 .gs-panel.gs-panel-wide { width: min(660px, calc(100vw - 40px)); }
+/* 站点定价：照中转站模型广场的宽表排（模型 / 实付 / 官方 / 倍率），需要更宽 */
+.gs-panel.gs-panel-catalog { width: min(1000px, calc(100vw - 40px)); }
 /* 详细用量：逐请求的多列明细，沿用同一套弹窗语言但放得更宽；列多时横向滚动 */
 .ud-panel { width: min(1120px, calc(100vw - 40px)); max-height: min(760px, calc(100vh - 60px)); }
 .gw-model-panel { width: min(760px, calc(100vw - 32px)); max-height: min(820px, calc(100vh - 40px)); display: flex; flex-direction: column; }
@@ -456,6 +458,23 @@ input:focus, select:focus {
 .catalog-model { align-items: flex-start; gap: 10px; }
 .catalog-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-price { flex: none; margin-left: auto; text-align: right; color: var(--faint); font-size: 11px; line-height: 1.6; }
+/* 站点定价展开后的宽表：实付列用主色浅底，和官方价一栏分得开 */
+.catalog-toolbar { margin-bottom: 2px; justify-content: flex-end; }
+.catalog-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; margin: 6px 0 4px; }
+.catalog-price-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+.catalog-price-table th {
+  padding: 6px 8px; text-align: left; font-weight: 500; color: var(--muted);
+  background: var(--surface-2); border-bottom: 1px solid var(--divider); white-space: nowrap;
+}
+.catalog-price-table th.num, .catalog-price-table td.num { text-align: right; }
+.catalog-price-table td { padding: 6px 8px; border-bottom: 1px dashed var(--divider); vertical-align: top; }
+.catalog-price-table tbody tr:last-child td { border-bottom: none; }
+.catalog-price-table .catalog-paid { background: var(--accent-soft); }
+.catalog-price-table th.catalog-paid-head { color: var(--accent); background: var(--accent-soft); }
+.catalog-cache { font-size: 11px; line-height: 1.45; color: var(--muted); white-space: nowrap; }
+.catalog-price-table .catalog-paid.catalog-cache { color: var(--accent); }
+.catalog-rate-chip { color: var(--accent); font-weight: 600; }
+.catalog-rate { color: var(--faint); }
 .catalog-group { margin-top: 8px; }
 .catalog-group-head {
   display: flex; align-items: center; gap: 8px; width: 100%;

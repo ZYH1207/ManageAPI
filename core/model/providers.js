@@ -1200,6 +1200,8 @@ export async function fetchProviderPricing({ baseUrl, adminToken, kind, timeoutM
       name: m.name,
       // 站点的平台分类：广场的 groups 上带着，透传到 (分组, 模型) 行
       platform: m.platform ?? null,
+      // 分组倍率：站点定价表要同时显示「官方原价 / 折后实付」
+      rate: m.rateMultiplier ?? null,
       // 和 channels 保持同一语义：这里给「原价」（未乘倍率），倍率由调用方按分组套。
       // 按次/按张计费的模型没有 token 单价，别硬塞一个数字进去
       inPrice: m.billingMode === 'token' ? m.baseIn : null,
