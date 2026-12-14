@@ -479,7 +479,7 @@ input:focus, select:focus {
 .catalog-group-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
   font: inherit; font-size: 12px; color: var(--muted);
-  padding: 3px 0; background: none; border: 0; cursor: pointer; text-align: left;
+  padding: 3px 0; background: none; border: 0; cursor: default; text-align: left;
 }
 .catalog-group-head:hover { color: var(--text); }
 .catalog-group-head b { color: var(--text); font-weight: 500; }

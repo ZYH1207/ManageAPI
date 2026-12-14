@@ -5458,7 +5458,6 @@ function siteCatalogView() {
           .map(([group, list]) => {
             const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
             const mult = rate === null ? 1 : rate
-            const groupOpen = siteCatalog.openGroup === `${platform}::${group}`
             const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
             const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
             const cacheCell = (read, write, paid) => {
@@ -5508,12 +5507,11 @@ function siteCatalogView() {
               <tbody>${rows}</tbody>
             </table></div>`
             return `<div class="catalog-group">
-              <button type="button" class="catalog-group-head" data-act="catalog-toggle-group" data-platform="${esc(platform)}" data-group="${esc(group)}">
+              <div class="catalog-group-head">
                 <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
                 <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
-                <span class="pb-caret">${groupOpen ? '▾' : '▸'}</span>
-              </button>
-              ${groupOpen ? tableHtml : ''}
+              </div>
+              ${tableHtml}
             </div>`
           })
           .join('')
