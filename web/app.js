@@ -5177,6 +5177,9 @@ async function loadPricingOffers(providerId) {
 
 function openPricingSheet(providerId, filter = 'all') {
   pricingOffers = { providerId, offers: null, loading: true, error: '' }
+  // 定价页里自带价格校验：换站点必须丢掉上一个站点的预览，否则会拿旧目标去跑
+  calibPreview = null
+  calibJudged = []
   openModelsSheet({ kind: 'pricing', providerId, filter, q: '' })
   void loadPricingOffers(providerId)
 }
@@ -5744,7 +5747,26 @@ function pricingSheetView() {
       total: all.length,
     })}`,
     models,
-    customBody: all.length === 0 ? empty : `${head}${models.length ? table : empty}`,
+    customBody:
+      all.length === 0
+        ? empty
+        : `${head}${models.length ? table : empty}
+          <details class="pricing-verify" open>
+            <summary>${t('价格校验：发一次最小请求，核对实际扣费')}</summary>
+            <div class="pricing-verify-body">
+              <select id="calib-target-provider" hidden>
+                <option value="${esc(providerId)}" selected>${esc(provider.name)}</option>
+              </select>
+              <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" style="width:190px" />
+              <label class="hint" style="display:flex;align-items:center;gap:5px;margin:0">
+                <input type="checkbox" id="calib-only-drifted" />
+                ${t('只校验已有预警的')}
+              </label>
+              <button id="btn-calib-preview" class="ghost tiny">${t('预览目标与花费')}</button>
+              <button id="btn-calib-run" class="ghost tiny" disabled>${t('开始校验')}</button>
+            </div>
+            <div id="calib-report" style="margin-top:8px"></div>
+          </details>`,
   }
 }
 
@@ -10859,7 +10881,7 @@ let benchShowAll = false
  *   3. 判定 —— 校准后自动同步账单，再比对。
  *
  * 为什么不合成一步：站点导进来可能几百个模型，一键跑掉就是几百次上游请求。
- * 用户明确要求手动控制，所以「预览」这一步是硬门槛，未预览时「开始校准」是禁用的。
+ * 用户明确要求手动控制，所以「预览」这一步是硬门槛，未预览时「开始校验」是禁用的。
  */
 let calibPreview = null
 /** 上一轮校准的判定结果，供「一键修复」复用（不重新发请求） */
@@ -10901,7 +10923,7 @@ async function calibPreviewRun() {
       <tr><td>${esc(x.providerName || '—')}</td><td class="mono">${esc(x.group || '—')}</td><td class="mono">${esc(x.upstreamName || '')}</td></tr>`).join('')
     renderCalibReport(`
       <div class="hint" style="margin-bottom:8px">
-        ${t('将校准 <b>{n}</b> 个供给，预估花费 <b>¥{cost}</b>（每个约 ¥{per}）。确认后点「开始校准」。', {
+        ${t('将校验 <b>{n}</b> 个供给，预估花费 <b>¥{cost}</b>（每个约 ¥{per}）。确认后点「开始校验」。', {
           n: c.count ?? 0,
           cost: Number(c.estimateCny ?? 0).toFixed(4),
           per: Number(c.perItemCny ?? 0).toFixed(6),
@@ -10992,7 +11014,7 @@ async function calibRun() {
   if (!calibPreview || !(calibPreview.cost?.count > 0)) return
   const btn = $('#btn-calib-run')
   if (btn) { btn.disabled = true; btn.textContent = t('校准中…') }
-  renderCalibReport(`<div class="hint">${t('正在校准 {n} 个供给，每个发一次请求后会自动同步该站账单…', { n: calibPreview.cost.count })}</div>`)
+  renderCalibReport(`<div class="hint">${t('正在校验 {n} 个供给，每个发一次请求后会自动同步该站账单…', { n: calibPreview.cost.count })}</div>`)
   try {
     const payload = calibTargetsPayload()
     const run = await api('POST', '/api/price-calibrate/run', { ...payload, settleMs: 0 })
@@ -11014,7 +11036,6 @@ async function calibRun() {
         <td class="num">${r.listPrice != null ? priceText(r.listPrice) : '—'}</td>
         <td class="num">${r.diffPct != null ? `${r.diffPct}%` : '—'}</td>
         <td>${calibVerdictBadge(r.verdict)}</td>
-        <td>${r.suggestedPrice != null ? `<button class="ghost tiny" data-act="calib-apply" data-offer="${esc(r.offerId)}" data-price="${esc(r.suggestedPrice)}" data-key="${esc(r.upstreamName || '')}">${t('用 {p} 覆盖标价', { p: priceText(r.suggestedPrice) })}</button>` : ''}</td>
       </tr>`).join('')
     const bad = judged.filter((r) => r.verdict === 'mismatch' || r.verdict === 'currency').length
     const synced = Object.entries(run.ledgerSynced || {}).filter(([, v]) => v.ok).length
@@ -11022,24 +11043,21 @@ async function calibRun() {
     calibJudged = judged
     renderCalibReport(`
       <div class="hint" style="margin-bottom:8px">
-        ${t('校准完成：{ok}/{n} 成功，账单同步 {s} 个站点，{bad} 个有问题。花费约 ¥{cost}。', {
+        ${t('校验完成：{ok}/{n} 成功，账单同步 {s} 个站点，{bad} 个有问题。花费约 ¥{cost}。', {
           ok: okResults.length, n: results.length, s: synced, bad,
           cost: Number(run.cost?.estimateCny ?? 0).toFixed(4),
         })}
       </div>
-      ${bad > 0 ? `<div style="margin-bottom:8px">
-        <button id="btn-calib-fix" class="ghost">${t('修复这 {n} 个问题（先看计划）', { n: bad })}</button>
-        <span class="hint" style="margin-left:8px">${t('只改有问题的，一致的不动')}</span>
-      </div>` : ''}
+      ${bad > 0 ? `<div class="hint" style="margin-bottom:8px">${t('{n} 个不一致。请在上方定价表里手动改，或用「以站点价同步」更新。', { n: bad })}</div>` : ''}
       ${rows ? `<table class="table-wrap"><thead><tr>
         <th>${t('站点')}</th><th>${t('分组')}</th><th>${t('模型')}</th>
-        <th>${t('标价')}</th><th>${t('偏差')}</th><th>${t('结论')}</th><th></th>
+        <th>${t('标价')}</th><th>${t('偏差')}</th><th>${t('结论')}</th>
       </tr></thead><tbody>${rows}</tbody></table>` : ''}
     `)
   } catch (error) {
     renderCalibReport(`<div class="banner danger">${esc(error.message || String(error))}</div>`)
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = t('开始校准') }
+    if (btn) { btn.disabled = false; btn.textContent = t('开始校验') }
   }
 }
 
@@ -11203,24 +11221,6 @@ function renderBenchmark() {
       </div>
       <div id="calib-result"></div>
 
-      <div class="gate-title" style="margin-top:14px">${t('价格校准')}${qHint(
-        t('给选中的供给各发一次最小请求，用站点账单反推单价，再和这里的标价比对。用来发现「页面标价」与「实际扣费」不一致，或币种标错（RUSD/CNY）。手动触发，不会自动跑。'),
-        t('价格校准：手动触发，挨个发最小请求核对单价'),
-      )}</div>
-      <div class="inline-form" style="border-top:none;margin:0;padding-top:0;flex-wrap:wrap;gap:8px">
-        <select id="calib-target-provider" style="max-width:180px">
-          <option value="">${t('全部站点')}</option>
-          ${state.providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
-        </select>
-        <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" style="width:200px" />
-        <label class="hint" style="display:flex;align-items:center;gap:5px;margin:0">
-          <input type="checkbox" id="calib-only-drifted" />
-          ${t('只校准已有预警的')}
-        </label>
-        <button id="btn-calib-preview" class="ghost">${t('预览目标与花费')}</button>
-        <button id="btn-calib-run" disabled>${t('开始校准')}</button>
-      </div>
-      <div id="calib-report" style="margin-top:10px"></div>
     </div>
     <div class="card" id="bench-official-card">
       <h3>${t('模型厂商官方价（原厂价）')}${qHint(

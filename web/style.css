@@ -5344,3 +5344,13 @@ body.prov-dragging .drop-zone { display: flex; }
 .catalog-search-row .search { max-width: 340px; }
 .catalog-section-title { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-size: 13px; }
 .catalog-section-title .hint { margin: 0; }
+
+/* 定价弹窗里的价格校验（从基准价页搬过来，只看本页的供给） */
+.pricing-verify { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.pricing-verify summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.pricing-verify-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.pricing-verify-body .hint { margin: 0; }
+.pricing-verify-body .search { flex: 1 1 200px; min-width: 180px; }
+.pricing-verify-body label.hint { white-space: nowrap; }
+.pricing-verify-body button { white-space: nowrap; }
+#calib-report { width: 100%; }
