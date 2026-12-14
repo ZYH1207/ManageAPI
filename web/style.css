@@ -5354,3 +5354,6 @@ body.prov-dragging .drop-zone { display: flex; }
 .pricing-verify-body label.hint { white-space: nowrap; }
 .pricing-verify-body button { white-space: nowrap; }
 #calib-report { width: 100%; }
+.pricing-sheet-topbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.pricing-sheet-topbar .gs-seg { margin-bottom: 0; }
+.pricing-sheet-topbar [data-act="pricing-verify-open"] { white-space: nowrap; flex: none; }

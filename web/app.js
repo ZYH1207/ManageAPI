@@ -5726,32 +5726,8 @@ function pricingSheetView() {
       ${modelSel}
       <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:160px" />
     </div>`
-  const empty = `<div class="empty small"><p>${
-    all.length === 0 ? t('这个站还没有同步过模型。') : t('没有匹配的模型。')
-  }</p>${
-    all.length === 0 ? `<p class="hint">${t('点「一键同步」拉一次模型列表，再回来定价。')}</p>` : ''
-  }</div>`
-  const table = `<div class="table-wrap"><table class="pricing-table ps-table">
-      <thead><tr><th>${t('模型')}</th><th class="num">${t('输入 / 输出 / 倍率')}</th><th>${t('币种')}</th><th></th></tr></thead>
-      <tbody>${models.map(pricingSheetRowHtml).join('')}</tbody>
-    </table></div>`
-  return {
-    title: t('定价'),
-    seg: `<div class="seg gs-seg">${segBtn('all', t('全部'), all.length)}${segBtn(
-      'unpriced',
-      t('未定价'),
-      unpriced.length,
-    )}${segBtn('priced', t('已定价'), priced.length)}</div>`,
-    meta: `${t('{n} 个模型', { n: models.length })} · ${t('已定价 {priced} / {total}', {
-      priced: priced.length,
-      total: all.length,
-    })}`,
-    models,
-    customBody:
-      all.length === 0
-        ? empty
-        : `${head}${models.length ? table : empty}
-          <details class="pricing-verify" open>
+  const verifyBlock = `
+          <details class="pricing-verify">
             <summary>${t('价格校验：发一次最小请求，核对实际扣费')}</summary>
             <div class="pricing-verify-body">
               <select id="calib-target-provider" hidden>
@@ -5766,7 +5742,36 @@ function pricingSheetView() {
               <button id="btn-calib-run" class="ghost tiny" disabled>${t('开始校验')}</button>
             </div>
             <div id="calib-report" style="margin-top:8px"></div>
-          </details>`,
+          </details>`
+  const empty = `<div class="empty small"><p>${
+    all.length === 0 ? t('这个站还没有同步过模型。') : t('没有匹配的模型。')
+  }</p>${
+    all.length === 0 ? `<p class="hint">${t('点「一键同步」拉一次模型列表，再回来定价。')}</p>` : ''
+  }</div>`
+  const table = `<div class="table-wrap"><table class="pricing-table ps-table">
+      <thead><tr><th>${t('模型')}</th><th class="num">${t('输入 / 输出 / 倍率')}</th><th>${t('币种')}</th><th></th></tr></thead>
+      <tbody>${models.map(pricingSheetRowHtml).join('')}</tbody>
+    </table></div>`
+  return {
+    title: t('定价'),
+    seg: `<div class="pricing-sheet-topbar">
+      <div class="seg gs-seg">${segBtn('all', t('全部'), all.length)}${segBtn(
+        'unpriced',
+        t('未定价'),
+        unpriced.length,
+      )}${segBtn('priced', t('已定价'), priced.length)}</div>
+      <span class="grow"></span>
+      <button type="button" class="ghost tiny" data-act="pricing-verify-open">${t('价格校验')}</button>
+    </div>`,
+    meta: `${t('{n} 个模型', { n: models.length })} · ${t('已定价 {priced} / {total}', {
+      priced: priced.length,
+      total: all.length,
+    })}`,
+    models,
+    customBody:
+      all.length === 0
+        ? empty
+        : `${head}${verifyBlock}${models.length ? table : empty}`,
   }
 }
 
@@ -13116,6 +13121,15 @@ if (chartSiteBtn) {
     const target = actionButton.dataset.provider || providerId
     if (!target) return
     openPricingSheet(target, 'all')
+    return
+  }
+
+  if (action === 'pricing-verify-open') {
+    const el = document.querySelector('.pricing-verify')
+    if (el) {
+      el.open = true
+      el.scrollIntoView({ block: 'nearest' })
+    }
     return
   }
 
