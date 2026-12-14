@@ -5375,6 +5375,14 @@ function rateCheckView() {
  * 本地缓存 7 天，打开先用缓存，点「重新读取」才强制刷新。
  */
 let siteCatalog = { providerId: '', data: null, error: '', loading: false, openPlatform: '', openGroup: '', initialized: false }
+/**
+ * 站点定价页的批量建 Key 选择：按分组名记住，换平台不清空。
+ * 这里只存「选了哪些组」，不存站点 Key 原文——Key 只在创建响应里出现一次。
+ */
+const siteCatalogKeySelection = new Set()
+/** 后台分组 id / 已建 Key 数：来自 key-groups，决定哪些分组能勾 */
+let siteCatalogKeyGroups = { providerId: '', groups: [], error: '', loading: false }
+
 const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
 function siteCatalogCacheKey(providerId) {
   // v3：价目表开始带分组倍率（rate）与宽表字段；v2 缓存里没有 rate，
@@ -5418,6 +5426,20 @@ async function loadSiteCatalog(providerId, { force = false } = {}) {
     }
   }
   siteCatalog.loading = false
+  paintGroupModels()
+}
+
+async function loadSiteCatalogKeyGroups(providerId) {
+  siteCatalogKeyGroups = { providerId, groups: [], error: '', loading: true }
+  paintGroupModels()
+  try {
+    const data = await api('GET', `/api/providers/${providerId}/key-groups`)
+    if (siteCatalogKeyGroups.providerId !== providerId) return
+    siteCatalogKeyGroups = { providerId, groups: data.groups || [], error: '', loading: false }
+  } catch (error) {
+    if (siteCatalogKeyGroups.providerId !== providerId) return
+    siteCatalogKeyGroups = { providerId, groups: [], error: error.message || String(error), loading: false }
+  }
   paintGroupModels()
 }
 
@@ -5553,8 +5575,19 @@ function siteCatalogView() {
     const platformChips = platformEntries
       .map(([platform, b]) => `<button type="button" class="group-chip catalog-pick-chip ${platformChip(platform)}${platform === selectedPlatform ? ' is-on' : ''}" data-act="catalog-pick-platform" data-platform="${esc(platform)}">${esc(platform)} <span class="catalog-chip-count">${b.modelCount}</span></button>`)
       .join('')
+    const keyGroupInfo = new Map(
+      (siteCatalogKeyGroups.groups || []).map((g) => [String(g.name || ''), g]),
+    )
     const groupChips = groupEntries
-      .map(([group, list]) => `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}" data-act="catalog-pick-group" data-group="${esc(group)}">${esc(group)} <span class="catalog-chip-count">${list.length}</span></button>`)
+      .map(([group, list]) => {
+        const info = keyGroupInfo.get(group)
+        const selectable = info ? info.selectable : false
+        const checked = selectable && siteCatalogKeySelection.has(group)
+        const stat = info && info.existingKeys > 0
+          ? `<span class="catalog-chip-count" title="${t('这个分组已经有 {n} 把 Key', { n: info.existingKeys })}">已有 ${info.existingKeys}</span>`
+          : `<span class="catalog-chip-count">${list.length}</span>`
+        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" ${selectable ? '' : `disabled title="${esc(t('这个分组已有 Key，或后台分组表里找不到对应 id'))}"`}>${checked ? '☑' : '☐'} ${esc(group)} ${stat}</button>`
+      })
       .join('')
     const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list)).join('')
     return `
@@ -5595,7 +5628,13 @@ function siteCatalogView() {
     models: [],
     customBody: `
       <div class="gs-meta catalog-toolbar">
+        <span class="hint">${siteCatalogKeyGroups.loading
+          ? t('正在读后台分组与令牌列表…')
+          : siteCatalogKeyGroups.error
+            ? t('后台 Key 状态读取失败：{err}', { err: siteCatalogKeyGroups.error })
+            : t('勾选分组后创建 Key（一组一把）：已选 {n} 个', { n: siteCatalogKeySelection.size })}</span>
         <span class="grow"></span>
+        <button class="ghost tiny" data-act="catalog-create-selected-keys" ${siteCatalogKeySelection.size ? '' : 'disabled'}>${t('创建所选分组的 Key')}</button>
         <button class="ghost tiny" data-act="catalog-reload">${t('重新读取')}</button>
       </div>
       ${body}`,
@@ -13225,13 +13264,54 @@ if (chartSiteBtn) {
     const providerId = actionButton.dataset.provider
     if (!providerId) return
     siteCatalog = { providerId, data: null, error: '', loading: true, openPlatform: '', openGroup: '', initialized: false }
+    siteCatalogKeySelection.clear()
     openModelsSheet({ kind: 'catalog', providerId })
-    await loadSiteCatalog(providerId)
+    await Promise.all([loadSiteCatalog(providerId), loadSiteCatalogKeyGroups(providerId)])
     return
   }
 
   if (action === 'catalog-reload') {
-    if (siteCatalog.providerId) await loadSiteCatalog(siteCatalog.providerId, { force: true })
+    if (siteCatalog.providerId) {
+      await Promise.all([
+        loadSiteCatalog(siteCatalog.providerId, { force: true }),
+        loadSiteCatalogKeyGroups(siteCatalog.providerId),
+      ])
+    }
+    return
+  }
+
+  if (action === 'catalog-pick-group-key') {
+    const providerId = siteCatalog.providerId
+    const name = actionButton.dataset.group || ''
+    const info = (siteCatalogKeyGroups.groups || []).find((g) => g.name === name)
+    if (!providerId || !name || !info?.selectable) return
+    if (siteCatalogKeySelection.has(name)) siteCatalogKeySelection.delete(name)
+    else siteCatalogKeySelection.add(name)
+    paintGroupModels()
+    return
+  }
+
+  if (action === 'catalog-create-selected-keys') {
+    const providerId = siteCatalog.providerId
+    if (!providerId || siteCatalogKeySelection.size === 0) return
+    if (!confirm(t('按所选分组在站点后台创建 Key？一组一把，建好后自动导入到本地；已有 Key 的分组会跳过。'))) return
+    await withBusy(actionButton, async () => {
+      try {
+        const groups = [...siteCatalogKeySelection].map((name) => ({
+          name,
+          groupIds: (siteCatalogKeyGroups.groups.find((g) => g.name === name)?.groupIds) || [],
+        }))
+        const result = await api('POST', `/api/providers/${providerId}/create-group-keys`, { groups, concurrency: 2 })
+        state = result && result.providers ? result : await api('GET', '/api/state')
+        const r = result?.bulkKeyResult || {}
+        siteCatalogKeySelection.clear()
+        await Promise.all([loadSiteCatalog(providerId, { force: true }), loadSiteCatalogKeyGroups(providerId)])
+        render()
+        toast(t('已建 {created} 把，失败 {failed} 把', { created: r.created || 0, failed: r.failed || 0 }), Boolean(r.failed))
+      } catch (error) {
+        toast(error.message || String(error), true)
+      }
+    })
     return
   }
 
@@ -13800,6 +13880,13 @@ if (chartSiteBtn) {
     if (bal?.ok === true) parts.push(`余额 ${bal.remaining ?? '已更新'}`)
     if (grp?.ok === true && grp.matched > 0) parts.push(`${grp.matched} 个分组`)
     if (keyImport?.imported > 0) parts.push(t('新导入 {count} 把密钥', { count: keyImport.imported }))
+    const reconciled = syncResult?.sync?.keyReconcile
+    if (reconciled?.deletedCredentials?.length > 0) {
+      parts.push(t('清掉 {count} 把失效密钥', { count: reconciled.deletedCredentials.length }))
+    }
+    if (reconciled?.keptManual?.length > 0) {
+      failed.push(t('{count} 把密钥分组是手选的，未自动清理', { count: reconciled.keptManual.length }))
+    }
     const doneMsg = failed.length
       ? `部分完成：${failed.join('；')}`
       : (parts.length ? `已同步：${parts.join(' · ')}` : '已同步')
