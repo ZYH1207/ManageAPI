@@ -5357,3 +5357,43 @@ body.prov-dragging .drop-zone { display: flex; }
 .pricing-sheet-topbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .pricing-sheet-topbar .gs-seg { margin-bottom: 0; }
 .pricing-sheet-topbar [data-act="pricing-verify-open"] { white-space: nowrap; flex: none; }
+
+/* 定价弹窗：三页签 + 宽松布局（类 Codex 的干净面板） */
+.gs-panel.gs-panel-pricing { width: min(980px, calc(100vw - 40px)); }
+.gs-panel-pricing .gs-body { padding: 20px 24px 24px; }
+.pricing-tabs {
+  display: flex; gap: 4px; width: max-content; max-width: 100%;
+  padding: 4px; margin-bottom: 16px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+}
+.pricing-tabs button {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 7px 16px; border-radius: 9px; font-size: 13px; cursor: pointer;
+  white-space: nowrap;
+}
+.pricing-tabs button:hover { color: var(--text); }
+.pricing-tabs button.active {
+  background: var(--surface); color: var(--text); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.pricing-filterbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.pricing-filterbar .pricing-filter-seg { margin: 0; }
+.pricing-filterbar select, .pricing-filterbar .search { height: 36px; }
+.pricing-tool {
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface-2); padding: 20px 22px;
+}
+.pricing-tool-head { margin-bottom: 16px; }
+.pricing-tool-head h4 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.pricing-tool-head .hint { margin: 0; max-width: 760px; line-height: 1.65; }
+.pricing-tool-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pricing-tool-row .search { flex: 1 1 220px; height: 36px; }
+.pricing-tool-row select { height: 36px; }
+.pricing-tool-row .pricing-check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin: 0; }
+.pricing-tool-result { margin-top: 14px; }
+.pricing-tool-result:empty { display: none; }
+.pricing-table.ps-table { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.gs-panel-pricing .ps-table th { font-size: 12px; }
+.gs-panel-pricing .ps-table td { padding-top: 10px; padding-bottom: 10px; }
+.usage-recent-table td { white-space: nowrap; }
+.usage-recent-table .mono { font-size: 11px; }

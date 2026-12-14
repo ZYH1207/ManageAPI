@@ -1032,7 +1032,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     '灰=已忽略（不参与比价/决策/探针/网关），橙=在用。',
   ]
   for (const text of shortForms) ok(app.includes(text), `正文短句在：${text.slice(0, 14)}…`)
-  ok(app.includes('价格校验：发一次最小请求，核对实际扣费'), '价格校验已搬到定价弹窗')
+  ok(app.includes('pricing-sheet-tab') && app.includes("tabBtn('verify'") && app.includes("tabBtn('bill'"), '价格校验与账单核对都已搬进定价弹窗')
 
   // ③ 空状态最多一行：不许有「导览式」长文案
   {

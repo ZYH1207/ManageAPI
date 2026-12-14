@@ -5140,6 +5140,8 @@ function reopenProvPanel(node, pane = 'keys') {
 
 /** 当前打开的弹窗：{ kind: 'group' | 'key', providerId, group?, credentialId?, filter? }；null = 关闭 */
 let modelsSheet = null
+/** 定价弹窗当前页签：pricing / verify / bill */
+let pricingSheetTab = 'pricing'
 
 function openGroupModels(providerId, group = '') {
   openModelsSheet({ kind: 'group', providerId, group: group || '' })
@@ -5180,6 +5182,7 @@ function openPricingSheet(providerId, filter = 'all') {
   // 定价页里自带价格校验：换站点必须丢掉上一个站点的预览，否则会拿旧目标去跑
   calibPreview = null
   calibJudged = []
+  pricingSheetTab = 'pricing'
   openModelsSheet({ kind: 'pricing', providerId, filter, q: '' })
   void loadPricingOffers(providerId)
 }
@@ -5719,30 +5722,6 @@ function pricingSheetView() {
       <option value="">${t('全部模型')}</option>
       ${modelOpts.map((m) => `<option value="${esc(m)}"${m === selModel ? ' selected' : ''}>${esc(m)}</option>`).join('')}
     </select>`
-  const head = `
-    <div class="gs-meta">
-      <span class="grow"></span>
-      ${groupSel}
-      ${modelSel}
-      <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:160px" />
-    </div>`
-  const verifyBlock = `
-          <details class="pricing-verify">
-            <summary>${t('价格校验：发一次最小请求，核对实际扣费')}</summary>
-            <div class="pricing-verify-body">
-              <select id="calib-target-provider" hidden>
-                <option value="${esc(providerId)}" selected>${esc(provider.name)}</option>
-              </select>
-              <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" style="width:190px" />
-              <label class="hint" style="display:flex;align-items:center;gap:5px;margin:0">
-                <input type="checkbox" id="calib-only-drifted" />
-                ${t('只校验已有预警的')}
-              </label>
-              <button id="btn-calib-preview" class="ghost tiny">${t('预览目标与花费')}</button>
-              <button id="btn-calib-run" class="ghost tiny" disabled>${t('开始校验')}</button>
-            </div>
-            <div id="calib-report" style="margin-top:8px"></div>
-          </details>`
   const empty = `<div class="empty small"><p>${
     all.length === 0 ? t('这个站还没有同步过模型。') : t('没有匹配的模型。')
   }</p>${
@@ -5752,26 +5731,78 @@ function pricingSheetView() {
       <thead><tr><th>${t('模型')}</th><th class="num">${t('输入 / 输出 / 倍率')}</th><th>${t('币种')}</th><th></th></tr></thead>
       <tbody>${models.map(pricingSheetRowHtml).join('')}</tbody>
     </table></div>`
+  const filterSeg = `<div class="seg gs-seg pricing-filter-seg">${segBtn('all', t('全部'), all.length)}${segBtn(
+    'unpriced',
+    t('未定价'),
+    unpriced.length,
+  )}${segBtn('priced', t('已定价'), priced.length)}</div>`
+  const head = `
+    <div class="pricing-filterbar">
+      ${filterSeg}
+      <span class="grow"></span>
+      ${groupSel}
+      ${modelSel}
+      <input id="pricing-sheet-search" class="search" type="search" placeholder="${esc(t('搜索模型名…'))}" value="${esc(modelsSheet.q || '')}" style="width:170px" />
+    </div>`
+  const verifyPanel = `
+    <div class="pricing-tool">
+      <div class="pricing-tool-head">
+        <h4>${t('价格校验')}</h4>
+        <p class="hint">${t('给这个站的每条供给各发一次最小请求，用站点账单反推单价，再和标价比对；只读，不改任何价格。先预览目标与花费，确认后再开始。')}</p>
+      </div>
+      <select id="calib-target-provider" hidden>
+        <option value="${esc(providerId)}" selected>${esc(provider.name)}</option>
+      </select>
+      <div class="pricing-tool-row">
+        <input id="calib-model-filter" class="search" type="search" placeholder="${t('模型名筛选（留空=全部）')}" />
+        <label class="hint pricing-check"><input type="checkbox" id="calib-only-drifted" /> ${t('只校验已有预警的')}</label>
+        <button id="btn-calib-preview" class="ghost">${t('预览目标与花费')}</button>
+        <button id="btn-calib-run" class="primary" disabled>${t('开始校验')}</button>
+      </div>
+      <div id="calib-report" class="pricing-tool-result"></div>
+    </div>`
+  const billPanel = `
+    <div class="pricing-tool">
+      <div class="pricing-tool-head">
+        <h4>${t('从账单核对')}</h4>
+        <p class="hint">${t('标价 = 站点承诺收多少；实付 = 它在账单里实际扣了多少。只读比对、不改价格；差异在 10% 以内不必管。')}</p>
+      </div>
+      <select id="calib-provider" hidden>
+        <option value="${esc(providerId)}" selected>${esc(provider.name)}</option>
+      </select>
+      <div class="pricing-tool-row">
+        <select id="calib-days" style="width:140px">
+          <option value="7">${t('最近 7 天')}</option>
+          <option value="30">${t('最近 30 天')}</option>
+        </select>
+        <button id="btn-calibrate" class="primary">${t('开始比对')}</button>
+      </div>
+      <div id="calib-result" class="pricing-tool-result"></div>
+    </div>`
+  const tabBtn = (id, label) =>
+    `<button type="button" class="${pricingSheetTab === id ? 'active' : ''}" data-act="pricing-sheet-tab" data-pricing-tab="${id}">${label}</button>`
+  const tabBar = `<div class="pricing-tabs">
+    ${tabBtn('pricing', t('定价清单'))}
+    ${tabBtn('verify', t('价格校验'))}
+    ${tabBtn('bill', t('账单核对'))}
+  </div>`
+  const activeBody =
+    pricingSheetTab === 'verify'
+      ? verifyPanel
+      : pricingSheetTab === 'bill'
+        ? billPanel
+        : all.length === 0
+          ? empty
+          : `${head}${models.length ? table : empty}`
   return {
     title: t('定价'),
-    seg: `<div class="pricing-sheet-topbar">
-      <div class="seg gs-seg">${segBtn('all', t('全部'), all.length)}${segBtn(
-        'unpriced',
-        t('未定价'),
-        unpriced.length,
-      )}${segBtn('priced', t('已定价'), priced.length)}</div>
-      <span class="grow"></span>
-      <button type="button" class="ghost tiny" data-act="pricing-verify-open">${t('价格校验')}</button>
-    </div>`,
+    seg: tabBar,
     meta: `${t('{n} 个模型', { n: models.length })} · ${t('已定价 {priced} / {total}', {
       priced: priced.length,
       total: all.length,
     })}`,
     models,
-    customBody:
-      all.length === 0
-        ? empty
-        : `${head}${verifyBlock}${models.length ? table : empty}`,
+    customBody: activeBody,
   }
 }
 
@@ -5895,6 +5926,7 @@ function paintGroupModels() {
   if (panel) {
     panel.classList.toggle('gs-panel-wide', ['pricing', 'ratecheck', 'catalog'].includes(modelsSheet.kind))
     panel.classList.toggle('gs-panel-catalog', modelsSheet.kind === 'catalog')
+    panel.classList.toggle('gs-panel-pricing', modelsSheet.kind === 'pricing')
   }
 
   const provider = (state.providers || []).find((p) => p.id === modelsSheet.providerId)
@@ -9704,7 +9736,7 @@ async function loadUsageData(days = usageRange) {
     ...res.usage,
     cost: res.cost || null,
     dash: detail
-      ? { byEndpoint: detail.byEndpoint || [], trend: detail.trend || [], cost: detail.cost || null }
+      ? { byEndpoint: detail.byEndpoint || [], trend: detail.trend || [], cost: detail.cost || null, requests: detail.requests || [] }
       : null,
   }
   return usageData
@@ -10174,6 +10206,25 @@ function renderUsage() {
       color: USAGE_COLORS[index % USAGE_COLORS.length],
     }))
   const trendPoints = (dash.trend && dash.trend.length ? dash.trend : dayEntries.map(([day, row]) => ({ key: day, ...row })))
+  const recentRequests = Array.isArray(dash.requests) ? dash.requests.slice(0, 30) : []
+  const usageRecentRows = recentRequests
+    .map((r) => {
+      const ok = r.outcome === 'ok'
+      const aborted = r.outcome === 'client-aborted'
+      const label = ok ? t('成功') : aborted ? t('客户端断开') : t('失败')
+      const cls = ok ? 'ok' : aborted ? '' : 'danger'
+      return `<tr>
+        <td class="mono" style="font-size:11px">${fmtDateTime(r.ts)}</td>
+        <td class="mono">${esc(displayModel(r.model || ''))}</td>
+        <td>${r.providerName ? `${esc(r.providerName)}${r.group ? ` ${groupChipHtml(r.providerId, r.group, { pool: r.pool })}` : ''}` : '—'}</td>
+        <td>${r.stream === true ? t('流式') : r.stream === false ? t('非流式') : '—'}</td>
+        <td class="num">${r.input === null || r.input === undefined ? '<span class="badge warn">无 usage</span>' : `${formatTokens(r.input)} / ${formatTokens(r.output)} / ${formatTokens(r.cached)}`}</td>
+        <td class="num usage-cost">${r.costCny === null || r.costCny === undefined ? '—' : priceText(r.costCny)}</td>
+        <td>${msText(r.ttftMs)} / ${msText(r.latencyMs)}</td>
+        <td><span class="badge ${cls}">${label}</span></td>
+      </tr>`
+    })
+    .join('')
   const costTotal = costData.total || {}
   const costText = (value) => (value === null || value === undefined ? '—' : priceText(value))
 
@@ -10233,6 +10284,18 @@ function renderUsage() {
       <table>
         <thead><tr><th>Key</th><th class="num">${t('请求')}</th><th class="num">${t('输入')}</th><th class="num">${t('输出')}</th><th class="num" title="${esc(t('缓存读 ÷（输入 + 缓存读 + 缓存写）'))}">${t('缓存读')}</th><th class="num">${t('命中率')}</th><th class="num">${t('平均首字')}</th></tr></thead>
         <tbody>${keyRows || emptyRow(7)}</tbody>
+      </table>
+    </div>
+
+    <h3 class="section-title">${t('最近请求')}</h3>
+    <div class="table-wrap">
+      <table class="usage-recent-table">
+        <thead><tr>
+          <th>${t('时间')}</th><th>${t('模型')}</th><th>${t('站点 / 分组')}</th>
+          <th>${t('类型')}</th><th class="num">TOKEN</th><th class="num">${t('费用')}</th>
+          <th>${t('延迟')}</th><th>${t('结果')}</th>
+        </tr></thead>
+        <tbody>${usageRecentRows || emptyRow(8)}</tbody>
       </table>
     </div>
 
@@ -11209,22 +11272,6 @@ function renderBenchmark() {
         <button id="btn-seed-benchmark">载入内置参考价</button>
         <button id="btn-sync-reference-benchmark" title="从 OpenRouter 拉最新官方美元价：只给还没有基准价的模型补空缺，已有条目（含内置国内官方人民币价、手填、站内导入）一律不覆盖。写入标 R.Dollar（真实美元，按汇率折算）">同步官方参考价</button>
       </div>
-
-      <div class="gate-title" style="margin-top:14px">${t('从账单核对')}${qHint(
-        t('标价 = 站点承诺收多少；实付 = 它在账单里实际扣了多少。只读比对、不改价格；差异在 10% 以内不必管。'),
-        t('从账单核对：只读比对，不改任何价格'),
-      )}</div>
-      <div class="inline-form" style="border-top:none;margin:0;padding-top:0">
-        <select id="calib-provider" style="max-width:190px">
-          ${(state.providers || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('') || '<option value="">还没有站点</option>'}
-        </select>
-        <select id="calib-days" style="width:110px">
-          <option value="7">最近 7 天</option>
-          <option value="30">最近 30 天</option>
-        </select>
-        <button id="btn-calibrate" ${(state.providers || []).length ? '' : 'disabled'}>开始比对</button>
-      </div>
-      <div id="calib-result"></div>
 
     </div>
     <div class="card" id="bench-official-card">
@@ -13124,12 +13171,10 @@ if (chartSiteBtn) {
     return
   }
 
-  if (action === 'pricing-verify-open') {
-    const el = document.querySelector('.pricing-verify')
-    if (el) {
-      el.open = true
-      el.scrollIntoView({ block: 'nearest' })
-    }
+  if (action === 'pricing-sheet-tab') {
+    const tab = actionButton.dataset.pricingTab || 'pricing'
+    pricingSheetTab = ['pricing', 'verify', 'bill'].includes(tab) ? tab : 'pricing'
+    paintGroupModels()
     return
   }
 
