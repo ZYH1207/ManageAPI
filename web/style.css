@@ -5332,3 +5332,15 @@ body.prov-dragging .drop-zone { display: flex; }
 .ch-bar.ok { background: var(--success); }
 .ch-bar.warn { background: var(--warn-strong); }
 .ch-bar.danger { background: var(--danger); }
+
+/* 站点定价：平台 / 分组胶囊行（照模型广场），下面是各分组宽表 */
+.catalog-chips { display: flex; align-items: flex-start; gap: 10px; margin: 8px 0; flex-wrap: wrap; }
+.catalog-chip-label { width: 34px; flex: none; padding-top: 4px; font-size: 12px; color: var(--faint); }
+.catalog-chip-list { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 0; min-width: 0; }
+.catalog-pick-chip { cursor: pointer; border: 1px solid transparent; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
+.catalog-pick-chip.is-on { box-shadow: inset 0 0 0 1px currentColor; font-weight: 600; }
+.catalog-chip-count { opacity: .6; font-size: 10px; }
+.catalog-search-row { align-items: center; }
+.catalog-search-row .search { max-width: 340px; }
+.catalog-section-title { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-size: 13px; }
+.catalog-section-title .hint { margin: 0; }

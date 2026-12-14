@@ -5446,94 +5446,116 @@ function siteCatalogView() {
       return local && local !== 'vchip-mixed' ? local : platformChip(platform)
     }
     const platformEntries = [...platforms.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
-    // 第一次打开默认展开第一个平台：否则看到的只有四个平台行，和「模型广场」
-    // 的版式差得太远，用户会以为改动没生效。仍然不是「全部分组默认铺开」——
-    // 只展开第一个平台，其余平台点开再看，保持阶梯式。
+    // 第一次打开默认选中第一个平台：照模型广场的版式，平台是一排胶囊，
+    // 选中后下面直接是分组胶囊 + 该平台的各组宽表。仍然不是「全部分组默认铺开」。
     if (!siteCatalog.initialized) {
       siteCatalog.initialized = true
       if (!siteCatalog.openPlatform && platformEntries.length) siteCatalog.openPlatform = platformEntries[0][0]
     }
-    const rows = platformEntries
-      .map(([platform, bucket]) => {
-        const open = siteCatalog.openPlatform === platform
-        const groupHtml = [...bucket.groups.entries()]
-          .sort((a, b) => {
-            const ra = Number(a[1][0]?.rate)
-            const rb = Number(b[1][0]?.rate)
-            if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb
-            return a[0].localeCompare(b[0])
-          })
-          .map(([group, list]) => {
-            const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
-            const mult = rate === null ? 1 : rate
-            const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
-            const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
-            const cacheCell = (read, write, paid) => {
-              if (read === null || read === undefined) {
-                if (write === null || write === undefined) return '<td class="catalog-cache'+(paid?' catalog-paid':'')+'">—</td>'
-              }
-              const lines = []
-              if (write !== null && write !== undefined) lines.push(`写 ${paid ? paidPrice(write) : num(write)}`)
-              if (read !== null && read !== undefined) lines.push(`读 ${paid ? paidPrice(read) : num(read)}`)
-              return `<td class="catalog-cache${paid ? ' catalog-paid' : ''}">${lines.join('<br>')}</td>`
-            }
-            const rows = list
-              .slice()
-              .sort((a, b) => String(a.name).localeCompare(String(b.name)))
-              .map((m) => {
-                const perCall = Boolean(m.billingMode && m.billingMode !== 'token')
-                const modelCell = `<td class="mono catalog-model-name">${esc(m.name)}${perCall ? ' <span class="badge">按次</span>' : ''}</td>`
-                if (perCall) {
-                  return `<tr>${modelCell}
-                    <td class="num catalog-paid">${esc(num(m.callPrice))} / 次</td><td class="num catalog-paid">—</td><td class="catalog-cache catalog-paid">—</td>
-                    <td class="num">—</td><td class="num">—</td><td class="catalog-cache">—</td>
-                    <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
-                }
-                return `<tr>${modelCell}
-                  <td class="num catalog-paid">${paidPrice(m.inPrice)}</td>
-                  <td class="num catalog-paid">${paidPrice(m.outPrice)}</td>
-                  ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, true)}
-                  <td class="num">${officialPrice(m.inPrice)}</td>
-                  <td class="num">${officialPrice(m.outPrice)}</td>
-                  ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, false)}
-                  <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
-              })
-              .join('')
-            const tableHtml = `<div class="catalog-table-wrap"><table class="catalog-price-table">
-              <thead>
-                <tr>
-                  <th rowspan="2">${t('模型')}</th>
-                  <th colspan="3" class="catalog-paid-head">${t('实付价格（折后）$/1M token')}</th>
-                  <th colspan="3">${t('官方价格 $/1M token')}</th>
-                  <th rowspan="2">${t('折扣倍率')}</th>
-                </tr>
-                <tr>
-                  <th class="num catalog-paid-head">${t('输入')}</th><th class="num catalog-paid-head">${t('输出')}</th><th class="num catalog-paid-head">${t('缓存')}</th>
-                  <th class="num">${t('输入')}</th><th class="num">${t('输出')}</th><th class="num">${t('缓存')}</th>
-                </tr>
-              </thead>
-              <tbody>${rows}</tbody>
-            </table></div>`
-            return `<div class="catalog-group">
-              <div class="catalog-group-head">
-                <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
-                <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
-              </div>
-              ${tableHtml}
-            </div>`
-          })
-          .join('')
-        return `<button class="rate-row${open ? ' open' : ''}" data-act="catalog-toggle-platform" data-platform="${esc(platform)}">
-            <span class="rate-name"><span class="group-chip ${platformChip(platform)}">${esc(platform)}</span></span>
-            <span class="badge">${t('{n} 个分组', { n: bucket.groups.size })}</span>
-            <span class="badge">${t('{n} 个模型', { n: bucket.modelCount })}</span>
-            <span class="grow"></span>
-            <span class="pb-caret">${open ? '▾' : '▸'}</span>
-          </button>
-          ${open ? `<div class="catalog-vendor-body">${groupHtml}</div>` : ''}`
-      })
+    const selectedPlatform = platforms.has(siteCatalog.openPlatform)
+      ? siteCatalog.openPlatform
+      : platformEntries[0]?.[0] || ''
+    if (selectedPlatform) siteCatalog.openPlatform = selectedPlatform
+    const bucket = platforms.get(selectedPlatform) || { groups: new Map(), modelCount: 0 }
+    const groupEntries = [...bucket.groups.entries()].sort((a, b) => {
+      const ra = Number(a[1][0]?.rate)
+      const rb = Number(b[1][0]?.rate)
+      if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb
+      return a[0].localeCompare(b[0])
+    })
+    if (siteCatalog.openGroup && !groupEntries.some(([group]) => group === siteCatalog.openGroup)) {
+      siteCatalog.openGroup = ''
+    }
+    const q = String(siteCatalog.q || '').trim().toLowerCase()
+    const matchesQ = (m) => !q || String(m.name || '').toLowerCase().includes(q)
+    const visibleGroups = groupEntries.filter(([group]) => !siteCatalog.openGroup || group === siteCatalog.openGroup)
+
+    const buildGroupSection = (platform, group, list) => {
+      const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
+      const mult = rate === null ? 1 : rate
+      const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
+      const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
+      const cacheCell = (read, write, paid) => {
+        if ((read === null || read === undefined) && (write === null || write === undefined)) {
+          return '<td class="catalog-cache' + (paid ? ' catalog-paid' : '') + '">—</td>'
+        }
+        const lines = []
+        if (write !== null && write !== undefined) lines.push(`写 ${paid ? paidPrice(write) : num(write)}`)
+        if (read !== null && read !== undefined) lines.push(`读 ${paid ? paidPrice(read) : num(read)}`)
+        return `<td class="catalog-cache${paid ? ' catalog-paid' : ''}">${lines.join('<br>')}</td>`
+      }
+      const rows = list
+        .filter(matchesQ)
+        .slice()
+        .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+        .map((m) => {
+          const perCall = Boolean(m.billingMode && m.billingMode !== 'token')
+          const modelCell = `<td class="mono catalog-model-name">${esc(m.name)}${perCall ? ' <span class="badge">按次</span>' : ''}</td>`
+          if (perCall) {
+            return `<tr>${modelCell}
+              <td class="num catalog-paid">${esc(num(m.callPrice))} / 次</td><td class="num catalog-paid">—</td><td class="catalog-cache catalog-paid">—</td>
+              <td class="num">—</td><td class="num">—</td><td class="catalog-cache">—</td>
+              <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
+          }
+          return `<tr>${modelCell}
+            <td class="num catalog-paid">${paidPrice(m.inPrice)}</td>
+            <td class="num catalog-paid">${paidPrice(m.outPrice)}</td>
+            ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, true)}
+            <td class="num">${officialPrice(m.inPrice)}</td>
+            <td class="num">${officialPrice(m.outPrice)}</td>
+            ${cacheCell(m.cacheReadPrice, m.cacheWritePrice, false)}
+            <td class="num catalog-rate">${rate === null ? '—' : `×${Math.round(rate * 1e4) / 1e4}`}</td></tr>`
+        })
+        .join('')
+      if (!rows) return ''
+      return `<div class="catalog-group">
+        <div class="catalog-group-head">
+          <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
+          <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
+        </div>
+        <div class="catalog-table-wrap"><table class="catalog-price-table">
+          <thead>
+            <tr>
+              <th rowspan="2">${t('模型')}</th>
+              <th colspan="3" class="catalog-paid-head">${t('实付价格（折后）$/1M token')}</th>
+              <th colspan="3">${t('官方价格 $/1M token')}</th>
+              <th rowspan="2">${t('折扣倍率')}</th>
+            </tr>
+            <tr>
+              <th class="num catalog-paid-head">${t('输入')}</th><th class="num catalog-paid-head">${t('输出')}</th><th class="num catalog-paid-head">${t('缓存')}</th>
+              <th class="num">${t('输入')}</th><th class="num">${t('输出')}</th><th class="num">${t('缓存')}</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </div>`
+    }
+
+    const platformChips = platformEntries
+      .map(([platform, b]) => `<button type="button" class="group-chip catalog-pick-chip ${platformChip(platform)}${platform === selectedPlatform ? ' is-on' : ''}" data-act="catalog-pick-platform" data-platform="${esc(platform)}">${esc(platform)} <span class="catalog-chip-count">${b.modelCount}</span></button>`)
       .join('')
-    return rows
+    const groupChips = groupEntries
+      .map(([group, list]) => `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}" data-act="catalog-pick-group" data-group="${esc(group)}">${esc(group)} <span class="catalog-chip-count">${list.length}</span></button>`)
+      .join('')
+    const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list)).join('')
+    return `
+      <div class="catalog-chips">
+        <span class="catalog-chip-label">${t('平台')}</span>
+        <div class="catalog-chip-list">${platformChips}</div>
+      </div>
+      <div class="catalog-chips">
+        <span class="catalog-chip-label">${t('分组')}</span>
+        <div class="catalog-chip-list">
+          <button type="button" class="group-chip catalog-pick-chip${siteCatalog.openGroup ? '' : ' is-on'}" data-act="catalog-pick-group" data-group="">${t('全部')} <span class="catalog-chip-count">${groupEntries.length}</span></button>
+          ${groupChips}
+        </div>
+      </div>
+      <div class="catalog-chips catalog-search-row">
+        <span class="catalog-chip-label">${t('模型')}</span>
+        <input id="catalog-model-search" class="search" type="search" placeholder="${t('搜索模型名称')}" value="${esc(siteCatalog.q || '')}" />
+      </div>
+      <div class="catalog-section-title"><b>${esc(selectedPlatform || t('其它'))}</b><span class="hint">${t('{n} 个分组', { n: visibleGroups.length })}</span></div>
+      <div class="catalog-groups">${sections || `<div class="empty small"><p>${q ? t('没有匹配的模型') : t('这个平台没有公布模型价格')}</p></div>`}</div>`
   })()
   return {
     title: t('站点定价'),
@@ -13047,6 +13069,21 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'catalog-pick-platform') {
+    siteCatalog.openPlatform = actionButton.dataset.platform || ''
+    siteCatalog.openGroup = ''
+    siteCatalog.q = ''
+    paintGroupModels()
+    return
+  }
+
+  if (action === 'catalog-pick-group') {
+    const group = actionButton.dataset.group || ''
+    siteCatalog.openGroup = siteCatalog.openGroup === group ? '' : group
+    paintGroupModels()
+    return
+  }
+
   if (action === 'catalog-toggle-platform') {
     const platform = actionButton.dataset.platform || ''
     siteCatalog.openPlatform = siteCatalog.openPlatform === platform ? '' : platform
@@ -16129,6 +16166,17 @@ document.addEventListener('change', (event) => {
   }
 })
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'catalog-model-search') {
+    siteCatalog.q = event.target.value
+    paintGroupModels()
+    const input = $('#catalog-model-search')
+    if (input) {
+      input.focus()
+      const len = input.value.length
+      try { input.setSelectionRange(len, len) } catch { /* type=search */ }
+    }
+    return
+  }
   if (event.target.id !== 'ch-search') return
   channelsQuery = event.target.value
   renderChannels()
