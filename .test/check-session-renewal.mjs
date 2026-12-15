@@ -101,7 +101,7 @@ const server = createServer((req, res) => {
         json(401, { message: 'unauthorized' })
         return
       }
-      json(200, { data: { id: 7, username: 'tester' } })
+      json(200, { data: { id: 7, username: 'tester', balance: 0 } })
       return
     }
     json(404, { message: 'not found' })
@@ -186,7 +186,7 @@ try {
   p = await readProvider(created.id)
   check('来源记 session', p.adminTokenSource === 'session', String(p.adminTokenSource))
   check('续期方式记 session-import', p.tokenRenewMethod === 'session-import', String(p.tokenRenewMethod))
-  check('导入型会话不保留密码', p.loginCred === null)
+  check('导入型会话保留已保存的账号密码', Boolean(p.loginCred))
   check('profile 接口被调用过', stats.profile >= 1, String(stats.profile))
 
   inv.clearReloginCooldown(created.id)
@@ -199,7 +199,7 @@ try {
     .importProviderSession(created.id, { access_token: 'not-a-real-token' })
     .then(() => ({ ok: true }))
     .catch((error) => ({ ok: false, message: error.message }))
-  check('无效令牌被拒', bad.ok === false && /没有权限/.test(String(bad.message)), JSON.stringify(bad))
+  check('无效令牌被拒', bad.ok === false && /校验失败|没有权限/.test(String(bad.message)), JSON.stringify(bad))
   const afterBad = await readProvider(created.id)
   check(
     '拒绝后令牌没被覆盖',
@@ -215,6 +215,7 @@ try {
   )
 
   console.log('8) 刷新被站方拒绝：原因落库、会话熔断、只有手动才放行')
+  await inv.updateProvider(created.id, { clearLoginCred: true })
   rejectRefresh = true
   const beforeRefuse = stats.refresh
   const refused = await inv.autoRelogin(created.id, { ignoreCooldown: true })

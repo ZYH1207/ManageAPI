@@ -16,7 +16,30 @@ function describeHttpError(status, bodyText) {
   return `请求失败（HTTP ${status}）${snippet ? `：${snippet}` : ''}`
 }
 
-async function requestJson(url, { apiKey, userId, timeoutMs = 15000, headers = {}, method = 'GET', body } = {}) {
+
+// 浏览器级 UA：很多站按「像不像浏览器」决定要不要人机验证。
+// 用户在浏览器里登录没有验证码、程序登录却被拦，最常见的就是这条判定。
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+/**
+ * 登录/刷新这类「人」的请求要带的浏览器化请求头。
+ *
+ * 只带 UA / Accept / Accept-Language / Origin / Referer，**绝不伪造 cookie 或 token**。
+ * 站点若真强制 ALTCHA，这些头也过不去——那时如实报验证码，不假装成功。
+ */
+export function browserLikeHeaders(origin, enabled = true) {
+  if (enabled === false) return {}
+  let base = ''
+  try { base = new URL(origin).origin } catch { base = '' }
+  return {
+    'User-Agent': BROWSER_UA,
+    Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    ...(base ? { Origin: base, Referer: `${base}/` } : {}),
+  }
+}
+
+async function requestJson(url, { apiKey, userId, timeoutMs = 15000, headers = {}, method = 'GET', body, extraHeaders = {} } = {}) {
   let response
   try {
     response = await fetch(url, {
@@ -28,6 +51,7 @@ async function requestJson(url, { apiKey, userId, timeoutMs = 15000, headers = {
         // new-api 的管理接口要求带上登录用户 id，否则拿 access_token 也一律 401
         ...(userId ? { 'New-Api-User': String(userId) } : {}),
         ...headers,
+        ...extraHeaders,
       },
       body: body === undefined ? undefined : String(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -957,17 +981,30 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
 //                      → data.{access_token, refresh_token, expires_in}（Bearer）
 //   one-api / new-api  POST /api/user/login {username, password}
 //                      → data.{token, id}（new-api 请求还要带 New-Api-User: <id> 头）
-// 两种协议的产物统一为 { token, refreshToken }——编排层（inventory）
+//                      ⚠ new-api ≥ v1.0.0-rc 把令牌字段改名为 access_token
+//                      （配 access_expires_at），老版本才是 token——两个都认
+// 两种协议的产物统一为 { token, userId, refreshToken }——编排层（inventory）
 // 负责写回 adminToken / refreshTokenEnc 与失效重试。
 //
 // 红线：站点开启验证码（Turnstile/腾讯/2FA）时明确报错，不做打码绕过。
 
 const LOGIN_HINTS = /captcha|turnstile|验证码|2fa|totp/i
 
-/**
- * 令牌到期时间：只展示站方声明的有效期，没声明就是 null（不假装永久有效）。
- * sub2api 给 expires_in（秒），new-api 新版给 access_expires_at（秒或毫秒时间戳）。
- */
+/** 有效期只展示站方声明，不把未声明当成永久有效。 */
+/** 从 JWT exp 推断到期时间（只读，不验签）：响应没带 expires_in 时的兜底 */
+export function jwtExpiresAt(token) {
+  const parts = String(token || "").split(".")
+  if (parts.length !== 3) return null
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"))
+    const exp = Number(payload?.exp)
+    if (!Number.isFinite(exp) || exp <= 0) return null
+    const ms = exp * 1000
+    if (ms > 8.64e15) return null
+    return new Date(ms).toISOString()
+  } catch { return null }
+}
+
 export function tokenExpiresAt(data, now = Date.now()) {
   const absolute = data?.access_expires_at ?? data?.expires_at
   if (absolute != null && absolute !== '') {
@@ -982,90 +1019,49 @@ export function tokenExpiresAt(data, now = Date.now()) {
   return null
 }
 
-/**
- * 从访问令牌 JWT 的 exp 声明推断到期时间（只读，不验签）。
- *
- * Sub2API 发的是 JWT（payload 带 exp/iat），但登录/刷新响应不一定再带
- * expires_in / expires_at；用户手动导入时更常见的是只贴令牌本体。没有到期
- * 时间，「到期前主动续期」就完全不会跑，只能等采集撞 401——机器休眠或断网
- * 错过刷新窗口时，整段登录会话就一起过期了。这里只把 exp 当作最后兜底，
- * 响应里显式给的字段仍然优先。
- */
-export function jwtExpiresAt(token) {
-  const parts = String(token || '').split('.')
-  if (parts.length !== 3) return null
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
-    const exp = Number(payload?.exp)
-    if (!Number.isFinite(exp) || exp <= 0) return null
-    const ms = exp * 1000
-    if (ms > 8.64e15) return null
-    return new Date(ms).toISOString()
-  } catch {
-    return null
-  }
-}
-
-/**
- * Sub2API 的旋转式刷新令牌接口。刷新成功后旧的 refresh_token 立即作废，
- * 所以同一站的并发续期必须串行（inventory 里用 renewals Map 保证）。
- *
- * 失败时把 HTTP 状态留在 error.status 上：编排层靠它区分「刷新凭据真的失效」
- * （400/401/403/404/405，可以提示重新导入）与「站点暂时抽风」（超时/5xx，不该逼迫用户重登）。
- */
-export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = TIMEOUTS.login }) {
+/** Sub2API 官方旋转式刷新；失败保留 HTTP 状态供编排层决定是否允许重登。 */
+export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
   if (!refreshToken) throw new Error('没有可用的刷新令牌')
   const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
   const payload = await requestJson(`${origin}/api/v1/auth/refresh`, {
-    method: 'POST',
-    timeoutMs,
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', timeoutMs,
+    headers: browserLikeHeaders(origin, browserHeaders),
     body: JSON.stringify({ refresh_token: refreshToken }),
   })
   const d = payload?.data ?? payload
-  if (!d?.access_token) throw new Error('站点刷新响应里没有 access_token，请重新登录并导入登录响应')
+  if (payload?.success === false || (payload?.code != null && payload.code !== 0) || !d?.access_token) throw new Error('站点刷新响应未返回 access_token，请重新登录')
   return {
     token: d.access_token,
-    // 字段名各站不统一：下划线（sub2api）和驼峰都认，否则旋转后新令牌会被丢掉，
-    // 下一次拿着已作废的旧 refresh 去打站，直接把整段会话打死
     refreshToken: d.refresh_token || d.refreshToken || null,
     expiresAt: tokenExpiresAt(d) || jwtExpiresAt(d.access_token),
     kind: 'sub2api',
   }
 }
 
-/**
- * 用「有没有权限读自己的账号信息」来验证一枚导入的令牌，顺便拿到 userId 与站系别。
- * 这一步是会话导入的关键：用户粘贴的东西可能过期、可能粘错，必须先打一次真接口。
- */
-export async function fetchSessionProfile({ baseUrl, token, userId, kind, timeoutMs = TIMEOUTS.balance }) {
-  const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
-  const attempts =
-    kind === 'sub2api'
-      ? [{ kind: 'sub2api', path: '/api/v1/user/profile' }]
-      : kind === 'one-api' || kind === 'new-api'
-        ? [{ kind, path: '/api/user/self' }]
-        : [{ kind: 'sub2api', path: '/api/v1/user/profile' }, { kind: 'new-api', path: '/api/user/self' }]
-  const errors = []
-  for (const attempt of attempts) {
-    try {
-      const payload = await requestJson(`${origin}${attempt.path}`, { apiKey: token, userId, timeoutMs })
-      if (payload && payload.success === false) throw new Error(payload.message || '被站点拒绝')
-      const d = payload?.data ?? payload
-      const uid = d?.id ?? d?.user_id ?? d?.user?.id ?? userId ?? null
-      return { ok: true, kind: attempt.kind, userId: uid === null || uid === undefined ? null : String(uid) }
-    } catch (error) {
-      errors.push(`${attempt.kind}: ${String(error.message || error).slice(0, 100)}`)
-    }
+/** 旧版 OneAPI/NewAPI 官方接口：显式生成会替换旧管理令牌，不能用于探测。 */
+export async function generateLongLivedToken({ baseUrl, adminToken, userId, timeoutMs = 12000 }) {
+  if (!adminToken) throw new Error('请先账号登录或填写有效的网站令牌')
+  let payload
+  try {
+    payload = await requestJson(`${originOf(baseUrl)}/api/user/token`, {
+      apiKey: adminToken, timeoutMs,
+      headers: userId ? { 'New-Api-User': String(userId) } : {},
+    })
+  } catch (error) {
+    if ([404, 405].includes(error.status)) throw new Error('此站不支持旧版生成接口。请到站点后台的个人访问令牌页面完成安全验证，生成后导入。')
+    throw error
   }
-  throw new Error(`这枚令牌没有权限（${errors.join('；')}）。多半已经过期，请重新登录后导入新的登录响应。`)
+  if (payload?.success !== true || typeof payload.data !== 'string' || !payload.data.trim()) {
+    throw new Error('站点未返回长期管理令牌，请到站点后台生成后导入')
+  }
+  return { token: payload.data.trim() }
 }
 
 /**
  * 账号密码登录。kind 已知走对应端点，unknown 按 sub2api → one-api 顺序都试。
- * @returns {Promise<{token:string, refreshToken:string|null, kind:string}>}
+ * @returns {Promise<{token:string, userId:string|null, refreshToken:string|null, kind:string}>}
  */
-export async function loginProvider({ baseUrl, kind, user, password, timeoutMs = TIMEOUTS.login }) {
+export async function loginProvider({ baseUrl, kind, user, password, timeoutMs = 12000, browserHeaders = true }) {
   const name = String(user || '').trim()
   if (!name || !password) throw new Error('账号和密码都不能为空')
 
@@ -1084,7 +1080,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
         const payload = await requestJson(`${origin}/api/v1/auth/login`, {
           method: 'POST',
           timeoutMs,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...browserLikeHeaders(origin, browserHeaders), 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: name, password }),
         })
         const d = payload?.data ?? payload
@@ -1092,35 +1088,36 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
         if (!token) throw new Error(`登录响应里没有 access_token：${JSON.stringify(d).slice(0, 120)}`)
         return {
           token,
-          userId: (() => {
-            const raw = d?.user_id ?? d?.user?.id ?? d?.id
-            return raw === null || raw === undefined ? null : String(raw)
-          })(),
+          userId: (() => { const raw = d?.user_id ?? d?.user?.id ?? d?.id; return raw === null || raw === undefined ? null : String(raw) })(),
           refreshToken: d?.refresh_token || d?.refreshToken || null,
           expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
           kind: 'sub2api',
         }
       }
       // one-api / new-api：{username, password} → data.token（new-api 用 id 配 New-Api-User 头）
+      // new-api 新版返回 access_token（JWT，带 access_expires_at），老版 one-api 返回 token。
+      // 只认 token 会让整批 new-api 站登录失败：「登录响应里没有 token」——这里两个都收。
       const origin = originOf(baseUrl)
       const payload = await requestJson(`${origin}/api/user/login`, {
         method: 'POST',
         timeoutMs,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...browserLikeHeaders(origin, browserHeaders), 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: name, password }),
       })
       if (payload && payload.success === false) {
         throw new Error(payload.message || '登录被拒绝')
       }
       const d = payload?.data ?? payload
-      // new-api ≥ v1.0.0-rc 把字段改名为 access_token（配 access_expires_at），老版才是 token
       const token = d?.access_token || d?.accessToken || d?.token
-      if (!token) throw new Error(`登录响应里没有 token/access_token：${JSON.stringify(d).slice(0, 120)}`)
-      const uid = d?.id ?? d?.user_id ?? d?.user?.id ?? null
+      if (!token) {
+        throw new Error(
+          `登录响应里没有 token/access_token：${JSON.stringify(d).slice(0, 120)}`,
+        )
+      }
+      const uid = d?.id ?? d?.user_id ?? d?.user?.id
       return {
         token,
-        userId: uid === null || uid === undefined ? null : String(uid),
-        // new-api/one-api 没有 sub2api 的刷新端点，别把响应里的字段当成可续期凭据
+        userId: uid !== undefined && uid !== null ? String(uid) : null,
         refreshToken: null,
         expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
         kind: kind === 'one-api' ? 'one-api' : 'new-api',
@@ -1129,10 +1126,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
       const msg = String(error?.message || error)
       // 验证码/2FA 是硬边界：站点要求人机验证时立即明确报错，不换端点重试
       if (LOGIN_HINTS.test(msg)) {
-        const challenge = new Error(
-          `该站登录需要人机验证（${msg.slice(0, 120)}）。请在浏览器里正常登录这个站点，` +
-            '再把登录响应（access_token / refresh_token）导入进来；本工具不做验证码绕过。',
-        )
+        const challenge = new Error('此站登录需要人机验证。请在浏览器里正常登录这个站点，再把登录响应（access_token / refresh_token）导入进来；本工具不做验证码绕过。')
         challenge.code = 'BROWSER_LOGIN_REQUIRED'
         throw challenge
       }
@@ -1141,3 +1135,66 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
   }
   throw new Error(`登录失败（${errors.join('；')}）`)
 }
+export async function probeCaptchaKind({ baseUrl, siteUrl, apiBase, adminToken = '', timeoutMs = 4000 } = {}) {
+  const origins = []
+  for (const value of [apiBase, baseUrl, siteUrl]) {
+    for (const origin of originCandidates(value || '')) origins.push(origin)
+  }
+  const uniqueOrigins = [...new Set(origins.filter(Boolean))]
+  const paths = ['/api/v1/settings/public', '/api/settings']
+  const truthy = (v) => v === true || v === 1 || v === 'true' || v === '1'
+  const turnstileKeys = ['turnstile_enabled', 'cf_turnstile_enabled', 'enable_turnstile']
+  const imageKeys = ['aliyun_captcha_enabled', 'tencent_captcha_enabled', 'captcha_enabled', 'image_captcha_enabled', 'enable_captcha']
+
+  for (const origin of uniqueOrigins) {
+    for (const path of paths) {
+      let data
+      try {
+        const payload = await requestJson(`${origin}${path}`, { timeoutMs, apiKey: adminToken })
+        data = payload?.data ?? payload
+      } catch {
+        continue // 404 / 超时 / 非 JSON / 401：试下一个，不猜
+      }
+      if (!data || typeof data !== 'object') continue
+      const scopes = [data]
+      if (data.captcha && typeof data.captcha === 'object') scopes.push(data.captcha)
+      const has = (keys) => scopes.some((scope) => keys.some((k) => truthy(scope[k])))
+      if (has(turnstileKeys)) return 'turnstile'
+      if (has(imageKeys)) return 'image'
+      return 'none' // 端点通、是 JSON、没有验证码字段：明确「不需要验证码」
+    }
+  }
+  return null
+}
+
+/**
+ * 读站点的「充值汇率」：1 个站内额度单位 = 多少人民币。读不到返回 null。
+ *
+ * 为什么需要它：中转站按「额度单位」记账（1 单位 = 500000 quota），但 1 单位卖多少
+ * 人民币各家不同——绝大多数 1:1（充 ¥1 到账 1 单位），也有一批按官方美元价收
+ * ¥7 / ¥7.3（1 单位 = ¥7）。格子API（api.geziapi.com）就是后者：实测充值 ¥7
+ * 到账 quota=500000（= 1 单位），站点自己也按 ¥7 显示余额。
+ *
+ * 只看 /api/status 的两个字段，不猜：
+ *   price             充值价格（元/美元）——就是「1 单位额度卖多少人民币」
+ *   usd_exchange_rate 前端显示汇率，正常站与 price 相同
+ * 两者都没有或都是 0 就返回 null（调用方保持现状，不瞎填）。
+ *
+ * @returns {Promise<number|null>}
+ */
+export async function fetchSiteUnitPrice({ baseUrl, adminToken = '', timeoutMs = 5000 } = {}) {
+  for (const origin of originCandidates(baseUrl)) {
+    try {
+      const payload = await requestJson(`${origin}/api/status`, { timeoutMs, apiKey: adminToken })
+      const d = payload?.data ?? payload
+      const price = Number(d?.price)
+      const rate = Number(d?.usd_exchange_rate)
+      const value = Number.isFinite(price) && price > 0 ? price : Number.isFinite(rate) && rate > 0 ? rate : null
+      if (value) return value
+    } catch {
+      /* 下一个 origin */
+    }
+  }
+  return null
+}
+

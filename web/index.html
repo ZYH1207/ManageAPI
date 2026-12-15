@@ -1340,48 +1340,86 @@
     </div>
   </div>
 
-  <div id="login-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" hidden>
+  <div id="login-modal" class="modal" hidden>
     <div class="modal-backdrop" data-act="close-login"></div>
-    <div class="modal-panel" tabindex="-1" style="width:min(420px,calc(100vw - 40px))">
+    <div class="modal-panel" style="width:min(560px,calc(100vw - 40px))">
       <div class="modal-head">
         <h3 id="login-modal-title">账号登录</h3>
         <button class="ghost" data-act="close-login">关闭</button>
       </div>
       <div class="modal-body">
-        <form id="form-login" class="grid">
-          <p class="hint" style="margin:0 0 8px">用站点后台的账号密码登录，工具会自动获取并续期令牌（Sub2API / OneAPI / NewAPI 自动识别）。凭据加密存在本机，不上传。</p>
+        <div id="token-renew-result" class="hint" role="status" hidden style="margin-bottom:10px"></div>
+        <div id="token-login-error" role="alert" hidden style="padding:10px;border:1px solid var(--warn);border-radius:8px;margin-bottom:12px;line-height:1.6"></div>
+
+        <!-- 首选方式：账号密码。原先它在最底下，翻到最后才知道有这功能 -->
+        <form id="form-login" class="grid" style="grid-template-columns:1fr">
           <label>账号（邮箱或用户名）
             <input name="user" required autocomplete="off" />
           </label>
           <label>密码
-            <input name="password" type="password" required autocomplete="off" />
+            <input name="password" type="password" autocomplete="off" placeholder="留空 = 沿用已保存的密码" />
           </label>
+          <div id="capture-login-block" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="primary" data-act="browser-login" title="在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链。第一次之后浏览器 profile 会保留，下次往往免登录">自动登录（后台浏览器）</button>
+            <!-- 长流程必须能中途停下：误点、或者发现填错账号密码时不用干等 -->
+            <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止这次后台登录：会立刻关掉那个独立 Chrome，令牌一个字节都不改">取消后台登录</button>
+            <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍；和自动登录同一行，靠右 -->
+            <label id="captcha-kind-row" style="margin:0 0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap">验证码类型
+              <select id="captcha-kind-select" name="captchaKind" style="width:170px;max-width:100%">
+                <option value="" title="每次登录时自动探测这个站有没有验证码">自动探测（默认）</option>
+                <option value="none" title="已标注为没有验证码，登录不再探测">没有验证码</option>
+                <option value="turnstile" title="Cloudflare Turnstile：等十几秒会自己过">等待即可自动过（Cloudflare Turnstile）</option>
+                <option value="image" title="图片 / 点选验证：需要人过，后台无法自动完成">图片 / 点选验证（需要人过）</option>
+                <option value="slider" title="滑块 / 拼图：需要人过，后台无法自动完成">滑块 / 拼图（需要人过）</option>
+                <option value="altcha" title="ALTCHA 计算题：可以自算通过">ALTCHA 计算（可自算）</option>
+              </select>
+            </label>
+          </div>
+          <div class="hint" id="capture-login-status" role="status" hidden></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" class="ghost" data-act="close-login">取消</button>
-            <button type="submit" class="primary">登录</button>
+            <button type="button" class="ghost" data-act="test-renew" title="只测刷新令牌，不触发账号登录，也不会撞人机验证">测试续期</button>
+            <button type="submit" class="primary">登录并启用续期</button>
           </div>
         </form>
-        <!-- 备用出口默认收起：绝大多数站账号密码直接就登录成功了，一上来摆两条路只会
-             让人犹豫「该用哪个」。只有站点要人机验证（登录失败）或这站的刷新令牌已被
-             拒绝（需要重新导入）时，才由 setSessionImportVisible() 展开这一段。 -->
-        <button type="button" class="linkbtn" id="show-session-import" data-act="show-session-import">站点开了人机验证？手动导入登录响应</button>
-        <div id="session-import-block" hidden>
-          <p class="hint import-lead" id="session-import-lead"></p>
-          <form id="form-session-import" class="grid">
-            <p class="hint" style="margin:0 0 8px">
-              怎么拿：正常登录站点后台 → 打开开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。
-              本工具不做验证码绕过。
-            </p>
-            <label>登录响应（JSON，或直接贴 access token）
-              <textarea name="session" rows="4" style="font-family:ui-monospace,monospace;font-size:12px" placeholder='{"data":{"access_token":"...","refresh_token":"...","expires_in":7200}}'></textarea>
-            </label>
-            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
-              <button type="button" class="ghost" data-act="close-login">取消</button>
-              <button type="submit" class="primary">导入登录响应</button>
+
+        <!-- 少见方式：手上已经有令牌。默认收起，用到再展开 -->
+        <details id="token-advanced" class="token-advanced">
+          <summary>已经拿到令牌？导入访问令牌 / 长期令牌</summary>
+          <div class="grid" style="grid-template-columns:1fr;gap:12px;margin-top:10px">
+            <form id="form-import-session" class="grid" style="grid-template-columns:1fr">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <b style="font-size:13px">导入访问令牌 / 登录响应</b>
+                <a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
+              <label>访问令牌或登录响应 JSON
+                <textarea name="session" rows="2" maxlength="65536" required autocomplete="off" spellcheck="false" style="width:100%;max-width:420px" placeholder="access_token，或含 access_token / refresh_token 的 JSON"></textarea>
+              </label>
+              <button type="submit" style="justify-self:start">验证并导入登录凭据</button>
+            </form>
+            <div id="legacy-token-options" class="grid" style="grid-template-columns:1fr">
+              <b style="font-size:13px">长期网站令牌</b>
+              <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可生成不过期的管理令牌，会作废该账号的旧令牌。</p>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button type="button" data-act="get-long-token">生成长期令牌（旧版）</button>
+                <button type="button" class="ghost" data-act="import-long-token">导入后台令牌</button>
+                <a id="token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
             </div>
-          </form>
-        </div>
+          </div>
+        </details>
       </div>
+    </div>
+  </div>
+
+  <div id="longterm-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-longterm"></div>
+    <div class="modal-panel" style="width:min(640px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3 id="longterm-modal-title">长期令牌 / 续期</h3>
+        <button class="ghost" data-act="close-longterm">关闭</button>
+      </div>
+      <div class="modal-body" id="longterm-modal-body"></div>
     </div>
   </div>
 

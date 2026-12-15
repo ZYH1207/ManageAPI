@@ -2637,3 +2637,36 @@ body.prov-dragging .drop-zone { display: flex; }
   border-top: 1px dashed var(--border, #e5e7eb);
 }
 .gp-block-name { font-size: 13px; font-weight: 600; }
+
+/* ---- 站点登录 / 长期验证 / 后台浏览器登录（从成熟分支移植） */
+.prov-tiles .lt-wide { grid-column: 1 / -1; }
+.lt-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.lt-head .lt-when-inline {
+  font-size: 11px; font-weight: 400; color: var(--faint);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.prov-tiles b.lt-summary {
+  font-size: 12px; font-weight: 500; letter-spacing: 0;
+  flex-wrap: wrap; row-gap: 4px; column-gap: 3px; overflow: hidden; min-width: 0;
+}
+.lt-summary .ghost.tiny { padding: 1px 4px; font-size: 11px; }
+.lt-summary .badge { font-size: 10px; padding: 1px 5px; }
+.lt-summary .lt-when { flex: none; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lt-summary .lt-reason {
+  flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.token-advanced { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.token-advanced > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.token-advanced > summary:hover { color: var(--text); }
+.token-advanced textarea { resize: vertical; }
+#login-modal .modal-body { overflow-x: hidden; }
+#longterm-modal .modal-body { display: flex; flex-direction: column; gap: 14px; }
+.lt-section { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.lt-section:last-of-type { padding-bottom: 0; border-bottom: 0; }
+.lt-label { font-size: 11px; color: var(--faint); margin-bottom: 4px; }
+.lt-headline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.lt-headline b { font-size: 14px; font-weight: 600; }
+.lt-section summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.lt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.prov-tiles b button { flex: none; white-space: nowrap; }

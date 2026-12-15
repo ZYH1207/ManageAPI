@@ -65,6 +65,13 @@ import { buildLeaderboards, boardWindowSpecs } from '../core/leaderboards.js'
 import { PEAK_WINDOWS, PEAK_SCHEDULE_NOTE, peakStateAt, peakClockLabel } from '../core/peak.js'
 import { buildMonitorView, markAlertsRead, markAnnouncementsRead, applySnapshot } from '../core/monitor.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
+import * as browserSync from '../core/browser/browser-sync.js'
+import { probeLongTerm, probeLongTermInBackground } from '../core/browser/longterm-probe.js'
+import { runRenewChain } from '../core/browser/renew-chain.js'
+import { captureLoginAuto, captureStatus } from '../core/browser/capture-login.js'
+import { runBrowserLogin, cancelBrowserLogin, isBrowserLoginActive } from '../core/browser/browser-login.js'
+import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
+import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import { runProbes } from './probe-runner.js'
 import { REFERENCE_AS_OF, listReference } from '../core/model-prices.js'
 import { listPresetSites, listPresetPlatforms } from '../core/catalog.js'
@@ -489,13 +496,14 @@ function buildProviderViews(db, freeOffers) {
         String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
     )
     .map((p) => ({
-      ...p,
+      ...inv.publicProvider(p),
       hasAdminToken: Boolean(p.adminToken),
       adminTokenTail: p.adminTokenTail ?? null,
       paused: Boolean(p.paused),
       // 令牌可用性：'ok' / 'invalid' / null（还没验过）
       tokenStatus: p.tokenStatus ?? null,
       tokenStatusAt: p.tokenStatusAt ?? null,
+      tokenStatusMessage: p.tokenStatusMessage ?? null,
       quotaRemaining: typeof p.quotaRemaining === 'number' ? p.quotaRemaining : null,
       currency: p.currency || 'CNY',
       // 生效中的价目表币种（可能是用户声明，也可能是启动时按数据推断的；见 core/currency-reconcile.js）。
@@ -534,13 +542,6 @@ function buildProviderViews(db, freeOffers) {
         .map((o) => o.upstreamName || o.modelKey || '')
         .filter(Boolean),
     }))
-    // 密文也不该下发给浏览器：界面只需要「有没有」和尾号
-    .map((view) => {
-      delete view.adminToken
-      delete view.loginCred
-      delete view.refreshTokenEnc
-      return view
-    })
 }
 
 /** 全量模型索引（含被忽略的）与覆盖站点数：忽略模型弹窗要用，不能从过滤后的 offers 推。 */
@@ -931,6 +932,7 @@ export async function buildState({ light = false, panel = false } = {}) {
     // 站点卡的「免费 N」徽章与免费池同口径（都不过滤忽略模型），
     // 否则徽章说 2 个、点进去只有 1 个，用户会以为丢数据
     providers: buildProviderViews(db, freeOffersAll),
+    verifyNotices: inv.verifyNoticesOf(db.providers),
     credentials: db.credentials.map((c) => {
       // 「算出倍率」= 这把 Key 名下供给的 单价 ÷ 基准价（中位数）。
       // 站点后台给 Key 配的 tokenRate 是另一回事：站点经常改名/改价，
@@ -1294,6 +1296,34 @@ route('PATCH', /^\/api\/settings$/, async (ctx) => {
 // ---------------------------------------------------------------- providers
 
 /** 账号密码登录：拿到的 token 写入 adminToken，下游全部读取逻辑复用。 */
+/**
+ * 读回这个站已加密保存的账号密码（只读，只走单站点路径）。
+ *
+ * 用户原话「库里有密码，就让它显示出来呀」：密码框一直留空、只提示「留空 = 沿用已保存的密码」，
+ * 于是他空着框点了「自动登录」，它真的拿库里的密码去登录了，他完全不知道库里存了什么。
+ * 所以打开弹窗时把存过的那份填回去（界面仍是圆点），他要改就改、不改就直接用。
+ *
+ * 绝不进 /api/state、绝不进 publicProvider；日志不打印 password 原文。
+ */
+route('GET', /^\/api\/providers\/([\w-]+)\/login-credential$/, async (ctx) => {
+  const db = await store.readDb()
+  const provider = (db.providers || []).find((p) => p && p.id === ctx.params[0])
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const user = provider.loginUserName || null
+  // 没存过就如实回空（不回 404：前端分支少一点）
+  if (!provider.loginCred) return { user, password: null }
+  try {
+    const cred = JSON.parse(await store.decryptSecret(provider.loginCred))
+    return {
+      user: user || (cred && cred.user ? String(cred.user) : null),
+      password: cred && cred.password ? String(cred.password) : null,
+    }
+  } catch {
+    // 老数据损坏：给能给的，不让整个面板 500
+    return { user, password: null, error: '凭据解不开，请重新填一次' }
+  }
+})
+
 route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
   const { user, password, confirmUnknown } = ctx.body || {}
   if (!user || !password) throw new HttpError(400, '账号和密码都不能为空')
@@ -1305,11 +1335,10 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
     })
     invalidatePricing(ctx.params[0])
     // 令牌刚恢复可用：顺手跑一轮该站采集（余额 / 公告 / 分组倍率），
-    // 不用等 30 分钟调度——用户看到登录成功时，数据也应该跟着回来。
-    // 后台任务不阻断登录结果，但失败要留痕，不能静默
-    collectProviderSnapshots({ providerId: ctx.params[0] }).catch((error) => {
-      console.error('[登录后采集] 失败：', error)
-    })
+    // 不用等 30 分钟调度——用户看到登录成功时，数据也应该跟着回来
+    collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
+    // 手动登录过一次之后要按「现在到底能不能自己续下去」重新判档，而不是沿用旧结论
+    renewAndProbe(ctx.params[0])
     return {
       ...(await buildState()),
       loginResult: { ok: true, kind: result.kind, via: result.via },
@@ -1320,43 +1349,273 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
     if (error?.needConfirm) {
       throw new HttpError(409, error.message, { needConfirm: true, evidence: error.evidence || null })
     }
-    // 站点要人机验证：不是失败，而是「换条路」——让用户把浏览器里的登录响应导入进来
     if (error?.code === 'BROWSER_LOGIN_REQUIRED') {
-      throw new HttpError(409, error.message, { needSessionImport: true })
+      throw new HttpError(400, error.message, { browserLoginRequired: true })
     }
     throw error
   }
 })
 
 /**
- * 导入登录响应：站点开了人机验证时，用户自己在浏览器里过验证码，
- * 把登录接口返回的 access_token / refresh_token 贴进来。
- * 本工具只接管令牌与后续续期，不做任何验证码绕过。
+ * 手动登录 / 导入会话 / 浏览器同步成功之后的统一收尾：
+ * 先跑一次续期链把能续的都续上，再重探一次把档位与依据更新到最新。
+ * 失败不影响已经成功的登录/导入本身，只记日志。
  */
+function renewAndProbe(providerId) {
+  runRenewChain(providerId, { reason: 'after-login' })
+    .catch((error) => console.warn?.(`[续期链] ${providerId} 失败：${error.message}`))
+    .finally(() => probeLongTermInBackground(providerId))
+}
+
+/** 从本机浏览器（Chrome 系 Local Storage）静默同步该站登录态；无登录态时不动现有令牌。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => {
+  const result = await browserSync.syncProviderFromBrowser(ctx.params[0])
+  invalidatePricing(ctx.params[0])
+  if (result && result.found) {
+    renewAndProbe(ctx.params[0])
+    // 浏览器同步成功：异步识别验证码类型（只填空，不阻塞这次同步）
+    inv.probeCaptchaKindInBackground(ctx.params[0])
+  }
+  return { ...result, state: buildState() }
+})
+
+/** 手动「重新尝试全链」：登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
+  const result = await runRenewChain(ctx.params[0], { reason: 'manual' })
+  invalidatePricing(ctx.params[0])
+  probeLongTermInBackground(ctx.params[0])
+  return { ...result, state: buildState() }
+})
+
+/** 一键清理：杀掉所有「我们起的」后台 Chrome（只认我们 profile 目录，绝不碰用户日常 Chrome） */
+route('POST', /^\/api\/browser\/cleanup$/, async () => {
+  const result = await reapOurChrome({ home: process.env.MANAGE_API_HOME })
+  return { ...result, state: buildState() }
+})
+
+/**
+ * 清除某站的浏览器 profile（默认保留会话以便下次免登录；用户主动清理时才调）。
+ * 清完按 0700 重建空目录，下次启动直接可用。
+ */
+route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => {
+  const dir = clearBrowserProfile(ctx.params[0])
+  return { ok: true, profileDir: dir, state: buildState() }
+})
+
+/**
+ * 后台登录任务登记：每站一份（新一轮覆盖上一轮），只存在内存里 —— 进程重启即视为 idle。
+ * 有了它 POST 才能立刻返回，前端轮询 status 拿进度，不用干等十几秒。
+ */
+const browserLoginJobs = new Map()
+
+/** 捕获成功后顺手同步余额/分组（用户实测「登录完显示余额未同步」） */
+function capturedHook(providerId) {
+  return () => collectProviderSnapshots({ providerId }).catch(() => {})
+}
+
+/** 起一轮后台登录，结果写回登记表；同一站并发由 runBrowserLogin / 调用方拦。 */
+export function startBrowserLoginJob(providerId, options = {}) {
+  const startedAt = new Date().toISOString()
+  const job = { phase: 'running', startedAt, result: null }
+  browserLoginJobs.set(providerId, job)
+  const settle = (phase, result) => {
+    // 期间被新一轮覆盖时，旧结果不许盖掉新的
+    const current = browserLoginJobs.get(providerId)
+    if (current !== job) return
+    job.phase = phase
+    job.result = result
+    job.finishedAt = new Date().toISOString()
+  }
+  try {
+    runBrowserLogin(providerId, { logger: console, ...options, onCaptured: options.onCaptured || capturedHook(providerId) })
+      .then((result) => settle(result && result.phase ? result.phase : 'unknown', result))
+      .catch((error) => settle(
+        error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'failed',
+        {
+          phase: error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'failed',
+          reason: error && error.code === 'BROWSER_LOGIN_BUSY' ? 'busy' : 'browser-error',
+          detail: error && error.message ? error.message : String(error),
+        },
+      ))
+  } catch (error) {
+    // 同步抛出来的（参数/站点不存在之类）也要落到登记表，别让 status 永远 running
+    settle('failed', { phase: 'failed', reason: 'browser-error', detail: error && error.message ? error.message : String(error) })
+  }
+  return job
+}
+
+/**
+ * 后台真实 Chrome 自动登录（Turnstile 站的无感方案）。
+ *
+ * 起一个独立 profile 的 headful Chrome（窗口甩到屏幕外），打开登录页：已经在登录态就
+ * 直接读令牌；否则填账号密码提交，让 Turnstile 自己过，拿到令牌导入 + 续期。
+ * 过不去（如 rapid）就返回 needs-manual，让前端退回「去验证」。
+ *
+ * **默认异步**：用户实测「点完之后过了 10 多秒才建好，建好之后又加载了半天才弹窗」——
+ * 因为这条路由原来要等浏览器起好、导航完才返回。现在立刻回 starting，进度走 status。
+ * 兼容：`?sync=1` 仍走原来的同步行为（返回最终 phase），现有脚本与测试不受影响。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
+  // 允许把「当前输入框里的账号密码」直接带过来（不必先点「登录并启用续期」保存）
+  const body = ctx.body || {}
+  const credential = body.user && body.password ? { user: body.user, password: body.password } : null
+  const wantSync = ctx.query && (ctx.query.get('sync') === '1' || ctx.query.get('sync') === 'true')
+  if (wantSync) {
+    try {
+      const result = await runBrowserLogin(ctx.params[0], {
+        logger: console, credential, onCaptured: capturedHook(ctx.params[0]),
+      })
+      return { ...result, state: buildState() }
+    } catch (error) {
+      if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
+      throw new HttpError(400, error && error.message ? error.message : String(error))
+    }
+  }
+  // 已经在跑就别再起一个（同一错误语义，前端照旧按 409 处理）
+  if (isBrowserLoginActive(ctx.params[0])) {
+    throw new HttpError(409, '这个站正在用浏览器登录，等它结束再试')
+  }
+  const job = startBrowserLoginJob(ctx.params[0], { credential })
+  return { phase: 'starting', started: true, at: job.startedAt, state: buildState() }
+})
+
+/** 后台登录进度的对外形状（只含结论字段，绝不含凭据）。 */
+export function browserLoginStatusOf(providerId) {
+  const job = browserLoginJobs.get(providerId)
+  if (!job) return { phase: 'idle' }
+  const startedMs = Date.parse(job.startedAt)
+  return {
+    phase: job.phase,
+    startedAt: job.startedAt,
+    elapsedMs: Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : null,
+    running: job.phase === 'running',
+    result: job.result
+      ? {
+          phase: job.result.phase || null,
+          reason: job.result.reason || null,
+          detail: job.result.detail || null,
+          expiresAt: job.result.expiresAt || null,
+          keepOpen: Boolean(job.result.keepOpen),
+          chain: job.result.chain || null,
+        }
+      : null,
+  }
+}
+
+/** 后台登录进度：running → captured / needs-manual / cancelled / failed；没跑过就是 idle。 */
+route('GET', /^\/api\/providers\/([\w-]+)\/browser-login\/status$/, async (ctx) => {
+  return browserLoginStatusOf(ctx.params[0])
+})
+
+/**
+ * 取消这个站正在跑的后台浏览器登录（用户实测：空密码误点后「转起来了，没有任何取消方式」）。
+ * 立刻关掉那个 Chrome，正在跑的 browser-login 会以 phase='cancelled' 收尾，令牌一个字节不动。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/browser-login\/cancel$/, async (ctx) => {
+  const cancelled = await cancelBrowserLogin(ctx.params[0])
+  if (!cancelled) throw new HttpError(404, '这个站现在没有在跑后台登录')
+  // 交人接管期间原请求早就返回了（phase=needs-manual），这里把登记表也落成 cancelled，
+  // 前端轮询 status 才能立刻看到「已取消」，而不是一直停在「等你验证」
+  const job = browserLoginJobs.get(ctx.params[0])
+  if (job && (job.phase === 'running' || job.phase === 'needs-manual')) {
+    job.phase = 'cancelled'
+    job.result = { ...(job.result || {}), phase: 'cancelled', reason: 'cancelled', keepOpen: false, detail: '你点了取消，已关掉后台浏览器（没有改动任何令牌）' }
+  }
+  return { ok: true, cancelled: true, state: buildState() }
+})
+
+/**
+ * 打开站点让用户在浏览器里过验证，后台自动把新令牌捡回来。
+ *
+ * 站点（如北辰）登录走 Cloudflare Turnstile，程序登录过不去——但这不该让用户
+ * 去复制粘贴：点一下、浏览器里正常登录、回来什么都不用做。
+ * 立刻返回 waiting（不阻塞 HTTP），前端用下面的 status 轮询。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/capture-login$/, async (ctx) => {
+  try {
+    // 先 precheck：浏览器里已有有效登录态就当场返回 captured（用户本来就在登录态里时
+    // 不必干等 180 秒）；真的没有才打开浏览器进入 waiting
+    const started = await captureLoginAuto(ctx.params[0], { reason: 'manual' })
+    return { ...started, state: buildState() }
+  } catch (error) {
+    if (error && error.code === 'CAPTURE_BUSY') throw new HttpError(409, error.message)
+    throw new HttpError(400, error && error.message ? error.message : String(error))
+  }
+})
+
+/** 捕获进度：waiting / captured / timeout / idle（只回状态，不含任何令牌） */
+route('GET', /^\/api\/providers\/([\w-]+)\/capture-login\/status$/, async (ctx) => {
+  const status = captureStatus(ctx.params[0])
+  const db = await store.readDb()
+  const provider = (db.providers || []).find((p) => p && p.id === ctx.params[0])
+  return { ...status, provider: provider ? { id: provider.id, name: provider.name } : null }
+})
+
+/** 探测一个站的长期能力：默认只做 A+B（只读 + 只测 refresh），full 才真跑账号登录。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/probe-longterm$/, async (ctx) => {
+  const full = Boolean(ctx.body && ctx.body.full)
+  const probe = await probeLongTerm(ctx.params[0], { full })
+  return { ok: true, probe, state: buildState() }
+})
+
+/** User completes the site's browser login, then explicitly imports its session. */
+route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
+  try {
+    await inv.importProviderSession(ctx.params[0], ctx.body?.session)
+  } catch (error) {
+    throw new HttpError(400, error.message)
+  }
+  invalidatePricing(ctx.params[0])
+  collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
+  renewAndProbe(ctx.params[0])
+  // 导入会话后：异步识别验证码类型（只填空，不覆盖用户标注）
+  inv.probeCaptchaKindInBackground(ctx.params[0])
+  return buildState()
+})
+
+/** 显式生成旧版长期令牌，调用者必须确认它会替换旧管理令牌。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/long-lived-token$/, async (ctx) => {
+  if (ctx.body?.confirmReplace !== true) throw new HttpError(400, '请先确认生成会使该账号旧管理令牌失效')
+  await inv.obtainLongLivedToken(ctx.params[0])
+  invalidatePricing(ctx.params[0])
+  return buildState()
+})
+
+route('POST', /^\/api\/providers\/([\w-]+)\/renew-token$/, async (ctx) => {
+  const result = await inv.autoRelogin(ctx.params[0])
+  if (!result.ok) throw new HttpError(400, result.reason)
+  invalidatePricing(ctx.params[0])
+  return buildState()
+})
+
+/**
+ * 续期探测：**只测 refresh**，绝不触发账号登录（避免人机验证/ALTCHA 与冷却污染）。
+ * 失败不覆盖现有有效令牌，只把原因写进 tokenRenewError；面板据此画「长期验证」状态。
+ */
+route('POST', /^\/api\/providers\/([\w-]+)\/test-renew$/, async (ctx) => {
+  return await inv.testTokenRenewal(ctx.params[0])
+})
+
+
+
+/** 兼容旧前端：session-import 与 renew 两个旧路径保留，内部走同一套新实现。 */
 route('POST', /^\/api\/providers\/([\w-]+)\/session-import$/, async (ctx) => {
   const body = ctx.body || {}
-  const input = body.session ?? body // 允许直接贴文本，也允许 {session:{...}}
-  if (input === undefined || input === null || input === '') {
-    throw new HttpError(400, '请把站点登录接口返回的内容贴进来（access_token / refresh_token）')
-  }
+  const input = body.session ?? body
+  if (input === undefined || input === null || input === '') throw new HttpError(400, '请把站点登录接口返回的内容贴进来（access_token / refresh_token）')
   const result = await inv.importProviderSession(ctx.params[0], input)
   invalidatePricing(ctx.params[0])
-  collectProviderSnapshots({ providerId: ctx.params[0] }).catch((error) => {
-    console.error('[导入登录态后采集] 失败：', error)
-  })
+  collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
+  renewAndProbe(ctx.params[0])
+  inv.probeCaptchaKindInBackground(ctx.params[0])
   return { ...(await buildState()), sessionImport: result }
 })
 
-/** 手动触发一次续期（站点卡上的「立即续期」），走与 401 自动续期完全相同的路径。 */
 route('POST', /^\/api\/providers\/([\w-]+)\/renew$/, async (ctx) => {
-  // 用户主动点的：不给 10 分钟冷却拦住（刚自动失败过也能立刻重试），
-  // 也会对已判定失效的会话放行一次（站点可能已经恢复）
   const result = await inv.autoRelogin(ctx.params[0], { force: true, ignoreCooldown: true })
   if (!result.ok) throw new HttpError(400, result.reason || '续期失败')
   invalidatePricing(ctx.params[0])
-  collectProviderSnapshots({ providerId: ctx.params[0] }).catch((error) => {
-    console.error('[续期后采集] 失败：', error)
-  })
+  collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
   return { ...(await buildState()), renew: { ok: true, method: result.method || 'login' } }
 })
 
@@ -1384,6 +1643,8 @@ route('POST', /^\/api\/providers$/, async (ctx) => {
   } catch {
     /* 探测失败不阻断：kind 保持表单选择或 unknown */
   }
+  probeLongTermInBackground(created.id)
+  inv.probeCaptchaKindInBackground(created.id)
   return state
 })
 
@@ -1394,7 +1655,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/detect-kind$/, async (ctx) => {
   if (!provider) throw new HttpError(404, '站点不存在')
   // 带令牌识别：部分站的系别特征接口要求登录（匿名 401/403），
   // 优先 adminToken，其次第一把可用的 API Key
-  const adminToken = await inv.revealAdminToken(provider.id)
+  const adminToken = await inv.ensureAdminToken(provider.id)
   const apiKeys = (
     await Promise.all(
       db.credentials

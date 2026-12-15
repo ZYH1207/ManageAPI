@@ -153,6 +153,23 @@ function shutdown(signal) {
   }, 5000).unref()
 }
 
+// 老凭据回填 + 验证码类型探测 + 启动时回收残留后台 Chrome（失败都不影响启动）
+try {
+  const inv = await import("../core/inventory.js")
+  const backfilled = await inv.backfillLoginUserNames({ logger: console })
+  if (backfilled.updated > 0) console.log(`[凭据迁移] 回填登录用户名 ${backfilled.updated} 个`)
+  const captcha = await inv.backfillCaptchaKind({ logger: console })
+  if (captcha.updated > 0) console.log(`[验证码类型] 回填 ${captcha.updated} 个已知站`)
+  inv.probeAllCaptchaKinds({ logger: console }).then((r) => {
+    if (r.updated > 0) console.log(`[验证码类型] 启动自动识别 ${r.updated} 个站`)
+  }).catch((error) => console.warn("[验证码类型] 启动探测跳过：", error && error.message ? error.message : error))
+} catch (error) { console.warn("[凭据迁移] 跳过：", error && error.message ? error.message : error) }
+try {
+  const { reapOurChrome } = await import("../core/browser/chrome-reaper.js")
+  const swept = await reapOurChrome({ home: process.env.MANAGE_API_HOME })
+  if (swept && swept.killed > 0) console.log(`[后台浏览器] 启动清理：回收 ${swept.killed} 个残留 Chrome 进程`)
+} catch { /* 扫不掉不影响启动 */ }
+
 startProbeScheduler({ runProbes, collectMonitor: collectProviderSnapshots, logger: console })
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => shutdown(signal))
