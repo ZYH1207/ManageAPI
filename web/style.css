@@ -4996,6 +4996,33 @@ body.prov-dragging .drop-zone { display: flex; }
 .table-wrap tr.muted > td { color: var(--faint); }
 
 /* ---------------------------------------------------------- 数据比价（priceboard）
+/* 比价页 v2：就地改价 / 最便宜徽章 / 冻结行序的名次标记 / 未定价块 */
+.pb-best-badge { font-size: 11px; font-weight: 600; color: var(--green, #2ea043); background: color-mix(in srgb, var(--green, #2ea043) 14%, transparent); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
+.pb-price-slot { font: inherit; font-variant-numeric: tabular-nums; background: transparent; border: 1px dashed transparent; border-radius: 4px; padding: 0 3px; color: inherit; cursor: text; }
+.pb-price-slot:hover { border-color: var(--line); }
+.pb-price-slot.is-empty { color: var(--faint); }
+.pb-price-input { width: 76px; font: inherit; font-variant-numeric: tabular-nums; padding: 1px 3px; border-radius: 4px; }
+.pb-cur, .pb-unit { font-size: 11px; padding: 1px 2px; border-radius: 4px; background: transparent; border: 1px solid var(--line); color: var(--muted); }
+.pb-l-currency { display: flex; gap: 4px; align-items: center; }
+.pb-hit { font-variant-numeric: tabular-nums; font-size: 12px; }
+/* 名次变了但行不动：只在行首给一个 ↑2 / ↓1 小标 */
+.pb-rank-delta { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pb-rank-delta.up { color: var(--green, #2ea043); }
+.pb-rank-delta.down { color: var(--danger, #d1242f); }
+.pb-row { position: relative; }
+.pb-row.is-frozen .pb-price { transition: color .2s; }
+.pb-reorder { margin-left: 8px; }
+.pb-unpriced { margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.pb-unpriced summary { cursor: pointer; font-size: 12px; color: var(--muted); list-style: revert; }
+/* 原因只在标题里说一次，不再占一列 */
+.pb-unpriced-why { margin-left: 8px; color: var(--faint); }
+/* 线路表的列头吸顶：长列表滚动时不至于忘了哪列是哪列 */
+.pb-lines-table thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.pb-unpriced-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+.pb-unpriced-table th { text-align: left; font-weight: 500; color: var(--faint); padding: 4px 6px; }
+.pb-unpriced-table td { padding: 3px 6px; border-top: 1px solid var(--line); }
+.pb-unpriced-reason { color: var(--faint); font-size: 11px; }
+
    密度设计：折叠态一行一个模型，但压到 ~34px 高，一屏能看 20+ 个；
    厂牌卡把同厂模型聚在一起，一眼能扫「OpenAI 有哪些、Anthropic 有哪些」。
    展开才出线路表——106 个模型全展开是没法看的。 */

@@ -7027,8 +7027,124 @@ const PROBE_COLS = `<colgroup>
 // 两档都在后端 core/pricing/price-board.js#offersForScope 收口，前端不自己过滤。
 
 /** 口径开关记在本地，和决策页「只显示可使用」同款。默认全站。 */
-const PRICE_BOARD_SCOPE_KEY = 'manageapi.priceBoardScope'
-let priceBoardScope = localStorage.getItem(PRICE_BOARD_SCOPE_KEY) === 'routed' ? 'routed' : 'all'
+/**
+ * 比价页的视图状态（口径 / 厂牌筛选 / 展开了哪些模型）**只有一个来源**。
+ *
+ * 历史教训（用户当年因此弃用这一页）：视角保存的逻辑分散在几处，各自写一份
+ * state，切页/重绘时两边不同步，于是出现「筛选莫名丢了」「打开是空白」。
+ *
+ * 现在的规矩：
+ *   - 一个 localStorage key（`manageapi.priceboard.view`），只通过 updatePriceBoardView() 写；
+ *   - 读的时候做 schema 校验：JSON 坏了 / 类型不对 / 值不认识 → 静默回落默认值，绝不抛错；
+ *   - 视图状态只影响「看什么」，绝不影响价格计算与排序（排序在后端）。
+ */
+const PRICE_BOARD_VIEW_KEY = 'manageapi.priceboard.view'
+const PRICE_BOARD_VIEW_DEFAULTS = Object.freeze({ scope: 'all', vendors: [], expanded: [], unpricedOpen: false })
+
+/** 把任意输入清洗成合法视图状态；不合法的一律回落默认值 */
+function sanitizePriceBoardView(raw) {
+  const base = { scope: PRICE_BOARD_VIEW_DEFAULTS.scope, vendors: [], expanded: [], unpricedOpen: false }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base
+  const out = { ...base }
+  if (raw.scope === 'routed' || raw.scope === 'all') out.scope = raw.scope
+  if (Array.isArray(raw.vendors)) {
+    out.vendors = [...new Set(raw.vendors.filter((v) => typeof v === 'string' && v.length > 0 && v.length <= 64))]
+  }
+  if (Array.isArray(raw.expanded)) {
+    out.expanded = [...new Set(raw.expanded.filter((m) => typeof m === 'string' && m.length > 0 && m.length <= 200))]
+  }
+  // 「还没定价」块的展开状态也走这一个入口（默认折叠：它不该挡在首屏）
+  out.unpricedOpen = raw.unpricedOpen === true
+  return out
+}
+
+function readPriceBoardView() {
+  try {
+    const raw = localStorage.getItem(PRICE_BOARD_VIEW_KEY)
+    if (!raw) return sanitizePriceBoardView(null)
+    return sanitizePriceBoardView(JSON.parse(raw))
+  } catch {
+    // 坏 JSON / localStorage 不可用（隐私模式）：回落默认，页面照常渲染
+    return sanitizePriceBoardView(null)
+  }
+}
+
+let priceBoardViewState = readPriceBoardView()
+
+function writePriceBoardView(next) {
+  try {
+    localStorage.setItem(PRICE_BOARD_VIEW_KEY, JSON.stringify(next))
+  } catch {
+    /* 隐私模式下写不进去也不影响这次浏览 */
+  }
+}
+
+/** 读—改—写的唯一入口：所有视图状态变化都必须走它 */
+function updatePriceBoardView(patch) {
+  priceBoardViewState = sanitizePriceBoardView({ ...priceBoardViewState, ...patch })
+  writePriceBoardView(priceBoardViewState)
+  return priceBoardViewState
+}
+
+/** 当前口径（兼容旧变量名，读的地方不用改） */
+function pbScope() { return priceBoardViewState.scope }
+function pbPickedVendors() { return new Set(priceBoardViewState.vendors) }
+function pbExpandedModels() { return new Set(priceBoardViewState.expanded) }
+
+/**
+ * 改价后冻结行序。
+ *
+ * 用户当年被「改完之后立马窜上去」烦到弃用这一页：存价 → 重新排序 → 那一行
+ * 当场跳走，鼠标还在原来位置，下一次点击就点错了行。
+ *
+ * 所以：保存成功只**标记名次变化**（↑2 / ↓1），行序保持不动；真正的重排只在
+ * 用户显式动作时发生（点「重排」、重新进页面、点刷新）。
+ */
+let priceBoardFrozen = null   // { order: string[], prevRank: Record<string, number> }
+
+function pbCaptureDomOrder() {
+  return [...document.querySelectorAll('#view-priceboard .pb-row')].map((el) => el.dataset.model).filter(Boolean)
+}
+
+function pbFreezeFromDom(items) {
+  const order = pbCaptureDomOrder()
+  if (order.length === 0) return
+  const prevRank = {}
+  items.forEach((board, i) => { prevRank[board.modelKey] = i })
+  priceBoardFrozen = { order, prevRank }
+}
+
+function pbClearFrozen() {
+  priceBoardFrozen = null
+}
+
+/** 按冻结顺序排：冻结里的按原顺序在前，新的追加在后面 */
+function pbSortByFrozen(items) {
+  if (!priceBoardFrozen) return items
+  const idx = new Map(priceBoardFrozen.order.map((m, i) => [m, i]))
+  const frozen = []
+  const fresh = []
+  items.forEach((board, i) => {
+    const pos = idx.get(board.modelKey)
+    if (pos === undefined) fresh.push({ board, i })
+    else frozen.push({ board, pos, i })
+  })
+  frozen.sort((a, b) => a.pos - b.pos)
+  return [...frozen.map((x) => x.board), ...fresh.map((x) => x.board)]
+}
+
+/** 名次变化标记：行不动，只告诉人「它变了」 */
+function pbRankDeltaHtml(modelKey, newRank) {
+  if (!priceBoardFrozen) return ''
+  const prev = priceBoardFrozen.prevRank[modelKey]
+  if (typeof prev !== 'number' || prev === newRank) return ''
+  const diff = prev - newRank
+  if (diff === 0) return ''
+  const up = diff > 0
+  return `<span class="pb-rank-delta ${up ? 'up' : 'down'}" title="${esc(t('保存后它的名次变了（行序不跳，点「重排」才会动）'))}">${up ? '↑' : '↓'}${Math.abs(diff)}</span>`
+}
+
+let priceBoardScope = pbScope()
 /** 后端按需拉回来的数据。不塞进 state：全站口径 99 个模型约 165KB。 */
 let priceBoardData = null
 /**
@@ -7048,8 +7164,7 @@ let pbCompareOpen = false
 
 let priceBoardLoading = null
 let priceBoardError = null
-/** 展开过明细的模型（记 modelKey），轮询重绘后保持展开 */
-const priceBoardExpanded = new Set()
+/** 展开过明细的模型：状态在 priceBoardViewState 里，这里只读不存 */
 /**
  * 选中的厂牌（多选筛选）。**空集合 = 全部显示**。
  *
@@ -7057,7 +7172,7 @@ const priceBoardExpanded = new Set()
  * 而不是一个空列表等着用户去点。点第一个标签才进入「只看这几家」的筛选态，
  * 再点掉最后一个又回到全貌——这样「全部」不需要单独一个按钮。
  */
-const priceBoardVendorPicked = new Set()
+/* 选中的厂牌：同样只读 priceBoardViewState（见 updatePriceBoardView） */
 
 /** 对比项变化后重新拉一次（后端算好 compare.rows），拉完重绘 */
 async function reloadPriceCompare() {
@@ -7100,6 +7215,26 @@ async function loadPriceBoard({ force = false } = {}) {
  * 只有一个站供货时**不写 0%**：0 会被读成「打平」，而真相是「没得比」。
  * 这是本页最容易出错的语义，所以判定只在这里写一次。
  */
+/**
+ * 摘要行的价差：**一句话**说清「比第 2 家便宜多少」。
+ *
+ * 分工要清楚：「最便宜」徽章属于**线路表**（同一个模型下哪家最便宜，第一名唯一）；
+ * 摘要行一行一个模型，它自己就是该模型的最低报价，说「最便宜」没有比较对象。
+ * 之前这里写成「-x%」——用户得反推是谁相对谁，现在直接写清。
+ */
+function priceBoardLeadBadge(board) {
+  if (!board.comparable) {
+    return `<span class="pb-lead none">${esc(t('只有一家供货'))}</span>`
+  }
+  const pct = board.leadPct
+  if (pct === null || pct === undefined) return `<span class="pb-lead none">—</span>`
+  if (Number(pct) <= 0) return `<span class="pb-lead none">${esc(t('与第 2 家同价'))}</span>`
+  const mark = pct >= 20 ? 'big' : pct >= 5 ? 'mid' : 'small'
+  return `<span class="pb-lead ${mark}" title="${esc(t('每百万 token 比第 2 家便宜 {abs}', { abs: priceText(board.leadAbsCny) }))}">${
+    esc(t('比第 2 家便宜 {pct}%', { pct }))
+  }</span>`
+}
+
 function priceBoardLeadText(board) {
   if (!board.comparable) {
     return `<span class="pb-lead none">只有一家供货</span>`
@@ -7120,7 +7255,7 @@ function priceBoardLeadText(board) {
 /** 实测情况：只陈述「测过几次」，不下「可信/可疑」的判定——那是探针页的结论 */
 function priceBoardEvidenceHtml(evidence) {
   if (!evidence || evidence.samples === 0) {
-    return `<span class="pb-evidence none" title="${esc(t('这条供给还没有任何探针或真实流量证据，价格是站方标价'))}">${t('未实测')}</span>`
+    return `<span class="pb-evidence none" title="${esc(t('这条供给还没有任何探针或真实流量证据，价格是站方标价'))}">${t('0 样本')}</span>`
   }
   const tip = t('探针 {p} 次 · 真实流量 {t} 次', { p: evidence.probeSamples, t: evidence.trafficSamples })
   return `<span class="pb-evidence has" title="${esc(tip)}">${esc(evidence.label)}</span>`
@@ -7163,7 +7298,7 @@ function priceBoardVendorGroups(boards) {
       chip: vendorChipClass(items[0]?.display || key),
       items,
       comparable: items.filter((b) => b.comparable).length,
-      picked: priceBoardVendorPicked.has(key),
+      picked: pbPickedVendors().has(key),
     }))
     .sort(
       (a, b) =>
@@ -7175,8 +7310,9 @@ function priceBoardVendorGroups(boards) {
 
 /** 按当前多选筛选出要显示的模型行。空选 = 全部 */
 function priceBoardFilteredBoards(boards) {
-  if (priceBoardVendorPicked.size === 0) return boards
-  return boards.filter((board) => priceBoardVendorPicked.has(priceBoardVendorOf(board)))
+  const picked = pbPickedVendors()
+  if (picked.size === 0) return boards
+  return boards.filter((board) => picked.has(priceBoardVendorOf(board)))
 }
 
 /** 展开后的「全部线路」表：站 / 分组 / 价格 / 输入 / 输出 / 实测 */
@@ -7195,7 +7331,15 @@ const cacheCellHtml = (line) => {
   const basis = line.cachePriceBasis
   const est = line.priceWithCache
   const plain = line.blendedCnyPerMtok
-  if (est === null || est === undefined) return `<span style="color:var(--faint)">—</span>`
+  // 命中率：账单实测（ledgerIndex.cacheHit）才有数字，没有就给「—」。
+  // 用户明确不要用「没测过」这类字样占位——那不是信息，是噪音。
+  const hit = typeof line.cacheHitRate === 'number' && line.cacheHitRate > 0
+    ? Math.round(line.cacheHitRate * 100)
+    : null
+  const hitHtml = `<span class="pb-hit" title="${esc(hit === null ? t('还没有这个站的账单，算不出缓存命中率') : t('账单实测缓存命中率'))}">${
+    hit === null ? '—' : `${hit}%`
+  }</span>`
+  if (est === null || est === undefined) return `${hitHtml}<div class="cell-subline"><span style="color:var(--faint)">—</span></div>`
   const pct = plain > 0 ? Math.round((1 - est / plain) * 100) : null
   const badge = (() => {
     if (basis === 'explicit-zero') {
@@ -7215,7 +7359,66 @@ const cacheCellHtml = (line) => {
   const delta = pct !== null && Math.abs(pct) >= 2
     ? `<span class="pb-l-delta">${pct > 0 ? `-${pct}%` : `+${-pct}%`}</span>`
     : ''
-  return `${priceText(est)}${delta}<div class="cell-subline">${badge}</div>`
+  return `${hitHtml}<div class="cell-subline">${priceText(est)}${delta}${badge}</div>`
+}
+
+/** 币种下拉：站内只认 USD（标价）与 RUSD（真实美元）。用户明确「站内没有 CNY」。 */
+function pbCurrencySelect(line) {
+  const cur = line.currency === 'RUSD' ? 'RUSD' : 'USD'
+  return `<select class="pb-cur" data-act="pb-currency" data-offer="${esc(line.offerId || '')}" title="${esc(t('站内标价币种：USD 站内美元（与人民币 1:1）/ RUSD 真实美元（按汇率换算）'))}">
+    <option value="USD"${cur === 'USD' ? ' selected' : ''}>USD</option>
+    <option value="RUSD"${cur === 'RUSD' ? ' selected' : ''}>RUSD</option>
+  </select>`
+}
+
+/** 计费单位下拉：按百万 token / 按千 token / 按次 */
+function pbUnitSelect(line) {
+  const unit = line.priceUnit === 'per_call' ? 'per_call' : line.priceUnit === 'per_1k' ? 'per_1k' : 'per_token'
+  return `<select class="pb-unit" data-act="pb-unit" data-offer="${esc(line.offerId || '')}" title="${esc(t('计费单位：/M（每百万 token）、/1k（每千 token）、/次（按次计价）'))}">
+    <option value="per_token"${unit === 'per_token' ? ' selected' : ''}>/M</option>
+    <option value="per_1k"${unit === 'per_1k' ? ' selected' : ''}>/1k</option>
+    <option value="per_call"${unit === 'per_call' ? ' selected' : ''}>/次</option>
+  </select>`
+}
+
+/**
+ * 未定价的供给集中一处填价。
+ *
+ * 以前它们散在各厂牌卡里（或者干脆不出现），用户得满页找哪个还没填价。
+ * 这里单独一块：一条一行，价格格直接可点改，填完就进上面的比价。
+ */
+function priceBoardUnpricedHtml(data) {
+  const list = Array.isArray(data?.unpriced) ? data.unpriced : []
+  if (list.length === 0) return ''
+  const rows = list.map((item) => `<tr data-offer="${esc(item.offerId || '')}">
+      <td>${esc(item.providerName || '—')}</td>
+      <td>${esc(item.group || t('默认'))}</td>
+      <td class="mono">${esc(item.upstreamName || item.modelKey || '')}</td>
+      <td>${
+        item.offerId
+          ? `<button type="button" class="price-slot is-empty" data-act="pb-edit-price" data-offer="${esc(item.offerId)}" data-field="inPrice"
+              title="${esc(t('还没填价：点一下输入价格（回车或失焦保存）'))}">—</button>`
+          : '—'
+      }</td>
+    </tr>`).join('')
+  // 原因在标题里说**一次**，不再占一列、60 行重复同一句话
+  const noPrice = list.filter((it) => it.reason !== 'no-benchmark').length
+  const noBench = list.length - noPrice
+  const why = [
+    noPrice ? t('{n} 条站点没给价', { n: noPrice }) : '',
+    noBench ? t('{n} 条基准价表里没有这个模型', { n: noBench }) : '',
+  ].filter(Boolean).join(' · ')
+  // 默认折叠：这块不该挡在首屏，展开状态同样存进 manageapi.priceboard.view
+  const open = priceBoardViewState.unpricedOpen === true
+  return `<details class="pb-unpriced" data-pb-unpriced${open ? ' open' : ''}>
+    <summary data-act="toggle-priceboard-unpriced">${esc(t('还没定价的供给 {n} 条', { n: list.length }))}${
+      why ? `<span class="pb-unpriced-why">${esc(why)}</span>` : ''
+    }</summary>
+    <table class="pb-unpriced-table">
+      <thead><tr><th>${t('站点')}</th><th>${t('分组')}</th><th>${t('模型')}</th><th>${t('填价')}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </details>`
 }
 
 function priceBoardLinesHtml(board) {
@@ -7232,14 +7435,27 @@ function priceBoardLinesHtml(board) {
         const times = line.blendedCnyPerMtok / cheapestPrice
         delta = times >= 3 ? t('贵 {n} 倍', { n: Math.round(times) }) : t('+{p}%', { p: Math.round((times - 1) * 100) })
       }
-      return `<tr class="${i === 0 ? 'pb-line-best' : ''}">
-        <td class="pb-l-rank">${i + 1}</td>
+      // 价格格是**输入框**：点一下就地改，回车/失焦保存（只 PATCH 那一格，不重建列表）
+      const editCell = (field, value, title) => `<button type="button"
+        class="price-slot pb-price-slot${value === null || value === undefined ? ' is-empty' : ''}"
+        data-act="pb-edit-price" data-offer="${esc(line.offerId || '')}" data-field="${field}"
+        data-model="${esc(board.modelKey)}"
+        title="${esc(title)}">${value === null || value === undefined ? '—' : esc(value)}</button>`
+      return `<tr class="${i === 0 ? 'pb-line-best' : ''}" data-offer="${esc(line.offerId || '')}" data-model="${esc(board.modelKey)}">
+        <td class="pb-l-rank">${i + 1}${pbRankDeltaHtml(board.modelKey, i)}${
+          i === 0 ? `<span class="pb-best-badge" title="${esc(t('这个模型下最便宜的那条线路'))}">${esc(t('最便宜'))}</span>` : ''
+        }</td>
         <td class="pb-l-site">${esc(line.providerName || '—')}</td>
         <td class="pb-l-group">${esc(line.group || t('默认'))}</td>
         <td class="pb-l-price">${priceText(line.blendedCnyPerMtok)}${
           delta === null ? '' : `<span class="pb-l-delta">${esc(delta)}</span>`
         }</td>
-        <td class="pb-l-io">${priceText(line.inCnyPerMtok)} / ${priceText(line.outCnyPerMtok)}</td>
+        <td class="pb-l-io">${
+          editCell('inPrice', line.offerInPrice, t('输入价：点一下就地改，回车或失焦保存，Esc 取消'))
+        }<span class="ps-sep">/</span>${
+          editCell('outPrice', line.offerOutPrice, t('输出价：点一下就地改，回车或失焦保存，Esc 取消'))
+        }</td>
+        <td class="pb-l-currency">${pbCurrencySelect(line)}${pbUnitSelect(line)}</td>
         <td class="pb-l-cache">${cacheCellHtml(line)}</td>
         <td class="pb-l-ev">${priceBoardEvidenceHtml(line.evidence)}</td>
       </tr>`
@@ -7252,8 +7468,9 @@ function priceBoardLinesHtml(board) {
         <th>${t('站点')}</th>
         <th>${t('分组')}</th>
         <th class="pb-l-price">${t('混合价')}</th>
-        <th class="pb-l-io">${t('输入 / 输出')}</th>
-        <th class="pb-l-cache" title="${esc(t('按 95% 缓存命中估算的混合价；只做参考，不参与排序'))}">${t('含缓存')}</th>
+        <th class="pb-l-io">${t('输入 / 输出（可点改）')}</th>
+        <th class="pb-l-currency">${t('币种 / 单位')}</th>
+        <th class="pb-l-cache" title="${esc(t('命中率来自账单实测；没有账单就是「—」。含缓存价按设置的命中率估算，只参考不排序'))}">${t('缓存')}</th>
         <th class="pb-l-ev">${t('实测')}</th>
       </tr></thead>
       <tbody>${rows}</tbody>
@@ -7397,7 +7614,7 @@ function renderPriceBoard() {
   }
 
   const groups = priceBoardVendorGroups(boards)
-  const picked = priceBoardVendorPicked
+  const picked = pbPickedVendors()
   const visible = priceBoardFilteredBoards(boards)
 
   // 筛选条：一排厂牌标签，可多选。空选 = 全部（不需要单独的「全部」按钮——
@@ -7424,21 +7641,30 @@ function renderPriceBoard() {
   const sections = groups
     .filter((group) => picked.size === 0 || picked.has(group.key))
     .map((group) => {
-      const rows = group.items
-        .map((board) => {
-          const open = priceBoardExpanded.has(board.modelKey)
+      // 冻结顺序：保存价格后行不许当场跳，只有用户点「重排」或重进页面才按新价排
+      const ordered = pbSortByFrozen(group.items)
+      const rows = ordered
+        .map((board, rowIndex) => {
+          const open = pbExpandedModels().has(board.modelKey)
           const cheap = board.cheapest
           const lineCount = (board.allLines || []).length
           return `
-          <div class="pb-row${open ? ' open' : ''}" data-model="${esc(board.modelKey)}">
+          <div class="pb-row${open ? ' open' : ''}${priceBoardFrozen ? ' is-frozen' : ''}" data-model="${esc(board.modelKey)}" data-rank="${rowIndex}">
+            ${pbRankDeltaHtml(board.modelKey, rowIndex)}
             <button class="pb-row-head" data-act="toggle-price-board" data-model="${esc(board.modelKey)}"
               title="${esc(t('点开看这个模型的全部线路'))}">
               <span class="pb-name">${esc(board.display || board.modelKey)}</span>
-              <span class="pb-where">${esc(cheap.providerName || '—')}${
+              <span class="pb-where">${
+                // 折行态也要能一眼看到「最便宜」：这张行显示的就是该模型最便宜的那条线路，
+                // 其它线路更贵（展开可看）。徽章只给这一处，避免同一行两个「最便宜」。
+                board.comparable
+                  ? `<span class="pb-best-badge" title="${esc(t('这是这个模型下最便宜的线路；展开可看其它 {n} 条更贵的', { n: Math.max(0, (board.allLines || []).length - 1) }))}">${esc(t('最便宜'))}</span>`
+                  : ''
+              }${esc(cheap.providerName || '—')}${
                 cheap.group ? `<span class="pb-where-group">${esc(cheap.group)}</span>` : ''
               }</span>
-              <span class="pb-price">${priceText(cheap.blendedCnyPerMtok)}</span>
-              <span class="pb-lead-cell">${priceBoardLeadText(board)}</span>
+              <span class="pb-price" data-pb-price>${priceText(cheap.blendedCnyPerMtok)}</span>
+              <span class="pb-lead-cell">${priceBoardLeadBadge(board)}</span>
               <span class="pb-ev-cell">${priceBoardEvidenceHtml(cheap.evidence)}</span>
               <span class="pb-linecount">${lineCount > 1 ? t('{n} 条线', { n: lineCount }) : ''}</span>
               <span class="pb-caret">${open ? '▾' : '▸'}</span>
@@ -7466,10 +7692,13 @@ function renderPriceBoard() {
 
   view.innerHTML = `
     ${scopeSwitch}
-    <div class="pb-summary">${esc(summary?.text || '')}${picked.size > 0 ? ` · ${t('已筛 {n} 家', { n: picked.size })}` : ''}</div>
+    <div class="pb-summary">${esc(summary?.text || '')}${picked.size > 0 ? ` · ${t('已筛 {n} 家', { n: picked.size })}` : ''}${
+      priceBoardFrozen ? `<button class="ghost tiny pb-reorder" data-act="reorder-price-board" title="${esc(t('改价后行序被冻结了（免得当场跳走）。点这里按当前价格重新排序'))}">${t('重排')}</button>` : ''
+    }</div>
     ${priceBoardCompareHtml(priceBoardData, boards)}
     ${filterBar}
     <div class="pb-vendors">${sections}${emptyFiltered}</div>
+    ${priceBoardUnpricedHtml(priceBoardData)}
     <div class="pb-foot">
       ${t('价格是「每百万 token 混合价」（输入 {w}% / 输出 {r}%），按站方标价与倍率换算，与比价页同一套算法。点任意一行看这个模型的全部线路。', {
         w: Math.round((Number(state.settings?.blendInputWeight) || 0.25) * 100),
@@ -7479,6 +7708,58 @@ function renderPriceBoard() {
 }
 
 /** 进页面时拉一次；和探针花费一样按需，不参与 15 秒轮询 */
+/**
+ * 改价后的**局部刷新**：重算数据，但只改文字，不重建行、不改行序。
+ *
+ * 为什么不用 render()：整页重建会把正在编辑的输入框换掉（焦点丢），
+ * 而且重排之后行会当场跳走——这正是用户当年被烦到的那两件事。
+ */
+async function pbRefreshInPlace() {
+  const beforeOrder = pbCaptureDomOrder()
+  await loadPriceBoard({ force: true })
+  if (activeTab !== 'priceboard') return
+  const boards = priceBoardData?.boards || []
+  const byModel = new Map(boards.map((b) => [b.modelKey, b]))
+  const rows = [...document.querySelectorAll('#view-priceboard .pb-row')]
+  rows.forEach((row, i) => {
+    const board = byModel.get(row.dataset.model)
+    if (!board) return
+    row.dataset.rank = String(i)
+    const priceEl = row.querySelector('[data-pb-price]')
+    if (priceEl) priceEl.textContent = priceText(board.cheapest?.blendedCnyPerMtok)
+    const leadEl = row.querySelector('.pb-lead-cell')
+    if (leadEl) leadEl.innerHTML = priceBoardLeadBadge(board)
+    // 名次标记：先摘旧的再插新的（行本身不动）
+    row.querySelectorAll(':scope > .pb-rank-delta').forEach((el) => el.remove())
+    const mark = pbRankDeltaHtml(row.dataset.model, i)
+    if (mark) row.insertAdjacentHTML('afterbegin', mark)
+    // 展开着的线路表：刷新价格格与缓存列（同样只改文字）
+    const lineRows = row.querySelectorAll('tr[data-offer]')
+    const lines = board.allLines || []
+    lineRows.forEach((tr) => {
+      const line = lines.find((l) => l.offerId && l.offerId === tr.dataset.offer)
+      if (!line) return
+      const priceCell = tr.querySelector('.pb-l-price')
+      if (priceCell) priceCell.textContent = priceText(line.blendedCnyPerMtok)
+      const inBtn = tr.querySelector('[data-field="inPrice"]')
+      if (inBtn && document.activeElement !== inBtn) inBtn.textContent = line.offerInPrice === null || line.offerInPrice === undefined ? '—' : String(line.offerInPrice)
+      const outBtn = tr.querySelector('[data-field="outPrice"]')
+      if (outBtn && document.activeElement !== outBtn) outBtn.textContent = line.offerOutPrice === null || line.offerOutPrice === undefined ? '—' : String(line.offerOutPrice)
+      const cacheCell = tr.querySelector('.pb-l-cache')
+      if (cacheCell) cacheCell.innerHTML = cacheCellHtml(line)
+    })
+  })
+  // 行序没动（断言靠它）：把顺序记进冻结表，之后的重绘也保持
+  if (beforeOrder.length && priceBoardFrozen) priceBoardFrozen.order = beforeOrder
+  // 冻结期间把「重排」按钮补出来（不重建列表，只往摘要行里塞一个按钮）
+  if (priceBoardFrozen && !document.querySelector('#view-priceboard [data-act="reorder-price-board"]')) {
+    const summary = document.querySelector('#view-priceboard .pb-summary')
+    if (summary) {
+      summary.insertAdjacentHTML('beforeend', `<button class="ghost tiny pb-reorder" data-act="reorder-price-board" title="${esc(t('改价后行序被冻结了（免得当场跳走）。点这里按当前价格重新排序'))}">${t('重排')}</button>`)
+    }
+  }
+}
+
 async function ensurePriceBoard() {
   if (priceBoardData && priceBoardData.scope === priceBoardScope) return
   await loadPriceBoard()
@@ -12438,13 +12719,10 @@ document.addEventListener('click', async (event) => {
 
   if (action === 'set-price-board-scope') {
     const next = actionButton.dataset.scope === 'routed' ? 'routed' : 'all'
-    if (next === priceBoardScope) return
+    if (next === pbScope()) return
+    updatePriceBoardView({ scope: next })
     priceBoardScope = next
-    try {
-      localStorage.setItem(PRICE_BOARD_SCOPE_KEY, priceBoardScope)
-    } catch {
-      /* 隐私模式下 localStorage 可能不可用 */
-    }
+    pbClearFrozen()
     // 换口径要重新算：数据在后端按 scope 过滤，前端不自己筛
     priceBoardData = null
     renderPriceBoard()
@@ -12458,19 +12736,116 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+  // ---------------------------------------------------------------- 比价页就地改价
+  //
+  // 和定价弹窗那套（edit-price-slot → render()）刻意不同：
+  // 这里**保存后不重建列表**。用户当年就是被「改完立刻窜位 + 输入框被重建」逼走的。
+  // 所以：PATCH → 只更新那一格 → 后台重算一次 → 只刷新价格文案与名次标记，行序不动。
+  if (action === 'pb-edit-price') {
+    const offerId = actionButton.dataset.offer
+    const field = actionButton.dataset.field
+    const modelKey = actionButton.dataset.model || ''
+    if (!offerId || !field) return
+    const input = document.createElement('input')
+    input.type = 'number'
+    input.step = '0.001'
+    input.className = 'price-slot-input pb-price-input'
+    input.dataset.offer = offerId
+    input.dataset.field = field
+    input.value = actionButton.textContent.trim() === '—' ? '' : actionButton.textContent.trim()
+    input.title = t('回车保存，Esc 取消；留空 = 清空')
+    actionButton.replaceWith(input)
+    input.focus()
+    input.select()
+    let done = false
+    const restore = (text) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = `price-slot pb-price-slot${text === '—' ? ' is-empty' : ''}`
+      btn.dataset.act = 'pb-edit-price'
+      btn.dataset.offer = offerId
+      btn.dataset.field = field
+      btn.dataset.model = modelKey
+      btn.textContent = text
+      input.replaceWith(btn)
+      // 焦点回到刚改的这一格：保存不该把人踢出编辑状态
+      try { btn.focus() } catch { /* 元素可能已随重绘消失 */ }
+      return btn
+    }
+    const commit = async () => {
+      if (done) return
+      done = true
+      const raw = input.value.trim()
+      const value = raw === '' ? null : Number(raw)
+      if (value !== null && !Number.isFinite(value)) { restore(input.value); return }
+      restore(raw === '' ? '—' : String(raw))
+      // 冻结当前行序：保存完行不动，名次变化只用 ↑↓ 标
+      const items = priceBoardData?.boards || []
+      if (!priceBoardFrozen) pbFreezeFromDom(items.filter(() => true))
+      try {
+        state = await api('PATCH', `/api/offers/${offerId}`, { [field]: value })
+        await pbRefreshInPlace()
+      } catch (error) {
+        toast(error.message, true)
+      }
+    }
+    input.addEventListener('change', (e) => e.stopPropagation())
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void commit() }
+      if (e.key === 'Escape') { done = true; restore(actionButton.textContent.trim()) }
+    })
+    input.addEventListener('blur', () => { if (!done) void commit() })
+    return
+  }
+
+  // 币种：站内只有 USD / RUSD 两种（用户明确没有 CNY）
+  if (action === 'pb-currency' || action === 'pb-unit') {
+    const offerId = actionButton.dataset.offer
+    if (!offerId) return
+    const field = action === 'pb-currency' ? 'currency' : 'priceUnit'
+    const value = actionButton.value
+    try {
+      state = await api('PATCH', `/api/offers/${offerId}`, { [field]: value })
+      await pbRefreshInPlace()
+    } catch (error) {
+      toast(error.message, true)
+    }
+    return
+  }
+
+  // 「还没定价的供给」块折叠/展开：状态照样只写 manageapi.priceboard.view
+  if (action === 'toggle-priceboard-unpriced') {
+    const details = actionButton.closest('details')
+    const next = !(details && details.hasAttribute('open'))
+    updatePriceBoardView({ unpricedOpen: next })
+    if (details) details.open = next
+    return
+  }
+
+  // 显式重排：只有这一个动作（以及重新进页面）才按新价格重新排序
+  if (action === 'reorder-price-board') {
+    pbClearFrozen()
+    renderPriceBoard()
+    translateDom($('#view-priceboard') || document.body)
+    toast(t('已按当前价格重排'))
+    return
+  }
+
   if (action === 'pick-price-board-vendor') {
     const vendor = actionButton.dataset.vendor
     if (!vendor) return
     // 多选开关：点一次选中，再点取消。全部取消 = 回到「看全部」
-    if (priceBoardVendorPicked.has(vendor)) priceBoardVendorPicked.delete(vendor)
-    else priceBoardVendorPicked.add(vendor)
+    const next = pbPickedVendors()
+    if (next.has(vendor)) next.delete(vendor)
+    else next.add(vendor)
+    updatePriceBoardView({ vendors: [...next] })
     renderPriceBoard()
     translateDom($('#view-priceboard') || document.body)
     return
   }
 
   if (action === 'clear-price-board-vendor') {
-    priceBoardVendorPicked.clear()
+    updatePriceBoardView({ vendors: [] })
     renderPriceBoard()
     translateDom($('#view-priceboard') || document.body)
     return
@@ -12479,8 +12854,10 @@ document.addEventListener('click', async (event) => {
   if (action === 'toggle-price-board') {
     const modelKey = actionButton.dataset.model
     if (!modelKey) return
-    if (priceBoardExpanded.has(modelKey)) priceBoardExpanded.delete(modelKey)
-    else priceBoardExpanded.add(modelKey)
+    const nextExpanded = pbExpandedModels()
+    if (nextExpanded.has(modelKey)) nextExpanded.delete(modelKey)
+    else nextExpanded.add(modelKey)
+    updatePriceBoardView({ expanded: [...nextExpanded] })
     renderPriceBoard()
     translateDom($('#view-priceboard') || document.body)
     return
