@@ -1,0 +1,56 @@
+# 官网静态站
+
+ManageAPI 的产品官网。纯 HTML / CSS / JS，没有依赖、没有构建步骤。
+
+## 本地预览
+
+直接双击 `index.html`，或起一个静态服务：
+
+```bash
+python -m http.server 8000 -d site   # 或直接双击 index.html
+```
+
+改完刷新浏览器即可。
+
+## 目录
+
+```
+site/
+  index.html      单页：Hero / 能力 / 界面 / 快速开始 / 开源 / FAQ
+  style.css       配色与 web/style.css 同源，改产品配色时同步这里
+  main.js         主题切换、界面 Tab、复制按钮、GitHub 数据
+  assets/         截图（浅色 + 深色两套，WebP）
+```
+
+## 截图
+
+`assets/shot-<页面>-<light|dark>.webp` 由 `.test/capture-shots.mjs` 抓取后转码：
+
+- 浅色：`node .test/capture-shots.mjs`，输出到 `docs/`
+- 深色：`SHOT_THEME=dark SHOT_OUT=<目录> node .test/capture-shots.mjs`
+
+用 Python + Pillow 转 WebP（quality 82），单张控制在 100KB 以内。
+
+## 部署
+
+只上传 `site/` 目录即可，服务器不需要 Node。
+
+- **静态托管**：把 `site/` 设为发布目录
+- **自己的服务器（Caddy）**：
+
+  ```caddy
+  manageapi.example.com {
+      root * /srv/manageapi-site
+      file_server
+      encode zstd gzip
+  }
+  ```
+
+- 不建议把网关 daemon 部署到公网；这里只放静态页面
+
+## 注意
+
+- 不往 `site/` 放任何 `db.json`、`master.key`、真实 Key 或用量数据
+- 首页的 Star / Issue 数是快照值，联网时会用 GitHub API 覆盖；离线时保持快照
+- `package.json` 的 `files` 只包含 `core`、`daemon`、`web`，`site/` 不会进 npm 包；
+  Release 打包时按需指定目录即可（例如 `git archive HEAD core daemon web package.json README.md README.en.md LICENSE`）

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+# 官网是纯静态页；文档与源码在 GitHub，不在此站
