@@ -12635,7 +12635,7 @@ const TAB_META = {
   decision: { title: '智能决策', sub: '候选排序与手动调整' },
   priceboard: { title: '数据比价', sub: '同一模型到底哪家实惠' },
   probes: { title: '探针', sub: '指纹 / 截断 / 计费 / 缓存' },
-  protocol: { title: '协议探查', sub: '表面协议 · 真实协议 · 原生能力差异' },
+  protocol: { title: '能力探查', sub: '关键能力是否完整 · 协议原生还是翻译层 · 逐项明细' },
   gateway: { title: '网关', sub: '一个入口接管全部流量' },
   usage: { title: '用量', sub: '按 Key / 模型 / 站点统计' },
   channels: { title: '渠道状态', sub: '各站公布的渠道健康、近 60 次探测与缓存表现' },

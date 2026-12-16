@@ -16,6 +16,7 @@
  */
 
 import { PROTOCOLS, PROTOCOL_ORDER, capabilitiesFor } from './protocol-catalog.js'
+import { summarizeKeyCapabilities } from './key-capabilities.js'
 import { protocolVerdict, overallAdvice } from './protocol-verdict.js'
 
 export { PROTOCOLS, PROTOCOL_ORDER }
@@ -2107,6 +2108,8 @@ function summarize(protocols, requests, durationMs) {
     realProtocols,
     readyProtocols,
     capabilities: { pass, fail, flaky, unknown: unknownCount, total: pass + fail + flaky + unknownCount },
+    // 关键能力总览（能力探查第一屏）：跨协议汇总「最关键的几项能力是否具备」
+    keyCapabilities: summarizeKeyCapabilities(protocols),
     requests: requests.length,
     durationMs,
   }

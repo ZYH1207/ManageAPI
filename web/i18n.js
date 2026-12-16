@@ -328,6 +328,9 @@ const EN = {
   '探针': 'Probes',
   '检测是否偷工': 'Quality checks',
   '协议探查': 'Protocols',
+  '能力探查': 'Capability probe',
+  '能力记录': 'Capability records',
+  '关键能力是否完整 · 协议原生还是翻译层 · 逐项明细': 'Key capabilities complete? · native protocol or translation layer · per-item detail',
   '表面协议与真实协议': 'Surface vs real protocol',
   '表面协议 · 真实协议 · 原生能力差异': 'Surface vs real protocol vs native capabilities',
   '协议记录': 'Protocol log',
@@ -1960,6 +1963,57 @@ Object.assign(EN, {
     'Following the site again — the next sync applies the currency the site declares.',
   '手选': 'Custom',
 
+  // ---- 能力探查：关键能力总览（web/protocol-view.js + core/probe/key-capabilities.js）
+  '上游 API 能力是否完整？': 'Are the upstream API capabilities complete?',
+  '以下是最关键的几项 API 功能；若不完整，需要其它替代方案补充。':
+    'These are the most critical API capabilities; if any are missing, an alternative workaround is needed.',
+  '完整：{n}/{m} 项具备': 'Complete: {n}/{m} available',
+  '不完整：缺 {n} 项': 'Incomplete: {n} missing',
+  '部分未测：{n}/{m} 项具备': 'Partly untested: {n}/{m} available',
+  '具备（{p}）': 'Available ({p})',
+  '部分具备（{p}）': 'Partial ({p})',
+  '缺失': 'Missing',
+  '未测 / 无法判定': 'Untested / unknown',
+  '替代方案：': 'Workaround: ',
+  '注意：{p} 是翻译层（表面协议背后实际翻成 Chat）。对应客户端接入会更慢，且 previous_response_id / store / instructions 等原生特性可能缺失。':
+    'Note: {p} is a translation layer (the surface protocol is actually translated to Chat behind the scenes). Clients on it will be slower and may lack native features such as previous_response_id / store / instructions.',
+  '工具循环': 'Tool loop',
+  '函数工具调用 + 工具结果回放（agent 读写文件、执行命令的命脉）':
+    'Function tool calls + tool result round-trip (what lets an agent read/write files and run commands)',
+  '缺了只能陪聊；换支持工具调用的线路，或只当普通问答用。':
+    'Without it the model can only chat; switch to a line that supports tool calls, or use it only for Q&A.',
+  '流式输出': 'Streaming output',
+  'SSE 逐块返回，长回答不用等整段生成完才出现':
+    'SSE chunks as they arrive — long answers show up without waiting for the whole reply',
+  '没有流式，长回答界面像卡死；尽量换原生流式的线路。':
+    'Without streaming, long answers look frozen; prefer a line with native streaming.',
+  '系统提示': 'System prompt',
+  'system / instructions 被模型采纳（角色设定与规则）':
+    'system / instructions are honored by the model (persona and rules)',
+  '系统提示被忽略会丢规则；需把规则塞进用户消息或换线路。':
+    'Ignored system prompts drop your rules; put them into the user message or switch lines.',
+  '长上下文': 'Long context',
+  '约 2 万字符输入里仍能记住开头埋的信息': 'Still recalls facts placed at the start of ~20k characters of input',
+  '长文读不全；把输入拆小分段喂，或换支持长上下文的线路。':
+    'Long inputs lose their beginning; split the input or switch to a long-context line.',
+  '截断信号': 'Truncation signal',
+  'max_tokens 用完时明确告知被截断（stop_reason=length / incomplete）':
+    'Explicitly reports truncation when max_tokens runs out (stop_reason=length / incomplete)',
+  '无法知道输出被砍断；把 max_tokens 调大或拆成多轮输出。':
+    'You cannot tell the output was cut; raise max_tokens or split the output across turns.',
+  '图片输入': 'Image input',
+  '能读懂截图 / 图片内容': 'Can read screenshots / image content',
+  '看不了截图；先把图片转成文字描述，或换支持视觉的线路。':
+    'Cannot see screenshots; describe the image in text first or switch to a vision-capable line.',
+  '思考 / 推理回传': 'Thinking / reasoning output',
+  '返回思考过程 / reasoning 内容': 'Returns thinking / reasoning content',
+  '看不到思考过程、排查降智少一条线索；部分推理模型质量下降。':
+    'You lose visibility into reasoning and one signal for detecting degraded models; some reasoning models get worse.',
+  '服务端联网搜索': 'Server-side web search',
+  '上游自己执行联网搜索并返回结果（Anthropic web_search_20250305 / Responses web_search / Gemini google_search / Chat web_search_options）':
+    'The upstream runs web search itself and returns results (Anthropic web_search_20250305 / Responses web_search / Gemini google_search / Chat web_search_options)',
+  '上游不搜；需配置支持联网的搜索模型或外部搜索 API 代搜（如 Magpie 式搜索转发）。':
+    'The upstream does not search; configure a search-capable model or an external search API to search on its behalf (e.g. Magpie-style search relay).',
   // ---- 协议探查（web/protocol-view.js）
   '检测模式': 'Depth',
   '轻量': 'Lite',
