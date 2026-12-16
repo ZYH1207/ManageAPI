@@ -17,6 +17,8 @@
  * 形状，怎么用由调用方决定。
  */
 
+import { responsesPayloadSearched, chatPayloadSearched } from './web-search.js'
+
 /** Responses 的终态事件；流到这两个之一就说明这一轮结束了 */
 const RESPONSES_TERMINAL = new Set(['response.completed', 'response.incomplete'])
 
@@ -275,6 +277,8 @@ export function createStreamInspector(protocol, { clientWantsUsage = false } = {
     textTail: '',
     hasToolCalls: false,
     finishReason: null,
+    // 响应里出现了服务端联网搜索的执行证据（web_search_call / server_tool_use / citations）
+    webSearchUsed: false,
   }
   const rememberText = (piece) => {
     if (!piece) return
@@ -320,9 +324,14 @@ export function createStreamInspector(protocol, { clientWantsUsage = false } = {
           rememberText(String(parsed.delta || ''))
         } else if (type === 'response.output_item.added' || type === 'response.output_item.done') {
           if (TOOL_ITEM_TYPES.has(parsed.item?.type)) state.hasToolCalls = true
+          if (responsesPayloadSearched({ output: [parsed.item] })) state.webSearchUsed = true
+        } else if (type === 'response.output_text.annotation.added') {
+          // 有的兼容层把 url_citation 作为独立引用事件发出来
+          if (parsed.annotation) state.webSearchUsed = true
         } else if (RESPONSES_TERMINAL.has(type)) {
           const response = parsed.response || {}
           state.usage = normalizeUsage('responses', response.usage) || state.usage
+          if (responsesPayloadSearched(response)) state.webSearchUsed = true
           if (type === 'response.incomplete') state.finishReason = 'length'
 
           // 有些兼容层一个 delta 都不发，只在终态里给整段 output。
@@ -378,6 +387,7 @@ export function createStreamInspector(protocol, { clientWantsUsage = false } = {
         }
         if (choice.finish_reason) state.finishReason = choice.finish_reason
       }
+      if (chatPayloadSearched(parsed)) state.webSearchUsed = true
 
       // 第一个事件就是错误：还没提交，可以换站
       if (parsed?.error) {
@@ -444,6 +454,7 @@ export function extractNonStream(protocol, payload) {
         hasToolCalls,
         finishReason,
         promptTokens: usage?.prompt_tokens ?? null,
+        webSearchUsed: responsesPayloadSearched(payload),
       },
     }
   }
@@ -465,6 +476,7 @@ export function extractNonStream(protocol, payload) {
       hasToolCalls: Boolean(message.tool_calls?.length),
       finishReason: choice?.finish_reason ?? null,
       promptTokens: usage?.prompt_tokens ?? null,
+      webSearchUsed: chatPayloadSearched(payload),
     },
   }
 }

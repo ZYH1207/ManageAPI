@@ -7,6 +7,8 @@
  * 只旁路解析 usage 用于记账。
  */
 
+import { anthropicPayloadSearched } from './web-search.js'
+
 /** 上游路径（与 upstreamPathFor('anthropic') 同一口径） */
 export const ANTHROPIC_MESSAGES_PATH = '/messages'
 
@@ -28,6 +30,7 @@ export function buildAnthropicUpstreamBody(rawBody, upstreamModel) {
  */
 export function createAnthropicUsageCollector() {
   let usage = null
+  let searched = false
   const TAIL_MAX = 256 * 1024
   const LF = String.fromCharCode(10)
   let tail = ''
@@ -44,6 +47,7 @@ export function createAnthropicUsageCollector() {
     if (!obj || typeof obj !== 'object') return
     if (obj.message && obj.message.usage) merge(obj.message.usage)
     if (obj.usage) merge(obj.usage)
+    if (anthropicPayloadSearched(obj)) searched = true
   }
   const consumeLine = (line) => {
     const trimmed = line.trim()
@@ -82,6 +86,10 @@ export function createAnthropicUsageCollector() {
         }
       }
       return usage
+    },
+    /** 响应里有没有服务端联网搜索的执行证据（server_tool_use / web_search_tool_result） */
+    searchUsed() {
+      return searched
     },
   }
 }

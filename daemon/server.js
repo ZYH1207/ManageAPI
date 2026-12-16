@@ -68,6 +68,7 @@ import {
 } from '../core/gateway/anthropic-passthrough.js'
 // Gemini 原生协议纯透传：入口 /v1beta/models/{model}:action → 上游协议为 gemini 的站，
 // 请求体与响应字节一字不改，只旁路解析 usageMetadata 记账（不做方言翻译）
+import { searchDeclaredInRequest, geminiPayloadSearched, anthropicPayloadSearched } from '../core/gateway/web-search.js'
 import {
   parseGeminiModelPath,
   geminiUpstreamUrl,
@@ -7987,7 +7988,7 @@ async function streamAttempt({
 
     cleanup()
     phase.mark('done')
-    const { usage, contentChars, textChars, reasoningChars, hasToolCalls, finishReason, textTail } = inspector.state
+    const { usage, contentChars, textChars, reasoningChars, hasToolCalls, finishReason, textTail, webSearchUsed } = inspector.state
     const net = phase.finish()
     return {
       committed,
@@ -8006,12 +8007,13 @@ async function streamAttempt({
         hasToolCalls,
         finishReason,
         promptTokens: usage?.prompt_tokens ?? null,
+        webSearchUsed: Boolean(webSearchUsed),
       },
     }
   } catch (error) {
     await reader.cancel().catch(() => {})
     cleanup()
-    const { usage, contentChars, textChars, reasoningChars, hasToolCalls, finishReason, textTail } = inspector.state
+    const { usage, contentChars, textChars, reasoningChars, hasToolCalls, finishReason, textTail, webSearchUsed } = inspector.state
     // 客户端自己取消的请求不是站的错，也不是断流。
     //
     // 这里**保留原始错误文本**，只用 clientAbort 这个标记区分——因为
@@ -8042,6 +8044,7 @@ async function streamAttempt({
         hasToolCalls,
         finishReason,
         promptTokens: usage?.prompt_tokens ?? null,
+        webSearchUsed: Boolean(webSearchUsed),
       },
     }
   }
@@ -8579,6 +8582,7 @@ async function handleGeminiPassthrough(req, res, db, keyRecord, { isFreeEntry = 
     return geminiError(res, 400, 'contents 必须是非空数组')
   }
 
+  const webSearchDeclared = searchDeclaredInRequest('gemini', body)
   const parsed = resolvePool({ pathname: '', model: requestedModel })
   const isFree = isFreeEntry || parsed.isFree
   const model = parsed.model
@@ -8859,6 +8863,7 @@ async function handleGeminiPassthrough(req, res, db, keyRecord, { isFreeEntry = 
     const ttftMs = firstByteAt ? firstByteAt - started : null
     const chatUsage = geminiUsageToChat(collector.finish())
     const numbers = usageNumbers(chatUsage)
+    const webSearch = collector.searchUsed()
     const clientAborted = clientAbort.signal.aborted
     const outcome = clientAborted ? OUTCOME.CLIENT_ABORTED : streamError ? OUTCOME.STREAM_BROKEN : OUTCOME.OK
     queueRouting({
@@ -8877,6 +8882,8 @@ async function handleGeminiPassthrough(req, res, db, keyRecord, { isFreeEntry = 
       lastResort: Boolean(candidate.lastResort),
       attempts: index + 1,
       outcome,
+      webSearch,
+      webSearchDeclared,
       clientAborted,
       streamError,
       latencyMs,
@@ -8899,6 +8906,8 @@ async function handleGeminiPassthrough(req, res, db, keyRecord, { isFreeEntry = 
       reasoningTokens: numbers?.reasoning,
       latencyMs,
       ttftMs,
+      webSearch,
+      webSearchDeclared,
       ok: outcome === OUTCOME.OK ? true : outcome === OUTCOME.CLIENT_ABORTED ? 'client-aborted' : false,
     })
     if (!clientAborted) {
@@ -8938,6 +8947,7 @@ async function forwardAnthropicNativePassthrough({
   req, res, db, keyRecord, chain, allCandidates, model, pool, rawAnthropicBody, stream, requestMeta,
 }) {
   res.__anthropicPassthrough = true
+  const webSearchDeclared = searchDeclaredInRequest('anthropic', rawAnthropicBody)
   const clientVersion = String(req.headers['anthropic-version'] || '').trim()
   const clientBeta = String(req.headers['anthropic-beta'] || '').trim()
   const clientAbort = new AbortController()
@@ -9080,6 +9090,7 @@ async function forwardAnthropicNativePassthrough({
     const ttftMs = firstByteAt ? firstByteAt - started : null
     const rawUsage = collector.finish()
     const numbers = usageNumbers(rawUsage)
+    const webSearch = collector.searchUsed()
     const clientAborted = clientAbort.signal.aborted
     const outcome = clientAborted ? OUTCOME.CLIENT_ABORTED : streamError ? OUTCOME.STREAM_BROKEN : OUTCOME.OK
     queueRouting({
@@ -9098,6 +9109,8 @@ async function forwardAnthropicNativePassthrough({
       lastResort: Boolean(candidate.lastResort),
       attempts: index + 1,
       outcome,
+      webSearch,
+      webSearchDeclared,
       clientAborted,
       streamError,
       latencyMs,
@@ -9120,6 +9133,8 @@ async function forwardAnthropicNativePassthrough({
       reasoningTokens: numbers?.reasoning,
       latencyMs,
       ttftMs,
+      webSearch,
+      webSearchDeclared,
       ok: outcome === OUTCOME.OK ? true : outcome === OUTCOME.CLIENT_ABORTED ? 'client-aborted' : false,
     })
     if (!clientAborted) {
@@ -9164,6 +9179,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // 原始请求体（翻译前）：Anthropic 原生透传要用它只改 model 就原样发出
   const rawOriginalBody = rawInput.value
   const requestMeta = gatewayRequestMeta(req, body)
+  // 联网搜索：请求有没有声明服务端搜索工具（响应是否真执行另算）
+  const webSearchDeclared = searchDeclaredInRequest(protocol, rawOriginalBody)
 
   // 「模型 × 站点」的模型名后缀：静态配置块里的条目是 `<真实模型名>:<站点短码>`。
   // 那条 provider 由宿主官方路由直连网关、不经过插件，所以**网关自己认后缀**：
@@ -9971,6 +9988,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         })
         // 客户端自己取消的 token 照计（钱真花了），但不算供给的坏账
         const clientAborted = outcome === OUTCOME.CLIENT_ABORTED
+        const webSearch = Boolean(result.realCheck?.webSearchUsed)
         if (clientAborted) {
           // 速度样本不吃取消：被掐掉的请求 ttft/latency 不是这家站的真实速度
           const numbers = usageNumbers(result.usage)
@@ -9991,6 +10009,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
             lastResort: Boolean(candidate.lastResort),
             attempts: index + 1,
             outcome,
+            webSearch,
+            webSearchDeclared,
             clientAborted: true,
             streamError: null,
             latencyMs,
@@ -10017,6 +10037,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
             reasoningTokens: numbers?.reasoning,
             latencyMs,
             ttftMs: result.ttftMs,
+            webSearch,
+            webSearchDeclared,
             // 客户端自己关掉的请求：没拿到完整结果，但这不是站的错。
             // usage 账上不能标成功（那是自欺），也不会进可用率；
             // 同样不能标 false（那会进 errors，把用户的 Esc 算成站点故障）
@@ -10065,6 +10087,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           lastResort: Boolean(candidate.lastResort),
           attempts: index + 1,
           outcome,
+          webSearch,
+          webSearchDeclared,
           // 客户端自己断开的：单列一个标记，排查时不用再从错误文本里猜（断流率不吃它）
           clientAborted: clientAborted,
           // 断流的具体成因（空闲超时 / 连接被断 / 坏帧 / 半截帧）：
@@ -10100,6 +10124,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
           reasoningTokens: numbers?.reasoning,
           latencyMs,
           ttftMs: result.ttftMs,
+          webSearch,
+          webSearchDeclared,
           // 客户端自己关掉的请求：没拿到完整结果，但这不是站的错。
           // usage 账上不能标成功（那是自欺），也不会进可用率（bufferTraffic 跳过）；
           // 但也不能标 false ——那是「站方没服务好」，会进 errors。
@@ -10318,6 +10344,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     chosenOfferId: null,
     attempts: candidates.length,
     outcome: 'failed',
+    webSearch: false,
+    webSearchDeclared,
     latencyMs: Date.now() - started,
     candidates: explain(allCandidates),
     failures,
@@ -10326,6 +10354,8 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     keyId: keyRecord?.id ?? '-',
     providerId: '-',
     model,
+    webSearch: false,
+    webSearchDeclared,
     latencyMs: Date.now() - started,
     ok: false,
   })
