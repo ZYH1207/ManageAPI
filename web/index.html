@@ -1340,48 +1340,88 @@
     </div>
   </div>
 
-  <div id="login-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" hidden>
+  <div id="login-modal" class="modal" hidden>
     <div class="modal-backdrop" data-act="close-login"></div>
-    <div class="modal-panel" tabindex="-1" style="width:min(420px,calc(100vw - 40px))">
+    <div class="modal-panel login-panel">
       <div class="modal-head">
-        <h3 id="login-modal-title">账号登录</h3>
+        <h3 id="login-modal-title">登录站点</h3>
         <button class="ghost" data-act="close-login">关闭</button>
       </div>
-      <div class="modal-body">
-        <form id="form-login" class="grid">
-          <p class="hint" style="margin:0 0 8px">用站点后台的账号密码登录，工具会自动获取并续期令牌（Sub2API / OneAPI / NewAPI 自动识别）。凭据加密存在本机，不上传。</p>
-          <label>账号（邮箱或用户名）
-            <input name="user" required autocomplete="off" />
-          </label>
-          <label>密码
-            <input name="password" type="password" required autocomplete="off" />
-          </label>
-          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
-            <button type="button" class="ghost" data-act="close-login">取消</button>
-            <button type="submit" class="primary">登录</button>
-          </div>
-        </form>
-        <!-- 备用出口默认收起：绝大多数站账号密码直接就登录成功了，一上来摆两条路只会
-             让人犹豫「该用哪个」。只有站点要人机验证（登录失败）或这站的刷新令牌已被
-             拒绝（需要重新导入）时，才由 setSessionImportVisible() 展开这一段。 -->
-        <button type="button" class="linkbtn" id="show-session-import" data-act="show-session-import">站点开了人机验证？手动导入登录响应</button>
-        <div id="session-import-block" hidden>
-          <p class="hint import-lead" id="session-import-lead"></p>
-          <form id="form-session-import" class="grid">
-            <p class="hint" style="margin:0 0 8px">
-              怎么拿：正常登录站点后台 → 打开开发者工具 → 网络（Network）→ 找登录请求 → 把响应 JSON 整体贴进来。
-              本工具不做验证码绕过。
-            </p>
-            <label>登录响应（JSON，或直接贴 access token）
-              <textarea name="session" rows="4" style="font-family:ui-monospace,monospace;font-size:12px" placeholder='{"data":{"access_token":"...","refresh_token":"...","expires_in":7200}}'></textarea>
-            </label>
-            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
-              <button type="button" class="ghost" data-act="close-login">取消</button>
-              <button type="submit" class="primary">导入登录响应</button>
+      <div class="modal-body login-body">
+        <div id="login-current-state" class="login-summary" hidden></div>
+        <div id="token-renew-result" class="hint" role="status" hidden></div>
+        <div id="token-login-error" role="alert" hidden class="login-error"></div>
+
+        <section class="login-block">
+          <div class="login-block-title">账号密码登录</div>
+          <form id="form-login" class="login-form">
+            <div class="login-grid">
+              <label>账号（邮箱或用户名）
+                <input name="user" required autocomplete="off" />
+              </label>
+              <label>密码
+                <input name="password" type="password" autocomplete="off" placeholder="留空 = 沿用已保存的密码" />
+              </label>
             </div>
+            <div id="login-cred-hint" class="hint" hidden></div>
+            <div class="login-actions">
+              <button type="submit" class="primary">登录并保存</button>
+              <button type="button" class="ghost" data-act="browser-login" title="有验证码时用：程序打开独立浏览器，自动填写上面的账号密码并等验证码通过">自动登录</button>
+              <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止后台登录，令牌不会被改动">取消后台登录</button>
+            </div>
+            <p class="login-tip">被验证码拦住时，点「自动登录」让程序开浏览器过验证。</p>
           </form>
+        </section>
+
+        <div class="login-more">
+          <button type="button" class="login-option" data-act="capture-login">
+            <b>用浏览器手动登录</b>
+            <span>适合图片 / 滑块验证码，不需要在这里填密码</span>
+          </button>
+          <button type="button" class="login-option" data-act="toggle-token-import">
+            <b>粘贴令牌导入</b>
+            <span>已有 access_token 或长期令牌</span>
+          </button>
+          <button type="button" class="ghost" data-act="cancel-capture-login" hidden>取消等待</button>
         </div>
+
+        <details id="token-advanced" class="token-advanced token-advanced--hidden-summary">
+          <summary>导入令牌</summary>
+          <div class="login-advanced-body">
+            <p class="hint" style="margin:0">不用账号密码：把站点登录后拿到的 access_token 或登录响应 JSON 粘贴进来，程序会校验并保存。适合站点没有密码登录，或你手上已经有令牌的情况。</p>
+            <form id="form-import-session" class="login-form">
+              <div class="login-advanced-head">
+                <b>导入访问令牌 / 登录响应</b>
+                <a id="browser-login-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
+              <textarea name="session" rows="2" maxlength="65536" required autocomplete="off" spellcheck="false" placeholder="粘贴 access_token，或含 access_token / refresh_token 的 JSON"></textarea>
+              <div><button type="submit">验证并导入</button></div>
+            </form>
+            <div id="legacy-token-options" class="login-form">
+              <b>长期令牌</b>
+              <p class="hint" style="margin:0">旧版 OneAPI / NewAPI 可生成不过期的管理令牌（会作废该账号旧令牌）。</p>
+              <div class="login-actions">
+                <button type="button" data-act="get-long-token">生成长期令牌（旧版）</button>
+                <button type="button" class="ghost" data-act="import-long-token">导入后台令牌</button>
+                <a id="token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="login-status" id="capture-login-status" role="status" hidden></div>
       </div>
+    </div>
+  </div>
+
+  <div id="longterm-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-act="close-longterm"></div>
+    <div class="modal-panel" style="width:min(640px,calc(100vw - 40px))">
+      <div class="modal-head">
+        <h3 id="longterm-modal-title">长期令牌 / 续期</h3>
+        <button class="ghost" data-act="close-longterm">关闭</button>
+      </div>
+      <div class="modal-body" id="longterm-modal-body"></div>
     </div>
   </div>
 

@@ -14,6 +14,8 @@ import { constants } from 'node:fs'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { defaultMonitor, ensureMonitor } from './monitor.js'
 import { writeJsonAtomic } from './fsx.js'
+// 副作用引入：模块加载时把 globalThis.fetch 换成带代理支持的版本（见 core/http.js）
+import './http.js'
 
 const DB_VERSION = 3
 
@@ -98,6 +100,10 @@ export function emptyDb() {
       // **不要拿它当市场汇率用**：市场汇率（settings.fx.rates.CNY）只用于折算真实成本。
       // 单个站不一样时，改那个站的 unitPrice（见 core/store.js provider 字段）。
       quotaRate: 1,
+      // 出站代理：'' = 自动（环境变量 HTTPS_PROXY → Windows 系统代理 → 直连），
+      // 'direct' = 强制直连，'system' = 只跟随 Windows 系统代理，
+      // 或 http://主机:端口（如 http://127.0.0.1:7890）。见 core/http.js。
+      proxyUrl: '',
     // 全局忽略的模型（归一化后的 key）：不参与比价、决策、探针、网关
     ignoredModels: [],
     // DSH 插件面板自己的忽略名单：只影响插件面板怎么显示，不参与路由（见 daemon/server.js）
