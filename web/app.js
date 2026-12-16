@@ -78,6 +78,16 @@ const DECISION_COLS = [
 // 而且逐单样本还很稀疏（实测 22 条候选里只有 1 条有值），常驻就是一列「—」。
 // 需要看的时候在「列设置」里打开，有真样本会显示百分比，没有就写「无样本」。
 const DECISION_DEFAULT_HIDDEN = ['effective', 'score', 'cachehit']
+// 用量页「最近请求」的可选列：默认全部收起，在「列设置」里按需勾选（空集合=不显示）
+const USAGE_COLS = [
+  ['toolCalls', '工具调用'],
+  ['vision', '视觉'],
+  ['thinking', '思考'],
+  ['webSearch', '联网搜索'],
+  ['streamed', '流式'],
+  ['longContext', '长输入'],
+]
+const USAGE_DEFAULT_HIDDEN = USAGE_COLS.map(([key]) => key)
 const GWLOG_COLS = [
   ['key', 'Key'],
   ['model', '模型'],
@@ -94,9 +104,11 @@ let hiddenCols = (() => {
     const base = typeof raw === 'object' && raw ? raw : {}
     // 没存过决策页的列设置时，先按默认收起那两列细节
     if (!base.decision) base.decision = DECISION_DEFAULT_HIDDEN.slice()
+    // 用量页的能力列默认收起（想看时在列设置里勾）
+    if (!base.usage) base.usage = USAGE_DEFAULT_HIDDEN.slice()
     return base
   } catch {
-    return { decision: DECISION_DEFAULT_HIDDEN.slice() }
+    return { decision: DECISION_DEFAULT_HIDDEN.slice(), usage: USAGE_DEFAULT_HIDDEN.slice() }
   }
 })()
 
@@ -10436,7 +10448,8 @@ function renderUsage() {
         </div>
         ${customBar}
       </div>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;align-items:center">
+        ${colMenuHtml('usage', USAGE_COLS)}
         <button data-act="open-usage-detail" title="${esc(
           t('每次请求的 token、缓存读/写、首字、生成速度、换站原因'),
         )}">${icon('table')}${t('详细用量')}</button>
@@ -10573,6 +10586,12 @@ function renderUsage() {
         <td class="num usage-cost">${r.costCny === null || r.costCny === undefined ? '—' : priceText(r.costCny)}</td>
         <td>${msText(r.ttftMs)} / ${msText(r.latencyMs)}</td>
         <td><span class="badge ${cls}">${label}</span></td>
+        <td data-col="toolCalls" class="num">${r.toolCalls ? '<span class="badge ok">✓</span>' : '<span style="color:var(--faint)">—</span>'}</td>
+        <td data-col="vision" class="num">${r.vision ? '<span class="badge ok">✓</span>' : '<span style="color:var(--faint)">—</span>'}</td>
+        <td data-col="thinking" class="num">${r.thinking ? '<span class="badge ok">✓</span>' : '<span style="color:var(--faint)">—</span>'}</td>
+        <td data-col="webSearch" class="num">${r.webSearch ? '<span class="badge ok">✓</span>' : r.webSearchDeclared ? `<span class="badge warn" title="${esc(t('请求声明了搜索工具但响应没有执行证据'))}">!</span>` : '<span style="color:var(--faint)">—</span>'}</td>
+        <td data-col="streamed" class="num">${r.streamed ? '<span class="badge ok">✓</span>' : '<span style="color:var(--faint)">—</span>'}</td>
+        <td data-col="longContext" class="num">${r.longContext ? '<span class="badge ok">✓</span>' : '<span style="color:var(--faint)">—</span>'}</td>
       </tr>`
     })
     .join('')
@@ -10605,13 +10624,6 @@ function renderUsage() {
         <div class="usage-stat-icon">◷</div>
         <div><div class="k">${t('平均耗时')}</div><div class="v">${msText(totals.avgLatencyMs)}</div>
           <div class="s">${t('首字 {t} · 平均 {s} tok/s', { t: msText(totals.avgTtftMs), s: totals.avgTps === null ? '—' : tpsText(totals.avgTps) })}</div></div>
-      </div>
-      <div class="usage-stat-card" title="${esc(t('响应里出现服务端搜索执行证据的请求数：Anthropic server_tool_use / Responses web_search_call / Gemini groundingMetadata / Chat 引用注释。声明了搜索工具但响应没有执行证据的，记为「声明未执行」。'))}">
-        <div class="usage-stat-icon">⌕</div>
-        <div><div class="k">${t('联网搜索')}</div><div class="v">${formatTokens(Number(totals.webSearch) || 0)}</div>
-          <div class="s">${Number(totals.webSearchMissed) > 0
-            ? t('另有 {n} 次声明了搜索工具但未执行', { n: totals.webSearchMissed })
-            : t('响应里有搜索执行证据的请求')}</div></div>
       </div>
     </div>
     <div class="hint" style="margin-top:8px" title="${esc(t('计费输入 = 输入 + 缓存读 + 缓存写。缓存读按站方上报计入；超过输入的那部分视为上报异常，按输入截断。'))}">${t('这里的 token 总量 = 输入 + 输出，不含缓存读/写（缓存读单列：{cached}）。站点上报的缓存读超过输入总量时视为上报异常，按输入总量截断。', { cached: formatTokens(totals.cached) })}</div>
@@ -10647,14 +10659,20 @@ function renderUsage() {
     </div>
 
     <h3 class="section-title">${t('最近请求')}</h3>
-    <div class="table-wrap">
+    <div class="table-wrap ${colHideClass('usage')}">
       <table class="usage-recent-table">
         <thead><tr>
           <th>${t('时间')}</th><th>${t('模型')}</th><th>${t('站点 / 分组')}</th>
           <th>${t('类型')}</th><th class="num">TOKEN</th><th class="num">${t('费用')}</th>
           <th>${t('延迟')}</th><th>${t('结果')}</th>
+          <th data-col="toolCalls" class="num" title="${esc(t('响应里真的返回了工具调用（tool_calls / tool_use / functionCall）'))}">${t('工具调用')}</th>
+          <th data-col="vision" class="num" title="${esc(t('请求带图片块并成功返回'))}">${t('视觉')}</th>
+          <th data-col="thinking" class="num" title="${esc(t('响应里出现思考 / reasoning 内容'))}">${t('思考')}</th>
+          <th data-col="webSearch" class="num" title="${esc(t('响应里有服务端联网搜索执行证据；! = 请求声明了搜索工具但结果没有执行证据'))}">${t('联网搜索')}</th>
+          <th data-col="streamed" class="num" title="${esc(t('流式请求并成功返回'))}">${t('流式')}</th>
+          <th data-col="longContext" class="num" title="${esc(t('请求体达到约 2 万字符并成功返回'))}">${t('长输入')}</th>
         </tr></thead>
-        <tbody>${usageRecentRows || emptyRow(8)}</tbody>
+        <tbody>${usageRecentRows || emptyRow(14)}</tbody>
       </table>
     </div>
 

@@ -71,6 +71,12 @@ export function ledgerEntry(entry = {}) {
     // 联网搜索：true=响应里有执行证据；webSearchDeclared=请求声明过搜索工具
     webSearch: entry.webSearch === true,
     webSearchDeclared: entry.webSearchDeclared === true,
+    // 实测能力证据（真实流量打标）
+    toolCalls: entry.toolCalls === true,
+    vision: entry.vision === true,
+    thinking: entry.thinking === true,
+    streamed: entry.streamed === true,
+    longContext: entry.longContext === true,
     // 换站原因要留着：这就是「为什么这条不是首选站」的答案
     failures: (entry.failures || []).map((f) => ({
       providerName: f.providerName || '',

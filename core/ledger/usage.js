@@ -66,6 +66,17 @@ function emptyRow() {
     webSearch: 0,
     // 请求声明了服务端搜索工具但响应没有执行证据的请求数（被上游静默忽略）
     webSearchMissed: 0,
+    // 以下为「实测能力」打标：真实流量里出现过对应证据的成功请求数
+    // 工具调用：响应里出现 tool_calls / tool_use / functionCall
+    toolCalls: 0,
+    // 视觉：请求带图片块并成功返回
+    vision: 0,
+    // 思考：响应里出现 reasoning / thinking 内容
+    thinking: 0,
+    // 流式：流式请求并成功返回
+    streamed: 0,
+    // 长上下文：请求体达到约 2 万字符量级并成功返回
+    longContext: 0,
     // 1 = 这一行的 input 里包含缓存（老数据）；新记录 input 是净值，不写这个字段
     inputIncludesCached: 0,
     latencySum: 0,
@@ -172,6 +183,11 @@ export async function recordUsage(entry) {
   if (entry.webSearchDeclared === true && entry.webSearch !== true) {
     row.webSearchMissed = (row.webSearchMissed || 0) + 1
   }
+  if (entry.toolCalls === true) row.toolCalls = (row.toolCalls || 0) + 1
+  if (entry.vision === true) row.vision = (row.vision || 0) + 1
+  if (entry.thinking === true) row.thinking = (row.thinking || 0) + 1
+  if (entry.streamed === true) row.streamed = (row.streamed || 0) + 1
+  if (entry.longContext === true) row.longContext = (row.longContext || 0) + 1
   if (Number.isFinite(entry.latencyMs)) {
     row.latencySum += entry.latencyMs
     row.latencyCount += 1
@@ -255,6 +271,11 @@ function addRow(target, row) {
   target.reasoning = (target.reasoning || 0) + (row.reasoning || 0)
   target.webSearch = (target.webSearch || 0) + (row.webSearch || 0)
   target.webSearchMissed = (target.webSearchMissed || 0) + (row.webSearchMissed || 0)
+  target.toolCalls = (target.toolCalls || 0) + (row.toolCalls || 0)
+  target.vision = (target.vision || 0) + (row.vision || 0)
+  target.thinking = (target.thinking || 0) + (row.thinking || 0)
+  target.streamed = (target.streamed || 0) + (row.streamed || 0)
+  target.longContext = (target.longContext || 0) + (row.longContext || 0)
   target.latencySum += row.latencySum
   target.latencyCount += row.latencyCount
   target.ttftSum += row.ttftSum

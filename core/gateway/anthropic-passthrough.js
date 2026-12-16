@@ -31,6 +31,8 @@ export function buildAnthropicUpstreamBody(rawBody, upstreamModel) {
 export function createAnthropicUsageCollector() {
   let usage = null
   let searched = false
+  let thinkingUsed = false
+  let toolsUsed = false
   const TAIL_MAX = 256 * 1024
   const LF = String.fromCharCode(10)
   let tail = ''
@@ -48,6 +50,21 @@ export function createAnthropicUsageCollector() {
     if (obj.message && obj.message.usage) merge(obj.message.usage)
     if (obj.usage) merge(obj.usage)
     if (anthropicPayloadSearched(obj)) searched = true
+    if (
+      obj.content_block?.type === 'thinking' ||
+      obj.content_block?.type === 'redacted_thinking' ||
+      obj.delta?.type === 'thinking_delta'
+    ) {
+      thinkingUsed = true
+    }
+    const blocks = Array.isArray(obj.content) ? obj.content : Array.isArray(obj.message?.content) ? obj.message.content : null
+    if (blocks) {
+      if (blocks.some((b) => b?.type === 'thinking' || b?.type === 'redacted_thinking' || b?.type === 'reasoning')) thinkingUsed = true
+      if (blocks.some((b) => b?.type === 'tool_use')) toolsUsed = true
+    }
+    if (obj.content_block?.type === 'tool_use' || obj.stop_reason === 'tool_use' || obj.delta?.stop_reason === 'tool_use' || obj.message?.stop_reason === 'tool_use') {
+      toolsUsed = true
+    }
   }
   const consumeLine = (line) => {
     const trimmed = line.trim()
@@ -90,6 +107,12 @@ export function createAnthropicUsageCollector() {
     /** 响应里有没有服务端联网搜索的执行证据（server_tool_use / web_search_tool_result） */
     searchUsed() {
       return searched
+    },
+    thinkingUsed() {
+      return thinkingUsed
+    },
+    toolsUsed() {
+      return toolsUsed
     },
   }
 }

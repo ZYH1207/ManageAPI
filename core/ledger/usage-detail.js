@@ -76,6 +76,14 @@ export function detailRow(entry) {
     // 老记录同样可能没有，false / null 就是不显示
     autoRoute: entry.autoRoute === true,
     streamError: entry.streamError || null,
+    // 实测能力打标：成功请求里出现过的证据（老记录默认 false）
+    toolCalls: entry.toolCalls === true,
+    vision: entry.vision === true,
+    thinking: entry.thinking === true,
+    webSearch: entry.webSearch === true,
+    webSearchDeclared: entry.webSearchDeclared === true,
+    streamed: entry.streamed === true,
+    longContext: entry.longContext === true,
     attempts: Number(entry.attempts) || 1,
     outcome: entry.outcome || 'unknown',
     ttftMs,
