@@ -26,7 +26,16 @@ import {
   cheapestByPaid,
   healResidualPricesFromLedger,
 } from '../core/ledger/site-ledger.js'
-import { filterByUsageKeys, learnUsageKeyIds } from '../core/ledger/billed-price.js'
+import {
+  ownTails,
+  matchOwnTokenIds,
+  resolveKeyFilter,
+  splitByKeyFilter,
+  mergeUnknownIds,
+  pruneUnknownIds,
+  keyFilterAlert,
+  ownershipOf,
+} from '../core/ledger/key-filter.js'
 
 /** 回填最近几天（今天之外）。7 天够覆盖「本周」口径，再多只是徒增往返 */
 export const BACKFILL_DAYS = 6
@@ -63,11 +72,26 @@ export async function syncProviderLedger(
   // 但「每个模型真实花多少钱」这件事照样成立
   let groupIndex = new Map()
   let groupIndexOk = false
+  let groupFromCache = false
+  let adminError = ''
+  let adminHttp = null
+  const cachedGroups = provider.groupIndex && typeof provider.groupIndex === 'object' ? provider.groupIndex : null
   try {
     groupIndex = await providers.fetchGroupIndex({ baseUrl: provider.baseUrl, adminToken })
     groupIndexOk = groupIndex.size > 0
   } catch (error) {
-    logger.warn?.(`[账单] ${provider.name} 读分组表失败：${error.message}`)
+    adminError = String(error && error.message ? error.message : error)
+    const hit = /HTTP (\d{3})/.exec(adminError)
+    adminHttp = hit ? Number(hit[1]) : null
+    // 读不到就退回上次成功时的缓存：账单里只有 group_id，没名字就没法和台账对上。
+    // 缓存**只在成功时刷新**，失败绝不清空（清空等于把已对齐的历史也一起丢掉）。
+    if (cachedGroups && Object.keys(cachedGroups).length > 0) {
+      groupIndex = new Map(
+        Object.entries(cachedGroups).map(([id, value]) => [Number(id), { id: Number(id), name: String(value?.name || ''), rate: value?.rate ?? null }]),
+      )
+      groupFromCache = true
+    }
+    logger.warn?.(`[账单] ${provider.name} 读分组表失败：${adminError}${groupFromCache ? '（已用上次缓存换名）' : ''}`)
   }
 
   const io = {
@@ -93,7 +117,11 @@ export async function syncProviderLedger(
   // 对应的 token id：
   //   - 查得到 → 只用这批 id 过滤 + 学习（顺手清掉以前首轮误学的外部 id）
   //   - 查不到/没有管理令牌 → null：**一条都不学**，也不清空旧名单（清空等于不过滤）
-  let ownUsageKeyIds = null
+  // 令牌列表同样是一次「管理令牌」调用：它 401 也要算进 adminTokenStatus，
+  // 否则「分组表恰好有缓存、令牌列表挂了」时状态会假绿。
+  let tokenListError = ''
+  let tokenItems = null
+  let credTails = []
   if (adminToken) {
     try {
       const listed = await providers.fetchTokenList({
@@ -113,14 +141,20 @@ export async function syncProviderLedger(
         }
         plain.push({ secretPlain, tail: cred.tail })
       }
-      const ids = providers.ownUsageKeyIdsFromTokens(listed.items, plain)
-      if (ids.length > 0) ownUsageKeyIds = ids
+      tokenItems = Array.isArray(listed.items) ? listed.items : []
+      credTails = plain.map((p) => p.tail).filter(Boolean)
     } catch (error) {
-      logger.warn?.(`[账单] ${provider.name} 读令牌列表失败，本轮不学习 api_key_id 白名单：${error.message}`)
+      tokenListError = String(error && error.message ? error.message : error)
+      logger.warn?.(`[账单] ${provider.name} 读令牌列表失败，本轮不学习 api_key_id 白名单：${tokenListError}`)
     }
   }
-  // 过滤用：优先权威自家属 id；否则退回历史白名单（空 = 不过滤，与改造前一致）
-  const filterKeys = ownUsageKeyIds || usageKeys
+  // ── 三层白名单（口径见 core/ledger/key-filter.js 文件头）──
+  // 1) 尾号对齐（每轮刷新，新 Key 自动进集合）2) 缓存兜底 3) 完全对不上就照常写并标 keyFilter:'none'
+  const ownTailSet = ownTails(credTails)
+  const matched = tokenItems ? matchOwnTokenIds(tokenItems, ownTailSet) : { ids: new Set(), unmatched: [] }
+  const keyFilter = resolveKeyFilter({ tokenIds: matched.ids, tokenError: tokenListError, cachedIds: usageKeys })
+  // 空名单 = 不过滤（与改造前一致），此时不过滤也不会误伤
+  const filterKeys = [...keyFilter.ids]
   const today = new Date()
   const targets = []
   // 今天总是重拉（累计值在长）
@@ -129,7 +163,10 @@ export async function syncProviderLedger(
     const d = new Date(today)
     d.setDate(d.getDate() - i)
     const key = dayKey(d)
-    if (!force && known[key]) continue
+    const knownDay = known[key]
+    const knownRows = knownDay && Array.isArray(knownDay.rows) ? knownDay.rows.length : 0
+    // 有数据的才跳过；空壳天照样重拉（否则一次夜里采空就永久钉死）
+    if (!force && knownRows > 0) continue
     targets.push({ day: key, offset: i, force })
   }
 
@@ -140,17 +177,23 @@ export async function syncProviderLedger(
     targets.map(async ({ day, force: f }) => {
       try {
         const fetched = await fetchLedgerItems(io, { day })
-        // 先按白名单过滤再聚合：白名单为空（首轮）时不过滤，那天学到的 id 之后一直生效
-        const items = filterByUsageKeys(fetched.items, filterKeys)
-        // 安全阀：白名单非空、当天明细也带 api_key_id，却被过滤到一个不剩 ——
-        // 说明「站点令牌 id」与账单 api_key_id 对不上（不同版本站的语义差异）。
-        // 这时**不写这一天**（避免把已有账单覆盖成空），也**不学习**这批 id。
+        // 一级按明细自带的 api_key 对象判归属（尾号），判不了才落到 id 白名单
+        const split = splitByKeyFilter(fetched.items, filterKeys, { tails: ownTailSet })
         const hadKeyed = (fetched.items || []).some((it) => it && it.api_key_id !== undefined && it.api_key_id !== null)
+        // 第三层：白名单非空、明细带 id、却被滤到一个不剩 → **照样写**（空着不写是最差结果），
+        // 但这天要标「口径不精确」，界面能提示可能含同账号其它客户端的消费。
+        let items = split.accepted
+        let keyFilterState = ownTailSet.size > 0 ? 'ownership' : filterKeys.length > 0 ? 'ok' : 'none'
         if (filterKeys.length > 0 && hadKeyed && items.length === 0) {
-          return { day, rows: [], fetched, force: f, mismatch: true }
+          items = Array.isArray(fetched.items) ? fetched.items.slice() : []
+          keyFilterState = 'none'
         }
-        const rows = aggregateLedgerItems(items, groupIndex)
-        return { day, rows, fetched, force: f }
+        const rows = aggregateLedgerItems(items, groupIndex, {
+          groupFromCache,
+          // 这里在 store.mutate 之外（逐天抓取阶段），只能用同步开始时的 provider 快照
+          ownership: (it) => ownershipOf(it, { tails: ownTailSet, adopted: provider.adoptedKeyTails }),
+        })
+        return { day, rows, fetched, force: f, unknown: split.unknown, keyFilter: keyFilterState }
       } catch (error) {
         return { day, error: error.message || String(error) }
       }
@@ -159,18 +202,132 @@ export async function syncProviderLedger(
 
   const written = await store.mutate((db) => {
     let count = 0
-    // 学习 api_key_id：只增不删（换 key 时旧 id 仍要能读历史），空名单时把当天见到的都收下
     const live = db.providers.find((p) => p.id === provider.id)
+    // 采集结果必须落库：db.ledgerSyncedAt 只证明「调度器跑过」，不证明「拉到了」。
+    // 全站 401 那段时间它照样每 10 分钟刷新，界面因此一直显示「正常」——这条记录就是修它。
     if (live) {
-      const seen = []
-      for (const item of settled) {
-        if (item && item.fetched && Array.isArray(item.fetched.items)) seen.push(...item.fetched.items)
+      const errs = settled.filter((it) => it && it.error)
+      const mismatched = settled.filter((it) => it && it.mismatch)
+      const okDays = settled.filter((it) => it && !it.error && !it.mismatch && Array.isArray(it.rows) && it.rows.length > 0)
+      const joined = errs.map((it) => String(it.error || '')).join(' ; ')
+      const httpHit = /HTTP (\d{3})/.exec(joined)
+      // 管理令牌状态单独落库：API Key 的 tokenStatus 好，不代表账单用的管理令牌有效。
+      // 秋就是「Key ok / 管理令牌过期」，账单 12 天没数据却毫无提示。
+      // 管理令牌状态由「分组表 + 令牌列表」两条调用共同决定，任一 401 就算失效
+      const tokenErrHit = /HTTP (\d{3})/.exec(tokenListError)
+      const primaryError = !groupIndexOk && adminError ? adminError : tokenListError
+      const primaryHttp = !groupIndexOk && adminHttp !== null ? adminHttp : tokenErrHit ? Number(tokenErrHit[1]) : null
+      if (primaryError) {
+        live.adminTokenStatus = {
+          at: new Date().toISOString(),
+          ok: false,
+          httpStatus: primaryHttp,
+          error: primaryError,
+        }
+      } else {
+        live.adminTokenStatus = { at: new Date().toISOString(), ok: true, httpStatus: null, error: groupIndexOk ? '' : '分组表为空（令牌可用，但站点没返回任何分组）' }
+        // 成功才刷新分组名缓存（失败不清空）
+        live.groupIndex = Object.fromEntries(
+          [...groupIndex].map(([id, value]) => [String(id), { name: value?.name || '', rate: value?.rate ?? null }]),
+        )
       }
-      // 出现「白名单与账单 id 对不上」时不学：那说明 id 语义没对齐，学了只会固化错误
-      const learnAllowed = settled.some((it) => it && it.mismatch) ? null : ownUsageKeyIds
-      const learned = learnUsageKeyIds(seen, live.usageKeyIds || [], learnAllowed)
-      if (learned.length !== (Array.isArray(live.usageKeyIds) ? live.usageKeyIds.length : 0)) {
-        live.usageKeyIds = learned
+      // 口径不精确的天（白名单对不上但照常写了）与连续轮数：连续 3 轮要推到界面上，
+      // 不许只在 warn 日志里躺尸（旧实现就是这样，账单三天没更新用户毫不知情）。
+      // 「口径不精确的天」= 这天里有判不出归属的 Key（或整轮退到不过滤）。
+      // 现在归属是两态、不再过滤，所以判据从「过滤空」改成「行上有未归属」。
+      const unfilteredDays = settled
+        .filter((it) => it && !it.error && (
+          it.keyFilter === 'none' ||
+          (Array.isArray(it.rows) && it.rows.some((row) => Number(row.unassignedRequests) > 0))
+        ))
+        .map((it) => it.day)
+      const roundsNow = unfilteredDays.length > 0 ? (Number(live.keyFilterMismatchRounds) || 0) + 1 : 0
+      live.keyFilterMismatchRounds = roundsNow
+      // ── 未归属 Key 清单：按尾号聚合（次数/实扣/时间/涉及模型），供面板展示与「认领」──
+      const unassigned = {}
+      let totalRequests = 0
+      let unassignedRequests = 0
+      for (const item of settled) {
+        const items = item && item.fetched && Array.isArray(item.fetched.items) ? item.fetched.items : []
+        for (const it of items) {
+          totalRequests += 1
+          const owner = ownershipOf(it, { tails: ownTailSet, adopted: live.adoptedKeyTails })
+          if (!owner.known || owner.own) continue
+          const tail = owner.tail || 'unknown'
+          unassignedRequests += 1
+          const row = unassigned[tail] || { tail, name: owner.name || '', requests: 0, actualCost: 0, firstAt: '', lastAt: '', derivedModels: [] }
+          row.requests += 1
+          row.actualCost += Number(it.actual_cost) || 0
+          const at = String(it.created_at || '')
+          if (at) {
+            if (!row.firstAt || at < row.firstAt) row.firstAt = at
+            if (!row.lastAt || at > row.lastAt) row.lastAt = at
+          }
+          const model = String(it.model || '')
+          if (model && !row.derivedModels.includes(model)) row.derivedModels.push(model)
+          unassigned[tail] = row
+        }
+      }
+      for (const row of Object.values(unassigned)) row.actualCost = Math.round(row.actualCost * 1e6) / 1e6
+      live.unassignedKeys = unassigned
+
+      // ── 未归属占比告警（阈值 settings.unassignedKeyWarnPct，默认 30%）──
+      const warnPct = Number((db.settings || {}).unassignedKeyWarnPct)
+      const limitPct = Number.isFinite(warnPct) && warnPct > 0 ? warnPct : 30
+      const pct = totalRequests > 0 ? Math.round((unassignedRequests / totalRequests) * 1000) / 10 : 0
+      const warnings = []
+      if (totalRequests > 0 && pct >= limitPct) {
+        const top = Object.values(unassigned).sort((a, b) => b.requests - a.requests)[0]
+        warnings.push(`${live.name || provider.name} 有 ${pct}% 的消费来自未归属 Key${top ? `（尾号 ${top.tail}，${top.requests} 次）` : ''}，可能不是我们的流量`)
+        live.unassignedKeyWarnRounds = (Number(live.unassignedKeyWarnRounds) || 0) + 1
+      } else {
+        live.unassignedKeyWarnRounds = 0
+      }
+      live.ledgerStatus = {
+        at: new Date().toISOString(),
+        ok: errs.length === 0 && mismatched.length === 0,
+        daysTried: settled.length,
+        daysWithRows: okDays.length,
+        rows: okDays.reduce((n, it) => n + it.rows.length, 0),
+        lastDay: okDays.map((it) => it.day).sort().slice(-1)[0] || null,
+        error: [joined, mismatched.length ? '这些天有未归属的 Key，未按归属过滤（可能含同账号其它客户端消费）' : ''].filter(Boolean).join('; ').slice(0, 600),
+        httpStatus: httpHit ? Number(httpHit[1]) : null,
+        keyFilterSource: keyFilter.source,
+        unfilteredDays,
+        warnings: warnings.slice(),
+        unassignedPct: pct,
+      }
+    }
+    if (live) {
+      // 白名单只由「尾号对齐」产生，每轮刷新；读不到就用缓存（不清空）。
+      if (keyFilter.source !== 'none' && keyFilter.ids.size > 0) {
+        live.usageKeyIds = [...keyFilter.ids]
+        live.usageKeyIdsAt = new Date().toISOString()
+      }
+      // 未知 id：合并累计（带首次出现时间），一旦进了白名单就从这里摘掉
+      const foundUnknown = new Map()
+      for (const item of settled) {
+        if (!item || !(item.unknown instanceof Map)) continue
+        for (const [id, row] of item.unknown.entries()) {
+          const hit = foundUnknown.get(id)
+          foundUnknown.set(id, { count: (hit ? hit.count : 0) + (row.count || 0) })
+        }
+      }
+      live.usageKeyIdsUnknown = pruneUnknownIds(
+        mergeUnknownIds(live.usageKeyIdsUnknown, foundUnknown),
+        keyFilter.ids,
+      )
+      // 连续 2 天超阈值 → 同一个 alert 通道（不新造一套通知）
+      const roundAlert = (Number(live.unassignedKeyWarnRounds) || 0) >= 2
+        ? `连续 ${live.unassignedKeyWarnRounds} 天有超过 ${limitPct}% 的消费来自未归属 Key，请确认这些 Key 是不是你的`
+        : ''
+      const alert = [keyFilterAlert(live.keyFilterMismatchRounds || 0, Object.keys(live.usageKeyIdsUnknown || {})), roundAlert].filter(Boolean).join('；')
+      if (alert) {
+        live.ledgerStatus = {
+          ...(live.ledgerStatus || {}),
+          error: [live.ledgerStatus && live.ledgerStatus.error, alert].filter(Boolean).join('; ').slice(0, 900),
+          alert: true,
+        }
       }
     }
     for (const item of settled) {

@@ -25,6 +25,7 @@ import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
 import * as bench from '../core/probe/benchmark.js'
 import { buildCalibration } from '../core/pricing/price-calibrate.js'
+import { deriveLedgerPricing } from '../core/pricing/ledger-derived.js'
 import { baseBasisOf } from '../core/pricing/peak-basis.js'
 import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
 import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
@@ -2935,6 +2936,32 @@ route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
  *
  * 写完之后全站的价格、比价、决策、路由会一起变——因为它们都读同一份 offers。
  */
+// ── 认领未归属 Key ───────────────────────────────────────────────
+//
+// 账单里有些 Key 确实是我们的，但我们没有它的明文（换过 Key / 只在站点后台建过），
+// 于是进不了 credentials、被判成「未归属」。认领就是把它登记成自己的：
+// 只写 `provider.adoptedKeyTails = ["a5b9", …]`，**不伪造 credential**（那会让面板显示
+// 一把不存在的 Key，也会把「Key 数量」这类统计弄错）。
+// 认领只影响归属标签与口径提示，**不改任何价格字段**。
+route('POST', /^\/api\/providers\/([\w-]+)\/adopt-key$/, async (ctx) => {
+  const providerId = ctx.params[0]
+  const tail = String(ctx.body.tail || '').trim().toLowerCase()
+  if (!/^[0-9a-z]{4}$/.test(tail)) throw new HttpError(400, '尾号必须是 4 位字母或数字')
+  let out = null
+  await store.mutate((db) => {
+    const provider = (db.providers || []).find((p) => p.id === providerId)
+    if (!provider) throw new HttpError(404, '站点不存在')
+    const known = provider.unassignedKeys && typeof provider.unassignedKeys === 'object' ? provider.unassignedKeys : {}
+    if (!known[tail]) throw new HttpError(400, `没有尾号 ${tail} 的未归属 Key（先同步一次账单）`)
+    const list = Array.isArray(provider.adoptedKeyTails) ? provider.adoptedKeyTails.slice() : []
+    if (!list.includes(tail)) list.push(tail)
+    provider.adoptedKeyTails = list
+    out = { tail, name: known[tail].name || '', requests: known[tail].requests || 0, adopted: list.length }
+    return db
+  })
+  return { ok: true, providerId, ...out }
+})
+
 route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
   const providerId = ctx.params[0]
   const group = inv.normalizeGroup(ctx.body.group)
@@ -4145,6 +4172,20 @@ route('POST', /^\/api\/probes\/run$/, async (ctx) => {
 // **铁律：绝不自动触发。** 没有定时器、没有启动钩子、不在 drift 判定里自动调用。
 // 站点可能导进来几百个模型，自动跑一次就是几百次上游请求——钱不是问题
 // （几百次约几毛），限流和封号风险才是。用户明确要求手动控制。
+// ── 站点账单反推价（比价页「站点自报价」对照用）────────────────────
+//
+// 只读：把 db.ledger 里站点自己的计费明细摊成「站点 × 分组 × 模型」一行，附采集状态。
+// **不写任何价格**——写库必须走 PATCH /api/offers/:id（用户显式点）。
+// collection 里的 stale/status 是回答「账单已 N 天没拉到」的唯一依据：
+// db.ledgerSyncedAt 只证明调度器跑过，不证明拉到了（全站 401 时它照样每 10 分钟刷新）。
+route('GET', /^\/api\/price-calibrate\/derived$/, async (ctx) => {
+  const db = await store.readDbCached()
+  const days = Math.max(1, Math.min(60, Number(ctx.query.get('days')) || 7))
+  const providerId = String(ctx.query.get('providerId') || '').trim() || null
+  const derived = deriveLedgerPricing(db, { days, providerId })
+  return { ok: true, ...derived, syncedAt: db.ledgerSyncedAt || null }
+})
+
 route('POST', /^\/api\/price-calibrate\/preview$/, async (ctx) => {
   const db = await store.readDbCached()
   const offers = (db.offers || []).filter((o) => !o.delistedAt)

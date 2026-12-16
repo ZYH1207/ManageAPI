@@ -62,7 +62,10 @@ const round6 = (v) => (v === null ? null : Math.round(v * 1e6) / 1e6)
  * @param {Map<number, {name:string, rate:number}>} groupNames group_id → 分组
  * @returns {Array<object>}
  */
-export function aggregateLedgerItems(items, groupNames = new Map()) {
+export function aggregateLedgerItems(items, groupNames = new Map(), options = {}) {
+  // 分组名来自缓存时标出来：账单里只有 group_id，名字是「上次成功读到分组表」时抓的，
+  // 可能是几天前的名字（站方改过分组名就对不上）。不标就会把旧名字当成现状。
+  const groupFromCache = options && options.groupFromCache === true
   const acc = new Map()
   for (const it of items || []) {
     if (!it) continue
@@ -83,6 +86,7 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
         // /groups/available 里）。这时 group 保持 null，由 groupLabel 兜底显示
         // 「分组#123」——不能编一个名字，也不能因此把整行丢掉
         group: known?.name ? normalizeGroup(known.name) : null,
+        groupFromCache: Boolean(groupFromCache && known?.name),
         groupLabel: known?.name ? normalizeGroup(known.name) : `分组#${groupId ?? '?'}`,
         groupKnown: Boolean(known?.name),
         // 倍率按「最后一次见到的」记：同分组同模型理论上恒定，但站方调价当天会出现两个值，
@@ -102,6 +106,13 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
         actualCost: 0,
         imageCount: 0,
         imageCost: 0,
+        // 归属标签计数：同一条聚合行里可能混着「我们的」和「别人的」消费，
+        // 界面要能看出这一天里有多少不是我们的（而不是只给个 bool）
+        keyCounts: {},
+        ttftSum: 0,
+        ttftCount: 0,
+        durSum: 0,
+        durCount: 0,
         // 'token' | 'image' | 站点声明的其他计费方式。非 token 计费的行，
         // 每百万 token 单价字段一律给 null（量纲不同，算出来是假数字）
         billUnit: 'token',
@@ -110,6 +121,8 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
       }
       acc.set(key, row)
     }
+    const owner = typeof (options && options.ownership) === 'function' ? options.ownership(it) : null
+    if (owner && owner.label) row.keyCounts[owner.label] = (row.keyCounts[owner.label] || 0) + 1
     row.requests += 1
     row.inputTokens += num(it.input_tokens)
     row.outputTokens += num(it.output_tokens)
@@ -136,6 +149,19 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
     // 但实际扣 0.05（按张），拿 token 去除会算出 26~37/Mtok 这种荒谬单价，
     // 直接污染「同模型谁便宜」的排序。所以这里把「有没有 image 计费」记下来，
     // 让单价字段对这类行保持 null，只在 billUnit 上标 'image'。
+    // 站点账单里有真实的每请求耗时字段（实测 sub2api：first_token_ms / duration_ms）。
+    // 以前整条丢掉，所以「站点有没有首字和延迟」这个问题一直答不上来。这里只做均值，
+    // 不代表我们自己测的首字——两边来源不同，界面上要分开标。
+    const ttft = Number(it.first_token_ms)
+    if (Number.isFinite(ttft) && ttft > 0) {
+      row.ttftSum += ttft
+      row.ttftCount += 1
+    }
+    const dur = Number(it.duration_ms)
+    if (Number.isFinite(dur) && dur > 0) {
+      row.durSum += dur
+      row.durCount += 1
+    }
     row.imageCount += num(it.image_count)
     row.imageCost += num(it.image_input_cost) + num(it.image_output_cost)
     if (num(it.image_count) > 0 || num(it.image_input_cost) > 0 || num(it.image_output_cost) > 0) {
@@ -178,6 +204,8 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
       // 给人看的标签：分组名查不到时显示「分组#123」，前端不用再判空
       groupLabel: row.groupLabel,
       groupKnown: row.groupKnown,
+      // 名字来自缓存（不是这次读到的新分组表）时前端要能看出来
+      groupFromCache: Boolean(row.groupFromCache),
       rate,
       // 同一天出现过多个倍率 = 站方当天调过价，调用方要能看出来
       rateChanged: row.rateSet.length > 1,
@@ -185,6 +213,21 @@ export function aggregateLedgerItems(items, groupNames = new Map()) {
       // 计费单位：'token' 才是能和别人比 per-token 单价的；其余只报总花费
       billUnit: row.billUnit,
       requests: row.requests,
+      // 归属：单类就写那一类；混着就写「主类 等 N 类」，并给出各自条数
+      apiKeyLabel: (() => {
+        const labels = Object.keys(row.keyCounts)
+        if (labels.length === 0) return null
+        if (labels.length === 1) return labels[0]
+        const top = labels.slice().sort((a, b) => row.keyCounts[b] - row.keyCounts[a])[0]
+        return `${top} 等 ${labels.length} 类`
+      })(),
+      ownRequests: Object.entries(row.keyCounts).filter(([k]) => k.startsWith('我们的')).reduce((n, [, v]) => n + v, 0),
+      // 「未归属」= 判不出归属（不是「别人的」）。名字里不许出现 external，避免被误读。
+      unassignedRequests: Object.entries(row.keyCounts).filter(([k]) => k.startsWith('未归属')).reduce((n, [, v]) => n + v, 0),
+      // 站点账单自报的首字 / 总耗时（毫秒，均值）。没有就 null——绝不拿我们网关的探测值冒充
+      avgFirstTokenMs: row.ttftCount > 0 ? Math.round(row.ttftSum / row.ttftCount) : null,
+      avgDurationMs: row.durCount > 0 ? Math.round(row.durSum / row.durCount) : null,
+      timingSamples: Math.max(row.ttftCount, row.durCount),
       inputTokens: row.inputTokens,
       outputTokens: row.outputTokens,
       cacheReadTokens: row.cacheReadTokens,
@@ -277,8 +320,12 @@ export function applyLedgerDay(db, providerId, day, rows, { force = false, at = 
   if (!db.ledger || typeof db.ledger !== 'object') db.ledger = {}
   if (!db.ledger[providerId] || typeof db.ledger[providerId] !== 'object') db.ledger[providerId] = {}
   const site = db.ledger[providerId]
-  // 历史天已经采过就跳过，除非 force（用户手动点「重新同步账单」）
-  if (site[key] && !force) return { written: false, reason: 'exists' }
+  // 历史天已经采过就跳过，除非 force（用户手动点「重新同步账单」）。
+  // **空壳不算「采过」**：12-07 当天 00:20 采到 0 条写进去，第二天它就变成「已有记录」，
+  // 于是永远不再重拉——秋和 rapid 的账单就是这么停在 12-06 的。空壳必须允许覆盖。
+  const existing = site[key]
+  const existingRows = existing && Array.isArray(existing.rows) ? existing.rows.length : 0
+  if (existing && existingRows > 0 && !force) return { written: false, reason: 'exists' }
   site[key] = {
     day: key,
     at: at || new Date().toISOString(),
