@@ -48,11 +48,14 @@ export function ledgerEntry(entry = {}) {
     keyId: entry.keyId || null,
     keyName: entry.keyName || null,
     providerId: entry.chosenProviderId || null,
-    providerName: entry.chosenProviderName || null,
+    providerName: entry.providerName || entry.chosenProviderName || null,
     upstreamModel: entry.upstreamModel || null,
     group: entry.chosenGroup || '',
     pool: entry.pool || null,
     protocol: entry.protocol || null,
+    // 这一行是谁记的：'gateway' = 我们自己转发的请求；'ingest' = 外部 Host（magpie 等）上报。
+    // 掺在一起会让人以为「网关根本没转过这些请求」，所以必须留痕。
+    source: entry.source === 'ingest' ? 'ingest' : 'gateway',
     stream: typeof entry.stream === 'boolean' ? entry.stream : null,
     attempts: Number(entry.attempts) || 1,
     outcome: entry.outcome || 'unknown',

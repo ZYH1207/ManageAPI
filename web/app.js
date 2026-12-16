@@ -8582,6 +8582,7 @@ function renderUsage() {
       <div class="stat" title="${esc(t('站方没服务好的次数（全部候选失败 / 断流）。客户端自己按 Esc 或到点取消不记在这里，见旁边那格。'))}"><div class="k">${t('错误')}</div><div class="v">${totals.errors || 0}</div></div>
       <div class="stat" title="${esc(t('客户端自己断开的次数：没拿到完整结果，但不是站方的问题，所以不进「错误」也不进成功率。'))}"><div class="k">${t('客户端断开')}</div><div class="v">${totals.clientAborts || 0}</div></div>
     </div>
+    <div class="hint" style="margin-top:8px" title="${esc(t('计费输入 = 输入 + 缓存读 + 缓存写。缓存读按站方上报计入；超过输入的那部分视为上报异常，按输入截断。'))}">${t('这里的 token 总量 = 输入 + 输出，不含缓存读/写（缓存读单列：{cached}）。站点上报的缓存读超过输入总量时视为上报异常，按输入总量截断。', { cached: formatTokens(totals.cached) })}</div>
 
     <h3 class="section-title">按天</h3>
     <div class="card" style="padding:14px 16px 10px">
