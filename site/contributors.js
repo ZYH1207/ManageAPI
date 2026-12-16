@@ -79,8 +79,6 @@
       if (!repo) return
       var stars = document.getElementById('stat-stars')
       if (stars && typeof repo.stargazers_count === 'number') stars.textContent = String(repo.stargazers_count)
-      var issues = document.getElementById('gh-issues')
-      if (issues && typeof repo.open_issues_count === 'number') issues.textContent = String(repo.open_issues_count)
     })
   }
 })()

@@ -130,4 +130,21 @@
     })
   })
 
+  /* ------------------------------------------------------------ GitHub 数据 */
+  // 页面里写的是快照值；能联网时换成实时数字，失败就保持快照，不阻塞渲染。
+  var starsEl = document.getElementById('gh-stars')
+  var issuesEl = document.getElementById('gh-issues')
+  if (starsEl && window.fetch && window.AbortController) {
+    var ctrl = new AbortController()
+    var timer = setTimeout(function () { ctrl.abort() }, 4000)
+    fetch('https://api.github.com/repos/ZYH1207/ManageAPI', { signal: ctrl.signal })
+      .then(function (res) { return res.ok ? res.json() : null })
+      .then(function (data) {
+        if (!data) return
+        if (typeof data.stargazers_count === 'number') starsEl.textContent = data.stargazers_count
+        if (typeof data.open_issues_count === 'number' && issuesEl) issuesEl.textContent = data.open_issues_count
+      })
+      .catch(function () {})
+      .then(function () { clearTimeout(timer) })
+  }
 })()
