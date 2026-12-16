@@ -689,6 +689,9 @@ async function buildState({ light = false } = {}) {
     routeTargetForDecisions?.decisionMode || db.settings.decisionMode,
   )
 
+  // 决策候选的指标兜底要靠这份聚合：渠道状态（内存快照）+ 本地历史（offerStats）。
+  // 一次建好索引，别在几十个候选上反复扫整个 offerStats。
+  const decisionOfferStats = buildOfferStatsDecisionIndex(db.offerStats)
   const decisions = rankedWithCache.map((group) => {
     const model = group.rows[0]?.upstreamName || group.modelKey
     // 手动顺序与勾选同一口径：收在 inv.manualOrderOf，别在这里再拼一份
@@ -795,7 +798,19 @@ async function buildState({ light = false } = {}) {
             ledgerThin: row.ledgerThin ?? null,
           }
         : { ...c, baseBasis, flashVersion }
-      return rs
+      const scoreForMetrics = scoreMap.get(c.offerId) || null
+      const channelMetric = findChannelMetricForOffer(
+        channelMetricsStore,
+        c.providerId,
+        offerRecord?.group || c.group || '',
+        [c.upstreamName, offerRecord?.modelKey, offerRecord?.upstreamName],
+      )
+      const metrics = resolveDecisionMetrics({
+        score: scoreForMetrics,
+        channel: channelMetric,
+        stats: decisionOfferStats.get(c.offerId) || null,
+      })
+      const candidateOut = rs
         ? {
             ...base,
             // 真实排序分（越小越优）与它的组成
@@ -806,6 +821,7 @@ async function buildState({ light = false } = {}) {
             balanceInfo: rs.balance,
           }
         : base
+      return { ...candidateOut, metrics }
     })
     // 页面的行号必须与「网关会先派谁」一致，但**不能按 routeScore 重排** ——
     // routeScore 里价格权重恒为 0，按它排会让「价格」「首字速度」「流程度」
@@ -2505,7 +2521,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/long-lived-token$/, async (ctx) => {
 })
 
 route('POST', /^\/api\/providers\/([\w-]+)\/renew-token$/, async (ctx) => {
-  const result = await inv.autoRelogin(ctx.params[0])
+  const result = await inv.autoRelogin(ctx.params[0], { force: true, ignoreCooldown: true })
   if (!result.ok) throw new HttpError(400, result.reason)
   invalidatePricing(ctx.params[0])
   return buildState()
@@ -2628,6 +2644,94 @@ route('DELETE', /^\/api\/credentials\/([\w-]+)$/, async (ctx) => {
   return buildState()
 })
 
+/**
+ * 批量删 Key：默认只从本地台账移除。
+ *
+ * 站点令牌列表是掩码值（new-api 常见），本地凭据里也没有稳定的后台 key id，
+ * 所以不能声称「已删站点 Key」。要连站点一起删时，前端必须逐把给出后台 id，
+ * 这里只删明确给了 id 的；给不出的留在站点上，结果里如实报出来。
+ */
+route('POST', /^\/api\/credentials\/bulk-delete$/, async (ctx) => {
+  // 放在通配 /^\/api\/credentials\/([\w-]+)$/ 之前，避免被当成普通 credential id
+  const ids = [...new Set((Array.isArray(ctx.body?.ids) ? ctx.body.ids : []).map(String).filter(Boolean))]
+  if (ids.length === 0) throw new HttpError(400, '请先勾选要删除的 Key')
+  if (ids.length > 100) throw new HttpError(400, '一次最多删除 100 把 Key，请分批操作')
+  const db = await store.readDb()
+  const wanted = ids.map((id) => db.credentials.find((c) => c.id === id)).filter(Boolean)
+  if (wanted.length === 0) throw new HttpError(404, '这些 Key 已经不存在了')
+
+  // remote=true 表示「从站点后台一起删」；后台 id 完全由服务端从令牌列表匹配得出，
+  // 前端不传 id，避免拿本地 credential id 去当站点 key id 误删别人的令牌。
+  const remoteDelete = ctx.body?.remote === true
+  const remoteIds = ctx.body?.remoteIds && typeof ctx.body.remoteIds === 'object' ? ctx.body.remoteIds : {}
+  const deletedRemote = []
+  const failedRemote = []
+  // 先按站点分组：每站只拉一次令牌列表，整批只解析一次，避免 N 把 Key 打 N 次后台。
+  const byProvider = new Map()
+  for (const credential of wanted) {
+    if (!credential.providerId) continue
+    if (!byProvider.has(credential.providerId)) byProvider.set(credential.providerId, [])
+    byProvider.get(credential.providerId).push(credential)
+  }
+  for (const [providerId, credentials] of byProvider) {
+    if (!remoteDelete && Object.keys(remoteIds).length === 0) break
+    const provider = db.providers.find((p) => p.id === providerId)
+    if (!provider) continue
+    let tokens = []
+    try {
+      tokens = await withAdminToken(providerId, async (token, userId) =>
+        (await providers.fetchTokenList({ baseUrl: provider.baseUrl, adminToken: token, userId, timeoutMs: 20000 })).items,
+      )
+    } catch (error) {
+      for (const c of credentials) if (remoteIds[c.id]) failedRemote.push({ id: c.id, error: error.message || String(error) })
+      continue
+    }
+    for (const credential of credentials) {
+      let secret = ''
+      try { secret = await inv.revealSecret(credential.id) } catch {}
+      // 先按服务端拿到的令牌 id（若有）精确找；remote=true 时再用完整 Key / 尾号匹配。
+      const explicitId = remoteIds[credential.id]
+      const hit = explicitId
+        ? tokens.find((t) => String(t?.id ?? t?.keyId ?? t?.key) === String(explicitId))
+        : remoteDelete
+          ? tokens.find((t) =>
+              (secret && providers.matchTokenBySecret([t], secret)) ||
+              (credential.tail && providers.matchTokenByTail([t], credential.tail)),
+            )
+          : null
+      const matched = Boolean(hit && (
+        (secret && providers.matchTokenBySecret([hit], secret)) ||
+        (credential.tail && providers.matchTokenByTail([hit], credential.tail))
+      ))
+      // 拿不到后台 id / 对不上令牌，就只删本地，绝不猜着去删站上的 Key。
+      if (!matched) {
+        failedRemote.push({ id: credential.id, error: '没能在站点令牌列表里对上，站点 Key 未删除' })
+        continue
+      }
+      try {
+        const ok = await withAdminToken(providerId, (token) =>
+          providers.deleteProviderKey({ baseUrl: provider.baseUrl, adminToken: token, keyId: hit.id || wantedId }),
+        )
+        if (ok) deletedRemote.push(credential.id)
+        else failedRemote.push({ id: credential.id, error: '站点没有确认删除' })
+      } catch (error) {
+        failedRemote.push({ id: credential.id, error: error.message || String(error) })
+      }
+    }
+  }
+
+  for (const credential of wanted) await inv.deleteCredential(credential.id)
+  return {
+    ...(await buildState()),
+    bulkDeleteResult: {
+      total: wanted.length,
+      deletedLocal: wanted.length,
+      deletedRemote: deletedRemote.length,
+      failedRemote,
+    },
+  }
+})
+
 // 面板是本地工具：已存的 Key 允许按需查看/复制全文（不随 state 下发，避免常驻内存）
 route('GET', /^\/api\/credentials\/([\w-]+)\/secret$/, async (ctx) => {
   return { secret: await inv.revealSecret(ctx.params[0]) }
@@ -2635,10 +2739,13 @@ route('GET', /^\/api\/credentials\/([\w-]+)\/secret$/, async (ctx) => {
 
 // ------------------------------------------------------- 同步模型 / 余额
 
-route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
+async function executeProviderSync(providerId, body = {}) {
   const db = await store.readDb()
-  const provider = db.providers.find((p) => p.id === ctx.params[0])
+  const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) throw new HttpError(404, '站点不存在')
+  // 建 Key 后的即时同步不能反手把刚落库的新 Key 当成后台不认识的残留删掉：
+  // 后台令牌列表常滞后几秒，站点刚建的 Key 可能还没出现在列表里。
+  const skipReconcile = body.skipReconcile === true
 
   // 一键导入：点同步时先把站点后台建过的密钥（令牌列表）收进来，
   // 新 Key 一起参与本轮模型同步。没填令牌 / 站点不暴露列表接口都不算错，
@@ -2652,12 +2759,16 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
       const fetched = await withAdminToken(provider.id, (token, userId) =>
         providers.fetchTokenList({ baseUrl: provider.baseUrl, adminToken: token, userId, timeoutMs: syncTimeoutMs }),
       )
-      const result = await inv.importProviderKeys(provider.id, fetched.items)
-      keyImport = { attempted: true, ...result, source: fetched.source }
-      // 令牌列表是权威名单，空列表 = 站上已经没有 Key；此时也要清本地残留。
-      // 只有读取失败才不清，避免网络/结构异常时批量误删。
-      const reconciliation = await inv.reconcileCredentials(provider.id, fetched.items)
-      keyReconcile = { attempted: true, ...reconciliation }
+      if (!skipReconcile) {
+        const result = await inv.importProviderKeys(provider.id, fetched.items)
+        keyImport = { attempted: true, ...result, source: fetched.source }
+        // 令牌列表是权威名单，空列表 = 站上已经没有 Key；此时也要清本地残留。
+        // 只有读取失败才不清，避免网络/结构异常时批量误删。
+        const reconciliation = await inv.reconcileCredentials(provider.id, fetched.items)
+        keyReconcile = { attempted: true, ...reconciliation }
+      } else {
+        keyImport = { attempted: false, skipped: true, reason: '建 Key 后即时同步，跳过令牌对账', imported: 0, skippedCount: 0, labels: [] }
+      }
     }
   } catch (error) {
     keyImport = {
@@ -2678,8 +2789,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   // 同步模型时把该站**所有** Key 都试一遍，取并集。
   // 只试第一个 Key 是个坑：加了一把新 Key 之后，同步用的还是那把旧的，
   // 旧的过期了就会「明明填了新 Key 却拉不到模型」。
-  const targets = ctx.body.credentialId
-    ? dbNow.credentials.filter((c) => c.id === ctx.body.credentialId)
+  const targets = body.credentialId
+    ? dbNow.credentials.filter((c) => c.id === body.credentialId)
     : dbNow.credentials.filter((c) => c.providerId === provider.id)
   if (targets.length === 0) {
     // 后台令牌列表权威地告诉我们「站上已经没有 Key」：本地也刚清完，这是一次成功同步，
@@ -2839,6 +2950,10 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
       groups,
     },
   }
+}
+
+route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
+  return executeProviderSync(ctx.params[0], ctx.body || {})
 })
 
 route('POST', /^\/api\/providers\/([\w-]+)\/group-ratio$/, async (ctx) => {
@@ -3146,6 +3261,8 @@ route('GET', /^\/api\/providers\/([\w-]+)\/key-groups$/, async (ctx) => {
 
 /**
  * 在站点后台按选中的分组创建 Key，并立刻落进本地台账。
+ * 建好后顺手同步一次模型：分组胶囊的颜色取 modelsByGroup，不等同步就点开
+ * 会还是灰色（没有供给），必须让用户再点一次「一键同步」才上色。
  *
  * 节奏：默认 2 并发 + 每完成一批等待 250ms。用户先前用高并发撞过站点 429，
  * 所以这里是「比串行快，但绝不把站点当压测目标」；429 会在 providers 层退避重试。
@@ -3250,13 +3367,24 @@ route('POST', /^\/api\/providers\/([\w-]+)\/create-group-keys$/, async (ctx) => 
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()))
 
   const failed = results.filter((r) => !r.ok)
+  const createdCount = results.length - failed.length
+  let syncResult = null
+  if (createdCount > 0) {
+    // 分组胶囊的颜色取 modelsByGroup（由同步落下的 offers 生成）。建完 Key 不补这一步，
+    // 用户得再点一次一键同步才看到颜色——同一次操作里顺手补上，失败不影响建 Key 结果。
+    syncResult = await executeProviderSync(providerId, { skipReconcile: true }).catch((error) => ({
+      ok: false,
+      error: error.message || String(error),
+    }))
+  }
   return {
-    ...(await buildState()),
+    ...(syncResult && syncResult.providers ? syncResult : await buildState()),
     bulkKeyResult: {
       total: jobs.length,
-      created: results.length - failed.length,
+      created: createdCount,
       failed: failed.length,
       results,
+      synced: Boolean(syncResult && !syncResult.error),
     },
   }
 })
@@ -3898,10 +4026,36 @@ route('POST', /^\/api\/fx\/refresh$/, async () => {
  * 30 秒缓存，避免每次刷新都打一遍站点；站点自己约 60 秒才更新一轮。
  */
 const channelStatusCache = new Map()
+// 渠道状态最近一次抓取结果的内存副本：智能决策页拿它当「渠道状态」这一层指标来源。
+// 用户打开渠道状态页或决策页时由同一个抓取路径填充，不额外打站点。
+const channelMetricsStore = new Map()
+/** 单测专用：渠道状态缓存 30 秒，测试要连续换 mock 响应时直接清掉。 */
+export function __testResetChannelStatusCache() {
+  channelStatusCache.clear()
+  channelMetricsStore.clear()
+}
 const channelNum = (value) => (value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null)
+const SNAPSHOT_MAX_AGE_MS = 180_000
+const SNAPSHOT_MAX_FUTURE_MS = 60_000
+/** 与站点前端同口径：快照生成时间必须在 3 分钟内且不能超前超过 1 分钟。 */
+function channelSnapshotFresh(snapshot, now = Date.now()) {
+  const ts = Date.parse(snapshot?.generated_at || '')
+  if (!Number.isFinite(ts)) return false
+  const age = now - ts
+  return age >= -SNAPSHOT_MAX_FUTURE_MS && age <= SNAPSHOT_MAX_AGE_MS
+}
+
 function normalizeChannelMonitor(item) {
   const name = String(item?.name || '')
   const rateMatch = name.match(/^【([0-9]+(?:\.[0-9]+)?)】/)
+  const usage = item?.usage_metrics || null
+  const firstTokenMs = channelNum(
+    item?.first_token_ms ??
+      item?.firstTokenMs ??
+      usage?.first_token_ms ??
+      item?.ttft_p50_ms ??
+      usage?.ttft_p50_ms,
+  )
   return {
     id: item?.id ?? null,
     name,
@@ -3911,11 +4065,27 @@ function normalizeChannelMonitor(item) {
     status: item?.primary_status || 'unknown',
     latencyMs: channelNum(item?.primary_latency_ms),
     pingMs: channelNum(item?.primary_ping_latency_ms),
-    availability: channelNum(item?.availability_7d),
-    cacheHitRate: channelNum(item?.usage_metrics?.cache_hit_rate),
-    outputTps: channelNum(item?.usage_metrics?.average_output_tps),
-    windowHours: channelNum(item?.usage_metrics?.window_hours),
-    updatedAt: item?.usage_metrics?.updated_at || null,
+    availability: channelNum(item?.availability_7d ?? item?.availability),
+    // 新版站会在 usage_metrics 里给这两个数；老站（实测 rapid 等）只给探测数据，
+    // 根本没有这段。不能把「字段不存在」和「命中率 0」混为一谈——前者是没数据，
+    // 后者是明确的质量结论。rawUsagePresent 让前端把「—」解释成「站方没给」。
+    rawUsagePresent: Boolean(usage),
+    cacheHitRate: channelNum(usage?.cache_hit_rate),
+    outputTps: channelNum(usage?.average_output_tps),
+    windowHours: channelNum(usage?.window_hours),
+    updatedAt: usage?.updated_at || null,
+    // 统一后的首字指标：Rapid 静态快照的 ttft_p50_ms、yyds V3 的
+    // insight.ttft_p50_ms、或站点 usage_metrics 里带来的首字都落到这里。
+    firstTokenMs,
+    firstTokenLabel:
+      item?.first_token_label || item?.ttft_label || usage?.first_token_label || null,
+    metricSource: item?.metric_source || usage?.metric_source || (usage ? 'usage_metrics' : null),
+    metricUpdatedAt: usage?.updated_at || null,
+    sampleCount: channelNum(usage?.sample_count ?? item?.sample_count),
+    // 站点监控不给 usage_metrics 时，仍带一个「这个渠道最近有没有真实用量」
+    // 的提示。缓存命中率/平均输出的具体数只能由用量台账按同站同分组回填，
+    // 不能拿全站 usage 冒充某一条渠道的表现。
+    hasLocalUsage: false,
     enabled: item?.enabled !== false,
     visibility: item?.visibility || '',
     extraModels: Array.isArray(item?.extra_models)
@@ -3931,12 +4101,248 @@ function normalizeChannelMonitor(item) {
   }
 }
 
+/** 新版渠道监控矩阵（yyds 等 V3 站）的一行 → 标准渠道监控形状。 */
+function matrixItemToMonitor(item) {
+  const insight = item?.insight || {}
+  const metrics = item?.metrics || {}
+  const rawCache = insight.cache_rate ?? metrics.cache_rate
+  const rawAvailability =
+    insight.availability ??
+    (Number.isFinite(channelNum(metrics.success_rate)) ? channelNum(metrics.success_rate) : null)
+  const firstToken = channelNum(insight.ttft_p50_ms ?? metrics.ttft?.p50_ms)
+  const tps = channelNum(insight.output_tps_p50)
+  const pct = (value) => (value === null ? null : value <= 1 ? value * 100 : value)
+  const statusOf = (raw) => {
+    const key = String(raw || '').toLowerCase()
+    if (key === 'healthy' || key === 'operational') return 'operational'
+    if (key === 'warning' || key === 'degraded') return 'degraded'
+    if (key === 'critical' || key === 'error' || key === 'failed') return 'error'
+    return 'unknown'
+  }
+  const status = statusOf(insight.status) !== 'unknown'
+    ? statusOf(insight.status)
+    : statusOf(item?.health?.overall)
+  const usage = {}
+  const cache = pct(channelNum(rawCache))
+  if (cache !== null) usage.cache_hit_rate = cache
+  if (tps !== null) usage.average_output_tps = tps
+  if (firstToken !== null) usage.first_token_ms = firstToken
+  if (firstToken !== null) usage.first_token_label = '首 Token P50'
+  if (insight.bucket_start) usage.updated_at = insight.bucket_start
+  const sampleCount = channelNum(metrics.ttft?.sample_count)
+  if (sampleCount !== null) usage.sample_count = sampleCount
+  usage.metric_source = 'usage_logs'
+  return {
+    id: `${item?.platform || ''}:${item?.group_id ?? item?.group_name ?? ''}`,
+    name: item?.group_name || `${item?.platform || ''} #${item?.group_id ?? ''}`,
+    provider: item?.platform || null,
+    group_name: item?.group_name || '',
+    primary_model: '',
+    primary_status: status,
+    availability_7d: pct(channelNum(rawAvailability)),
+    usage_metrics: Object.keys(usage).length > 1 ? usage : null,
+  }
+}
+
+/** 把 Rapid 静态快照里的缓存率 / 首字 / 真实可用率按渠道 id 补到基础监控行上。 */
+function applySnapshotMetrics(row, snap, snapshot) {
+  if (!snap) return row
+  const out = { ...row }
+  if (snap.group_name && !out.group) out.group = String(snap.group_name)
+  if (snap.model && !out.primaryModel) out.primaryModel = String(snap.model)
+  if (snap.status && (out.status === 'unknown' || !out.status)) out.status = String(snap.status)
+  const success = channelNum(snap.success_rate ?? snap.availability)
+  if (success !== null) out.availability = success
+  const cache = channelNum(snap.cache_rate)
+  if (cache !== null) {
+    out.cacheHitRate = cache
+    out.rawUsagePresent = true
+  }
+  const ttft = channelNum(snap.ttft_p50_ms ?? snap.ttft_ms ?? snap.first_token_ms)
+  if (ttft !== null) {
+    out.firstTokenMs = ttft
+    if (!out.firstTokenLabel) out.firstTokenLabel = snap.ttft_label || '首字 P50'
+  }
+  if (snap.ttft_label) out.firstTokenLabel = String(snap.ttft_label)
+  if (snap.metric_source) out.metricSource = String(snap.metric_source)
+  out.metricUpdatedAt = snap.checked_at || snapshot?.generated_at || out.metricUpdatedAt
+  const samples = channelNum(snap.sample_count)
+  if (samples !== null) out.sampleCount = samples
+  return out
+}
+
+function channelMatrixRange(days) {
+  if (days <= 1) return '90m'
+  if (days <= 2) return '24h'
+  if (days <= 7) return '7d'
+  return '30d'
+}
+
+/** 在渠道指标里按「站点 + 分组」找候选对应的那条；分组优先，模型兜底。 */
+function findChannelMetricForOffer(store, providerId, group, names) {
+  const entry = store.get(providerId)
+  if (!entry) return null
+  const items = Array.isArray(entry.items) ? entry.items : []
+  const norm = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase()
+  const targetGroup = norm(group)
+  if (targetGroup) {
+    const exact = items.find(
+      (item) => norm(item?.group) === targetGroup || norm(item?.name) === targetGroup,
+    )
+    if (exact) return exact
+  }
+  const nameSet = new Set((names || []).filter(Boolean).map(norm))
+  if (nameSet.size === 0) return null
+  const byModel = items.find((item) => {
+    const modelNames = [item?.primaryModel, ...(item?.extraModels || [])]
+      .filter(Boolean)
+      .map(norm)
+    return modelNames.some((name) => nameSet.has(name))
+  })
+  if (!byModel) return null
+  const itemGroup = norm(byModel.group)
+  if (targetGroup && itemGroup && itemGroup !== targetGroup) return null
+  return byModel
+}
+
+const REAL_DECISION_WINDOW_MS = 48 * 3600 * 1000
+const emptyPerfAcc = () => ({
+  ttftSum: 0,
+  ttftCount: 0,
+  genOut: 0,
+  genTime: 0,
+  cached: 0,
+  billed: 0,
+  ok: 0,
+  total: 0,
+})
+function addPerfAcc(acc, b) {
+  const cached = Number(b.cachedTokens) || 0
+  const billedRaw = Number(b.billedInputTokens)
+  const billed = Number.isFinite(billedRaw) && billedRaw > 0 ? billedRaw : Number(b.inputTokens) || 0
+  const ok = Number(b.ok) || 0
+  acc.ttftSum += Number(b.ttftSum) || 0
+  acc.ttftCount += Number(b.ttftCount) || 0
+  acc.genOut += Number(b.genOutSum) || 0
+  acc.genTime += Number(b.genTimeSum) || 0
+  acc.cached += cached
+  acc.billed += billed
+  acc.ok += ok
+  acc.total += ok + (Number(b.broken) || 0) + (Number(b.failed) || 0)
+}
+function finishPerfAcc(acc) {
+  return {
+    ttftMs: acc.ttftCount > 0 ? Math.round(acc.ttftSum / acc.ttftCount) : null,
+    cacheHitRate: acc.billed > 0 ? acc.cached / acc.billed : null,
+    availability: acc.total > 0 ? acc.ok / acc.total : null,
+    outputTps: acc.genTime > 0 ? Math.round((acc.genOut / (acc.genTime / 1000)) * 10) / 10 : null,
+    samples: acc.total,
+  }
+}
+/** offerStats 小时桶 → 每供给的近期（48h）与历史（全部保留天数）平均表现。 */
+function buildOfferStatsDecisionIndex(offerStats, now = Date.now()) {
+  const raw = new Map()
+  for (const [key, b] of Object.entries(offerStats || {})) {
+    if (!b) continue
+    const offerId = String(key).split('|')[0]
+    if (!offerId) continue
+    let entry = raw.get(offerId)
+    if (!entry) {
+      entry = { recent: emptyPerfAcc(), history: emptyPerfAcc() }
+      raw.set(offerId, entry)
+    }
+    addPerfAcc(entry.history, b)
+    const hour = String(key).slice(offerId.length + 1)
+    const ts = Date.parse(`${hour}:00:00Z`)
+    if (Number.isFinite(ts) && now - ts <= REAL_DECISION_WINDOW_MS) addPerfAcc(entry.recent, b)
+  }
+  const out = new Map()
+  for (const [offerId, entry] of raw) {
+    out.set(offerId, {
+      recent: finishPerfAcc(entry.recent),
+      history: finishPerfAcc(entry.history),
+    })
+  }
+  return out
+}
+function pickMetric(candidates) {
+  for (const item of candidates) {
+    if (!item) continue
+    const value = item.value
+    if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) continue
+    return { ...item, value: Number(value) }
+  }
+  return { value: null, source: null }
+}
+/**
+ * 智能决策的展示指标优先级：实测 > 探针 > 渠道状态 > 既往平均历史。
+ * 只影响展示与来源标注，不改路由评分口径（网关仍按它自己的证据链派活）。
+ */
+function resolveDecisionMetrics({ score, channel, stats }) {
+  const recent = stats?.recent || null
+  const history = stats?.history || null
+  const chDetail = channel
+    ? {
+        label: channel.firstTokenLabel || null,
+        metricSource: channel.metricSource || null,
+        updatedAt: channel.metricUpdatedAt || channel.updatedAt || null,
+        sampleCount: channel.sampleCount ?? null,
+      }
+    : {}
+  const ttft = pickMetric([
+    { source: 'real', value: score?.realTtftMs, samples: score?.realTtftSamples ?? 0 },
+    { source: 'probe', value: score?.ttftMs, samples: score?.samples ?? 0 },
+    { source: 'channel', value: channel?.firstTokenMs, ...chDetail },
+    { source: 'history', value: history?.ttftMs, samples: history?.samples ?? 0 },
+  ])
+  const cache = pickMetric([
+    { source: 'real', value: recent?.cacheHitRate, samples: recent?.samples ?? 0 },
+    { source: 'probe', value: score?.cacheHitRate, samples: score?.samples ?? 0 },
+    {
+      source: 'channel',
+      value: channel?.cacheHitRate !== null && channel?.cacheHitRate !== undefined
+        ? Number(channel.cacheHitRate) / 100
+        : null,
+      ...chDetail,
+    },
+    { source: 'history', value: history?.cacheHitRate, samples: history?.samples ?? 0 },
+  ])
+  const availability = pickMetric([
+    { source: 'real', value: recent?.availability, samples: recent?.samples ?? 0 },
+    { source: 'probe', value: score?.availability, samples: score?.samples ?? 0 },
+    {
+      source: 'channel',
+      value: channel?.availability !== null && channel?.availability !== undefined
+        ? Number(channel.availability) / 100
+        : null,
+      ...chDetail,
+    },
+    { source: 'history', value: history?.availability, samples: history?.samples ?? 0 },
+  ])
+  return { ttft, cache, availability }
+}
+/** 单测专用：验证决策指标来源优先级与渠道状态内存匹配。 */
+export function __testResolveDecisionMetrics(args = {}) {
+  return resolveDecisionMetrics(args)
+}
+export function __testLookupChannelMetric(providerId, group, names = []) {
+  return findChannelMetricForOffer(channelMetricsStore, providerId, group, names)
+}
+
 route('GET', /^\/api\/channels\/status$/, async (ctx) => {
   const days = Math.min(Math.max(channelNum(ctx.query.get('days')) || 7, 1), 90)
   const only = String(ctx.query.get('providerId') || '')
   const db = await store.readDbCached()
   const targets = db.providers.filter((p) => !p.paused && (!only || p.id === only))
   const providersOut = []
+  // 用本地真实用量给渠道状态做第二行提示。站点监控接口没给缓存/速度时，
+  // 不能凭空编一个；但「这个站这个分组最近有没有真实流量」是本地台账能回答的。
+  const localUsage = await usageSummary({ days }).catch(() => ({ byGroup: {} }))
+  const localGroupUsage = new Map()
+  for (const row of Object.values(localUsage.byGroup || {})) {
+    if (!row?.providerId) continue
+    localGroupUsage.set(`${row.providerId}\u0001${String(row.group || '')}`, row)
+  }
   await Promise.all(
     targets.map(async (provider) => {
       if (provider.kind !== 'sub2api') {
@@ -3959,6 +4365,11 @@ route('GET', /^\/api\/channels\/status$/, async (ctx) => {
       }
       try {
         let token = await inv.ensureAdminToken(provider.id)
+        // Rapid 这类站的缓存率/首字不在 /channel-monitors 里，而在公开静态快照；
+        // 与基础监控并发拉，失败静默回落，不拖慢也不影响主接口。
+        const snapshotPromise = providers.fetchChannelMetricSnapshot
+          ? providers.fetchChannelMetricSnapshot({ baseUrl: provider.baseUrl }).catch(() => null)
+          : Promise.resolve(null)
         let items
         try {
           items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
@@ -3966,16 +4377,58 @@ route('GET', /^\/api\/channels\/status$/, async (ctx) => {
           if (!/40[13]/.test(String(error?.message || ''))) throw error
           const relogin = await inv.autoRelogin(provider.id)
           if (!relogin.ok) throw error
-          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: relogin.token })
+          token = relogin.token
+          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
         }
+        // yyds 等 V3 站的基础 /channel-monitors 可能是空数组，真实指标在
+        // channel-monitor-v2/matrix 里；只在基础为空时补拉一次，老站不受影响。
+        if (items.length === 0 && providers.fetchChannelMonitorMatrix) {
+          try {
+            const matrix = await providers.fetchChannelMonitorMatrix({
+              baseUrl: provider.baseUrl,
+              adminToken: token,
+              range: channelMatrixRange(days),
+            })
+            if (matrix.items.length > 0) {
+              items = matrix.items.map(matrixItemToMonitor)
+            }
+          } catch {
+            /* 站点没有 V3 矩阵接口：保留空结果，由调用方显示站点没给数据 */
+          }
+        }
+        const snapshot = await snapshotPromise
+        const snapshotMap =
+          snapshot && channelSnapshotFresh(snapshot)
+            ? new Map(
+                snapshot.channels
+                  .filter((channel) => channel && channel.id !== undefined && channel.id !== null)
+                  .map((channel) => [String(channel.id), channel]),
+              )
+            : new Map()
         const data = {
           providerId: provider.id,
           providerName: provider.name,
           kind: provider.kind,
           ok: true,
-          items: items.map(normalizeChannelMonitor),
+          snapshotAt:
+            snapshot && snapshotMap.size > 0 ? snapshot.generated_at || null : null,
+          items: items.map((item) => {
+            const baseRow = normalizeChannelMonitor(item)
+            const snapshotRow = snapshotMap.get(String(baseRow.id))
+            const row = snapshotRow ? applySnapshotMetrics(baseRow, snapshotRow, snapshot) : baseRow
+            const group = String(row.group || item?.group_name || '')
+            const local = localGroupUsage.get(`${provider.id}\u0001${group}`)
+            row.hasLocalUsage = Boolean(local && local.requests > 0)
+            if (!row.rawUsagePresent && local) {
+              row.localCacheHitRate = channelNum(local.cacheHitRate)
+              row.localOutputTps = channelNum(local.avgTps)
+              row.localRequests = Number(local.requests) || 0
+            }
+            return row
+          }),
         }
         channelStatusCache.set(cacheKey, { at: Date.now(), data })
+        channelMetricsStore.set(provider.id, { at: Date.now(), items: data.items })
         providersOut.push(data)
       } catch (error) {
         providersOut.push({

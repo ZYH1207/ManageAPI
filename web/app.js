@@ -198,12 +198,61 @@ function fileStamp() {
  * 悬浮提示永远同时给出两个值，方便对照。
  */
 const REAL_TTFT_MIN = 5
+const METRIC_SOURCE_LABEL = {
+  real: '实测',
+  probe: '探针',
+  channel: '渠道状态',
+  history: '历史平均',
+}
+function metricSourceLabel(source) {
+  const label = METRIC_SOURCE_LABEL[source]
+  return label ? t(label) : ''
+}
 function ttftCell(candidate, stale) {
-  if (stale) {
+  const metric = candidate?.metrics?.ttft
+  const hasMetric = Boolean(
+    metric &&
+      metric.source &&
+      metric.value !== null &&
+      metric.value !== undefined &&
+      Number.isFinite(Number(metric.value)),
+  )
+  if (stale && (!hasMetric || metric.source === 'real' || metric.source === 'probe')) {
     // 悬浮里直接给这一行的真实原因（后面那串备注原来另起一行写，把整列挤宽了）
     const why = String(candidate?.statusReason || '').trim()
     const tip = why || t('评分已过期：超过有效期没重新探测，首字是旧证据，不作数')
     return `<span class="badge" title="${esc(tip)}">${esc(t('评分过期'))}</span>`
+  }
+  if (hasMetric) {
+    const value = Math.round(Number(metric.value))
+    if (metric.source === 'real') {
+      const n = Number(metric.samples) || Number(candidate?.realTtftSamples) || 0
+      const probe = Number.isFinite(candidate?.ttftMs) ? candidate.ttftMs : null
+      const probeTip = probe === null ? '无探针值' : `探针 ${probe}ms（45 token 小请求口径）`
+      const tip =
+        `${t('真实流量首字（{n} 单，你真实负载下的体感）', { n })} · ${probeTip}` +
+        (n < REAL_TTFT_MIN ? ` · ${t('样本较少，仅供参考')}` : '')
+      const sub = n < REAL_TTFT_MIN ? t('真实 {n} 单', { n }) : t('真实')
+      return `<span title="${esc(tip)}">${value}ms<div class="sub">${esc(sub)}</div></span>`
+    }
+    if (metric.source === 'probe') {
+      return `<span title="${esc(t('探针口径'))}">${value}ms<div class="sub">${esc(t('探针口径'))}</div></span>`
+    }
+    if (metric.source === 'channel') {
+      const label = metric.label || t('首字延迟')
+      const tip = [
+        t('来自渠道状态（{label}）', { label }),
+        metric.updatedAt ? t('更新于 {time}', { time: fmtDateTime(metric.updatedAt) }) : '',
+        Number.isFinite(Number(metric.sampleCount)) ? t('样本 {n}', { n: metric.sampleCount }) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      return `<span title="${esc(tip)}">${value}ms<div class="sub">${esc(t('渠道状态'))}</div></span>`
+    }
+    if (metric.source === 'history') {
+      const tip = t('既往使用平均历史（{n} 条样本）', { n: Number(metric.samples) || 0 })
+      return `<span title="${esc(tip)}">${value}ms<div class="sub">${esc(t('历史平均'))}</div></span>`
+    }
   }
   const probe = Number.isFinite(candidate?.ttftMs) ? candidate.ttftMs : null
   const real = Number.isFinite(candidate?.realTtftMs) ? candidate.realTtftMs : null
@@ -3404,11 +3453,15 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
   }
 
   const query = siteQuery.trim().toLowerCase()
+  // 暂停的站点不占正常列表的位置：统一收进翻页右侧的「暂停站点」抽屉。
+  // 列表、搜索、分页只算在役站，免得暂停站把第一页挤满、搜一个站还要翻页。
+  const activeProviders = state.providers.filter((p) => !p.paused)
+  const pausedProviders = state.providers.filter((p) => p.paused)
   const matched = query
-    ? state.providers.filter(
+    ? activeProviders.filter(
         (p) => p.name.toLowerCase().includes(query) || String(p.baseUrl || '').toLowerCase().includes(query),
       )
-    : state.providers
+    : activeProviders
   const pageCount = Math.max(1, Math.ceil(matched.length / SITE_PAGE_SIZE))
   sitePage = Math.min(Math.max(1, sitePage), pageCount)
   const visibleProviders = matched.slice((sitePage - 1) * SITE_PAGE_SIZE, sitePage * SITE_PAGE_SIZE)
@@ -3699,6 +3752,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
                   <label class="hint"><input type="checkbox" data-key-check-all ${checked === keys.length ? 'checked' : ''} /> ${t('全选')}</label>
                   <span class="hint" data-key-checked-count>${t('已选 {n} 把', { n: checked })}</span>
                   <button class="ghost tiny" data-act="del-keys-selected" ${checked ? '' : 'disabled'}>${t('删除所选')}</button>
+                  <button class="ghost tiny danger" data-act="del-keys-selected-remote" ${checked ? '' : 'disabled'} title="${esc(t('同时从站点后台删除这些 Key；按完整 Key / 尾号精确匹配令牌，匹配不到就不动站点'))}">${t('删除所选并删站点令牌')}</button>
                   <button class="ghost tiny danger" data-act="del-keys-all">${t('全部删除')}</button>
                 </div>`
               })()
@@ -3770,6 +3824,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       <button class="ghost tiny" data-act="site-page" data-page="${sitePage - 1}" ${sitePage <= 1 ? 'disabled' : ''}>上一页</button>
       <span class="hint">${t('{a} / {b}', { a: sitePage, b: pageCount })}</span>
       <button class="ghost tiny" data-act="site-page" data-page="${sitePage + 1}" ${sitePage >= pageCount ? 'disabled' : ''}>下一页</button>
+      <button class="ghost tiny" data-act="toggle-paused-sites" title="${esc(t('已暂停的站点不进比价/决策/探针/同步，点这里集中查看或恢复'))}">${t('暂停站点')} ${pausedProviders.length ? `(${pausedProviders.length})` : ''}</button>
     </span>`
 
   // 头部两行：标题 + 说明 / 右侧「配置卡 + 按钮组」；第二行搜索框 + 分页
@@ -3790,6 +3845,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
     <div class="drop-zone" data-drop="prev" ${sitePage <= 1 ? 'hidden' : ''}>${t('放到上一页')}</div>
     <div class="site-cards">${matched.length ? cards : `<div class="empty small"><p>${t('没有匹配的站点。')}</p></div>`}</div>
     <div class="drop-zone" data-drop="next" ${sitePage >= pageCount ? 'hidden' : ''}>${t('放到下一页')}</div>
+    ${pausedSitesDrawer(pausedProviders)}
     ${addForm}`
 }
 
@@ -4925,7 +4981,7 @@ function openLoginModal(providerId) {
   const advanced = $('#token-advanced')
   if (advanced) advanced.open = false
   const sessionForm = $('#form-import-session')
-  sessionForm.hidden = !['sub2api', 'unknown'].includes(provider?.kind)
+  sessionForm.hidden = !['sub2api', 'one-api', 'new-api', 'unknown'].includes(provider?.kind)
   sessionForm.style.display = sessionForm.hidden ? 'none' : 'grid'
   $('#legacy-token-options').hidden = provider?.kind === 'sub2api'
   $('#legacy-token-options').style.display = provider?.kind === 'sub2api' ? 'none' : 'grid'
@@ -5581,12 +5637,13 @@ function siteCatalogView() {
     const groupChips = groupEntries
       .map(([group, list]) => {
         const info = keyGroupInfo.get(group)
-        const selectable = info ? info.selectable : false
-        const checked = selectable && siteCatalogKeySelection.has(group)
+        // 这个 chip 同时是「看这个分组模型」的筛选入口，不能因为已有 Key 就禁用。
+        // 已有 Key 只影响创建：允许勾选，真正创建时后端会跳过。
+        const checked = siteCatalogKeySelection.has(group)
         const stat = info && info.existingKeys > 0
-          ? `<span class="catalog-chip-count" title="${t('这个分组已经有 {n} 把 Key', { n: info.existingKeys })}">已有 ${info.existingKeys}</span>`
+          ? `<span class="catalog-chip-count" title="${t('这个分组已经有 {n} 把 Key，创建时会自动跳过', { n: info.existingKeys })}">已有 ${info.existingKeys}</span>`
           : `<span class="catalog-chip-count">${list.length}</span>`
-        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" ${selectable ? '' : `disabled title="${esc(t('这个分组已有 Key，或后台分组表里找不到对应 id'))}"`}>${checked ? '☑' : '☐'} ${esc(group)} ${stat}</button>`
+        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" title="${esc(t('点开看这个分组里的模型；勾选后创建 Key，已有 Key 会自动跳过'))}">${checked ? '☑' : '☐'} ${esc(group)} ${stat}</button>`
       })
       .join('')
     const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list)).join('')
@@ -7506,10 +7563,17 @@ function renderDecision() {
       const priceWarnBadge = priceCheckBadge && priceCheckBadge.includes('danger') ? ` ${priceCheckBadge}` : ''
       // 基准价口径角标（峰 / 谷）：跟着「原厂 x%」走，不贴价格主数字
       const basisChip = candidate.hasOffPeak ? slotPairHtml(candidate) : baseBasisChipHtml(candidate.baseBasis)
-      // 价格下面那行小字统一是「原厂 x%」——全表同一个含义，读者不用每行重新判断
-      // 这行在说什么。以前有账单样本的行会换成「实付」，于是同一列两种口径交替出现，
-      // 看着像数据错乱（用户 2026-12-12 提问）。
-      // 实付仍然有用，挪进悬浮提示；只有拿不到原厂参照时才退回显示实付。
+      // 价格列三行一个口径，从上到下：中转站给付的输入/输出价 → 我们算出来的均价 → 原厂百分之几。
+      // 以前主数字只显示均价、小字只有原厂百分比，用户看不到中转站原始输入/输出价。
+      const priceDetailLine =
+        candidate.perCall && candidate.callPriceCny !== null && candidate.callPriceCny !== undefined
+          ? `${t('按次')} ${priceText(candidate.callPriceCny)}`
+          : candidate.inCnyPerMtok != null || candidate.outCnyPerMtok != null
+            ? `${t('站点输入')} ${money(candidate.inCnyPerMtok)} · ${t('站点输出')} ${money(candidate.outCnyPerMtok)}`
+            : ''
+      const priceAvgLine = candidate.price === null
+        ? ''
+        : `${t('均价')} ${priceText(candidate.price)}`
       const priceSubLine =
         officialPct !== null
           ? `${t('原厂')} ${officialPctText}`
@@ -7552,13 +7616,71 @@ function renderDecision() {
       // 首字格：先渲染一次，好判断「到底有没有数」——空值和「—」要长得不一样
       const ttftHtml = ttftCell(candidate, stale)
       const ttftEmpty = ttftHtml.replace(/<[^>]*>/g, '').trim() === '—'
-      // 命中率：有逐单样本就是实测，没有就明说没样本，不拿先验冒充实测
-      const cacheRate = Number.isFinite(candidate.cacheHitRate) ? candidate.cacheHitRate : null
-      const cacheMain = cacheRate === null ? '<span style="color:var(--faint)">—</span>' : `${Math.round(cacheRate * 100)}%`
+      // 命中率：有实测用实测，没有依次退回探针 / 渠道状态 / 既往平均历史。
+      // 来源必须写在格子里，不拿低置信数据冒充实测。
+      const cacheMetric = candidate?.metrics?.cache
+      const cacheMetricOk = Boolean(
+        cacheMetric &&
+          cacheMetric.source &&
+          cacheMetric.value !== null &&
+          cacheMetric.value !== undefined &&
+          Number.isFinite(Number(cacheMetric.value)),
+      )
+      const cacheRate = cacheMetricOk
+        ? Number(cacheMetric.value)
+        : Number.isFinite(candidate.cacheHitRate)
+          ? candidate.cacheHitRate
+          : null
+      const cacheSource = cacheMetricOk ? cacheMetric.source : cacheRate !== null ? 'real' : null
+      const cacheSourceText = cacheSource ? metricSourceLabel(cacheSource) : ''
+      const cacheMain =
+        cacheRate === null
+          ? '<span style="color:var(--faint)">—</span>'
+          : `${Math.round(cacheRate * 100)}%`
+      const cacheTip = cacheMetricOk
+        ? [
+            cacheSourceText,
+            cacheSource === 'channel' && cacheMetric.label ? cacheMetric.label : '',
+            cacheMetric.updatedAt ? t('更新于 {time}', { time: fmtDateTime(cacheMetric.updatedAt) }) : '',
+            Number.isFinite(Number(cacheMetric.samples)) && cacheSource !== 'channel'
+              ? t('样本 {n}', { n: cacheMetric.samples })
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : cacheRate === null
+          ? t('没有缓存命中率样本')
+          : t('来自本地真实流量')
       const cacheSub =
         cacheRate === null
           ? `<div class="cell-subline">${t('无样本')}</div>`
-          : `<div class="cell-subline">${t('实测')}</div>`
+          : `<div class="cell-subline" title="${esc(cacheTip)}">${esc(cacheSourceText || t('实测'))}</div>`
+      // 可用率/实时状态：同样按来源优先级取，显示在状态列下方的小字里。
+      // 没数据就不画，避免一个空行。
+      const availMetric = candidate?.metrics?.availability
+      const availOk = Boolean(
+        availMetric &&
+          availMetric.source &&
+          availMetric.value !== null &&
+          availMetric.value !== undefined &&
+          Number.isFinite(Number(availMetric.value)),
+      )
+      const availText = availOk
+        ? `${t('可用')} ${(Number(availMetric.value) * 100).toFixed(1)}%${
+            metricSourceLabel(availMetric.source) ? ` · ${metricSourceLabel(availMetric.source)}` : ''
+          }`
+        : ''
+      const availTip = availOk
+        ? [
+            metricSourceLabel(availMetric.source),
+            availMetric.updatedAt ? t('更新于 {time}', { time: fmtDateTime(availMetric.updatedAt) }) : '',
+            Number.isFinite(Number(availMetric.sampleCount)) && availMetric.source === 'channel'
+              ? t('样本 {n}', { n: availMetric.sampleCount })
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : ''
 
       // 整行可点 = 勾它为当前使用（点选逻辑见文件尾部的 pointerup 分支）：
       // 只改勾选，顺序不动；能不能真发出去看状态列，失败了网关会往后转移
@@ -7578,14 +7700,17 @@ function renderDecision() {
           <td class="num" data-col="ttft">${ttftHtml}${
             // 没有数字时不再挂「站点先验」这种来源小字——一个「—」下面跟一行来源，
             // 只会让人以为有数据没显示出来。来源进悬浮提示。
-            speedSrcLabel && !ttftEmpty
+            // 新后端已在 ttftCell 里标过指标来源，就不再叠一层排序口径来源。
+            speedSrcLabel && !ttftEmpty && !candidate?.metrics?.ttft?.source
               ? `<div class="cell-subline" title="${esc(speedInfo.note || '')}">${esc(speedSrcLabel)}</div>`
               : ''
           }</td>
           <td class="num" data-col="tps">${tpsCell(candidate)}</td>
-          <td class="num" data-col="price" title="${esc(priceTitle)}"><span class="num${sortMark('price')}">${
+          <td class="num dec-price-cell" data-col="price" title="${esc(priceTitle)}">${
+            priceDetailLine ? `<div class="cell-subline dec-price-detail">${esc(priceDetailLine)}</div>` : ''
+          }<div class="cell-main dec-price-avg"><span class="num${sortMark('price')}">${
             candidate.price === null ? '—' : priceText(candidate.price)
-          }</span>${priceWarnBadge}${
+          }</span>${priceWarnBadge}</div>${
             // 「峰 / 谷」是**基准价口径**，说的是「这家站的标价按官方哪一侧算的」，
             // 贴副行「原厂 x%」才对——那个百分比正是按这一侧算出来的。
             // 贴在价格主数字上会让人以为「当前时段是峰价」（用户 2026-12-12 指出）。
@@ -7599,7 +7724,7 @@ function renderDecision() {
               : ''
           }</td>
           <td class="num" data-col="sortkey" title="${esc(candidate.scoreExplain || '')}">${sortKeyText(skVal)}${skSub}</td>
-          <td class="num" data-col="cachehit">${cacheMain}${cacheSub}</td>
+          <td class="num" data-col="cachehit" title="${esc(cacheTip)}">${cacheMain}${cacheSub}</td>
           <td class="num" data-col="effective"><span class="num${sortMark('value')}">${candidate.effective === null ? '—' : priceText(candidate.effective)}</span>${
             officialPct === null
               ? ''
@@ -7607,6 +7732,10 @@ function renderDecision() {
           }</td>
           <td data-col="score">${scoreCell(candidate)}${basisCell(candidate)}</td>
           <td data-col="status">${badges}${
+            availOk
+              ? `<div class="cell-subline" title="${esc(availTip)}">${esc(availText)}</div>`
+              : ''
+          }${
             (candidate.blocked?.kind === 'error-rate' || candidate.pendingRecovery?.kind === 'error-rate')
               ? `<div><button class="ghost tiny" data-act="clear-block" data-offer="${esc(candidate.offerId)}" title="${esc(t('清除这条供给的失败计数，让它立刻重新参与路由'))}">${t('解除封禁')}</button></div>`
               : ''
@@ -7639,10 +7768,10 @@ function renderDecision() {
             <th class="num dec-no-th" style="width:3%">#</th><th data-col="site" style="width:21%">站点</th>
             <th class="num" data-col="ttft" style="width:11%" title="${esc(t('从发出请求到看见第一个字。实测优先，没有真实流量时用探针值，小字标明来源'))}">${t('首字 TTFS')}<div class="sub">${t('等第一个字')}</div></th>
             <th class="num" data-col="tps" style="width:12%" title="${esc(t('第一个字到了之后每秒输出多少 token，只认真实流量'))}">${t('输出速度 TPS')}<div class="sub">${t('每秒多少字')}</div></th>
-            <th class="num${sortMark('price')}" data-col="price" style="width:12%" title="${esc(t('站点挂牌单价。悬浮可看标价与账单是否对得上、输入/输出细目、原厂几折'))}">${t('价格')}<div class="sub">${t('每百万 token')}</div></th>
+            <th class="num${sortMark('price')}" data-col="price" style="width:14%" title="${esc(t('从上到下：中转站标价（输入/输出）、我们算出的均价、相当于原厂价的百分比。悬浮可看标价与账单是否对得上'))}">${t('价格')}<div class="sub">${t('站价 / 均价 / 原厂')}</div></th>
             <th class="num" data-col="quality" style="width:10%" title="${esc(t('可靠性 × 快慢，综合成一个 0–1 的数；小字是参与计算的样本数'))}">${t('质量')}<div class="sub">${t('可靠度 × 快慢')}</div></th>
             <th class="num" data-col="sortkey" style="width:12%" title="${esc(t('当前档位真正用来排序的值；小字是与上一条的差距，第一名写「最低」'))}">${t('排序键')}<div class="sub">${esc(decisionModeLabel)}</div></th>
-            <th class="num" data-col="cachehit" style="width:10%" title="${esc(t('缓存命中率。有逐单样本就是实测，没有就按先验折算'))}">${t('命中率')}<div class="sub">${t('缓存')}</div></th>
+            <th class="num" data-col="cachehit" style="width:10%" title="${esc(t('缓存命中率。有实测用实测，没有依次退回探针、渠道状态、既往平均历史；小字标明来源'))}">${t('命中率')}<div class="sub">${t('缓存')}</div></th>
             <th class="num" data-col="effective" style="width:10%">${t('有效成本')}</th>
             <th data-col="score" style="width:12%" title="${esc(t('自动路由真正用来排序的分数，越小越优先；小字写明它是怎么算出来的'))}">${t('排序依据')}</th>
             <th data-col="status" style="width:9%">状态</th>
@@ -9947,6 +10076,9 @@ let channelsError = ''
 let channelsDays = 7
 let channelsProvider = ''
 let channelsQuery = ''
+// 可用率过滤：只筛已经下发的渠道数据，不重新打站点接口。
+// 'all' / 'low' / 'ok'；低于 95% 视为低可用率（与站点后台常见的健康线一致）。
+let channelsAvailabilityFilter = 'all'
 
 const CHANNEL_STATUS = {
   operational: { label: '正常', cls: 'ok' },
@@ -9988,6 +10120,26 @@ async function loadChannels({ force = false } = {}) {
   }
 }
 
+// 智能决策页要用渠道状态补「未实测模型」的指标，但 /api/state 自己不打站点。
+// 进决策页时后台拉一次渠道状态（服务端 30 秒缓存）填充后端内存，再刷一次 state
+// 就能在表格里看到渠道状态/历史平均这两层兜底。失败静默，不影响决策本身。
+let decisionChannelFetchAt = 0
+let decisionChannelFetching = false
+function ensureDecisionChannelMetrics() {
+  if (decisionChannelFetching) return
+  if (Date.now() - decisionChannelFetchAt < 30_000) return
+  decisionChannelFetching = true
+  decisionChannelFetchAt = Date.now()
+  api('GET', '/api/channels/status?days=7', null, null, { timeoutMs: 20_000 })
+    .then(() => refreshState({ silent: true }))
+    .catch(() => {
+      decisionChannelFetchAt = 0
+    })
+    .finally(() => {
+      decisionChannelFetching = false
+    })
+}
+
 function renderChannels() {
   const view = $('#view-channels')
   if (!view) return
@@ -10000,6 +10152,10 @@ function renderChannels() {
     .map((p) => ({
       ...p,
       items: (p.items || []).filter((item) => {
+        const availability = Number(item.availability)
+        const low = Number.isFinite(availability) && availability < 95
+        if (channelsAvailabilityFilter === 'low' && !low) return false
+        if (channelsAvailabilityFilter === 'ok' && low) return false
         if (!q) return true
         return [item.name, item.group, item.primaryModel, ...(item.extraModels || [])]
           .filter(Boolean)
@@ -10007,6 +10163,9 @@ function renderChannels() {
       }),
     }))
   const allItems = filtered.flatMap((p) => p.items)
+  const lowCount = allItems.filter(
+    (item) => Number.isFinite(Number(item.availability)) && Number(item.availability) < 95,
+  ).length
   const healthy = allItems.filter((item) => channelStatusOf(item.status).cls === 'ok').length
   const bad = allItems.filter((item) => channelStatusOf(item.status).cls === 'danger').length
   const updated = data?.at ? fmtDateTime(data.at) : ''
@@ -10028,9 +10187,16 @@ function renderChannels() {
         <label class="gwf-field ch-search-field"><span>${t('搜索')}</span>
           <input id="ch-search" class="search" type="search" placeholder="${t('搜分组 / 渠道 / 模型…')}" value="${esc(channelsQuery)}" />
         </label>
+        <label class="gwf-field"><span>${t('可用率')}</span>
+          <select id="ch-availability-filter" title="${esc(t('低于 95% 算低可用率；只筛渠道状态列表，不改网关派活'))}">
+            <option value="all" ${channelsAvailabilityFilter === 'all' ? 'selected' : ''}>${t('全部')}</option>
+            <option value="low" ${channelsAvailabilityFilter === 'low' ? 'selected' : ''}>${t('低于 95%')}</option>
+            <option value="ok" ${channelsAvailabilityFilter === 'ok' ? 'selected' : ''}>${t('95% 以上')}</option>
+          </select>
+        </label>
         <span class="grow"></span>
         <div class="ch-toolbar-actions">
-          <span class="hint">${t('{ok} 正常 · {bad} 错误 · 共 {n} 条', { ok: healthy, bad, n: allItems.length })}${updated ? ` · ${t('更新于 {time}', { time: updated })}` : ''}</span>
+          <span class="hint">${t('{ok} 正常 · {bad} 错误 · {low} 低可用率 · 共 {n} 条', { ok: healthy, bad, low: lowCount, n: allItems.length })}${updated ? ` · ${t('更新于 {time}', { time: updated })}` : ''}</span>
           <button class="ghost tiny with-icon" data-act="channels-refresh">${icon('refresh')}${t('刷新')}</button>
         </div>
       </div>
@@ -10060,6 +10226,41 @@ function renderChannels() {
               })
               .join('')
             const showRate = Number.isFinite(Number(item.rate)) && Number(item.rate) > 0
+            const metricTime = item.metricUpdatedAt || item.updatedAt || null
+            const hasFirstToken = item.firstTokenMs !== null && item.firstTokenMs !== undefined && Number.isFinite(Number(item.firstTokenMs))
+            const firstTokenLabel = item.firstTokenLabel || t('首字延迟')
+            const firstTokenText = hasFirstToken
+              ? Number(item.firstTokenMs) >= 1000
+                ? `${(Number(item.firstTokenMs) / 1000).toFixed(1)}s`
+                : `${Math.round(Number(item.firstTokenMs))} ms`
+              : '—'
+            const firstTokenTip = hasFirstToken
+              ? [
+                  t('来自渠道状态（{label}）', { label: firstTokenLabel }),
+                  metricTime ? t('更新于 {time}', { time: fmtDateTime(metricTime) }) : '',
+                  Number.isFinite(Number(item.sampleCount)) ? t('样本 {n}', { n: item.sampleCount }) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : t('站点没有给出这一条的首字延迟')
+            const fallbackLatencyText = item.latencyMs === null || item.latencyMs === undefined ? '—' : `${item.latencyMs} ms`
+            const outputTip = item.outputTps !== null && item.outputTps !== undefined
+              ? [
+                  t('站点后台真实用量平均输出'),
+                  metricTime ? t('更新于 {time}', { time: fmtDateTime(metricTime) }) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : t('站点后台没有给出这一条的平均输出')
+            const cacheTip = item.cacheHitRate !== null && item.cacheHitRate !== undefined
+              ? [
+                  t('站点后台真实用量缓存命中率'),
+                  metricTime ? t('更新于 {time}', { time: fmtDateTime(metricTime) }) : '',
+                  Number.isFinite(Number(item.sampleCount)) ? t('样本 {n}', { n: item.sampleCount }) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : t('站点后台没有给出这一条的缓存命中率')
             return `<div class="ch-card">
               <div class="ch-head">
                 <span class="ch-status ${st.cls}">${st.label}</span>
@@ -10071,10 +10272,10 @@ function renderChannels() {
               </div>
               <div class="ch-model mono">${esc(item.provider || '—')} · ${esc(item.primaryModel || '—')}${(item.extraModels || []).length ? ` <span class="badge">+${item.extraModels.length}</span>` : ''}</div>
               <div class="ch-stats">
-                <div><span>${t('对话延迟')}</span><b>${item.latencyMs === null ? '—' : `${item.latencyMs} ms`}</b></div>
+                <div title="${esc(hasFirstToken ? firstTokenTip : t('站点没有给出首字延迟，退回基础探测延迟'))}"><span>${esc(hasFirstToken ? firstTokenLabel : t('对话延迟'))}</span><b>${hasFirstToken ? esc(firstTokenText) : esc(fallbackLatencyText)}</b></div>
                 <div><span>${t('可用率 · 7 天')}</span><b>${channelPct(item.availability)}</b></div>
-                <div><span>${t('平均输出')}</span><b>${item.outputTps === null ? '—' : `${item.outputTps.toFixed(1)} tok/s`}</b></div>
-                <div><span>${t('缓存命中率')}</span><b>${channelPct(item.cacheHitRate)}</b></div>
+                <div title="${esc(outputTip)}"><span>${t('平均输出')}</span><b>${item.outputTps === null || item.outputTps === undefined ? '—' : `${Number(item.outputTps).toFixed(1)} <small>Token/s</small>`}</b></div>
+                <div title="${esc(cacheTip)}"><span>${t('缓存命中率')}</span><b>${channelPct(item.cacheHitRate)}</b></div>
               </div>
               <div class="ch-timeline-wrap">
                 <span class="ch-timeline-label">${t('近 60 次记录')}</span>
@@ -12250,6 +12451,24 @@ let probeModeOpen = false
 let siteQuery = ''
 let sitePage = 1
 const SITE_PAGE_SIZE = 9
+let pausedSitesOpen = false
+
+/** 暂停站点集中抽屉：默认收起，恢复按钮直接调用现有的 prov-toggle-pause 逻辑。 */
+function pausedSitesDrawer(providers) {
+  if (!pausedSitesOpen) return ''
+  const rows = providers.length
+    ? providers.map((p) => `<div class="keyrow">
+        <b>${esc(p.name)}</b>
+        <span class="hint mono">${esc(p.baseUrl || '')}</span>
+        <span class="grow"></span>
+        <button class="ghost tiny" data-act="prov-toggle-pause" data-provider="${esc(p.id)}" title="${esc(t('恢复这个站点：重新进入比价、决策、探针和同步'))}">${t('恢复')}</button>
+      </div>`).join('')
+    : `<div class="hint">${t('还没有暂停的站点。')}</div>`
+  return `<div class="card paused-sites-drawer">
+    <div class="card-head"><h3>${t('暂停站点')}</h3><button class="ghost tiny" data-act="toggle-paused-sites">${t('收起')}</button></div>
+    <div class="keylist">${rows}</div>
+  </div>`
+}
 
 /** 站点卡一次露出几个分组胶囊（其余折成「还有 N 个」） */
 const GROUP_CHIP_LIMIT = 6
@@ -12451,6 +12670,9 @@ function setTab(name) {
     if (!channelsData && !channelsLoading) void loadChannels()
     renderChannels()
     translateDom($('#view-channels') || document.body)
+  }
+  if (name === 'decision') {
+    void ensureDecisionChannelMetrics()
   }
   if (name === 'protocol') {
     setProtocolViewMode(protocolViewMode, { resetStore: false })
@@ -12820,6 +13042,13 @@ document.addEventListener('click', async (event) => {
       }
     }
     closeSpendMenu()
+    return
+  }
+
+  // 暂停站点抽屉：和翻页控件同一行，暂停站不再混在正常列表里
+  if (event.target.closest('[data-act="toggle-paused-sites"]')) {
+    pausedSitesOpen = !pausedSitesOpen
+    refreshSiteCards()
     return
   }
 
@@ -13283,8 +13512,7 @@ if (chartSiteBtn) {
   if (action === 'catalog-pick-group-key') {
     const providerId = siteCatalog.providerId
     const name = actionButton.dataset.group || ''
-    const info = (siteCatalogKeyGroups.groups || []).find((g) => g.name === name)
-    if (!providerId || !name || !info?.selectable) return
+    if (!providerId || !name) return
     if (siteCatalogKeySelection.has(name)) siteCatalogKeySelection.delete(name)
     else siteCatalogKeySelection.add(name)
     paintGroupModels()
@@ -14009,6 +14237,40 @@ if (chartSiteBtn) {
       render()
       if (inModal) reopenProvPanel(actionButton, 'keys')
       toast('Key 已删除')
+    })
+    return
+  }
+
+  if (action === 'del-keys-selected-remote') {
+    const pane = actionButton.closest('[data-pane="keys"]')
+    if (!pane) return
+    const providerId = pane.closest('[data-provider]')?.dataset.provider
+      || actionButton.closest('.prov-card')?.dataset.provider
+      || actionButton.closest('#prov-modal-body')?.dataset.provider
+    const ids = [...pane.querySelectorAll('[data-credential]')]
+      .map((row) => row.dataset.credential)
+      .filter((id) => keyChecked.has(id))
+    if (!providerId || !ids.length) return
+    if (!confirm(t('这会同时从本地台账和站点后台删除选中的 {n} 把 Key，确定吗？', { n: ids.length }))) return
+    await withBusy(actionButton, async () => {
+      try {
+        const result = await api('POST', '/api/credentials/bulk-delete', {
+          ids,
+          remote: true,
+          providerId,
+        })
+        state = result && result.providers ? result : await api('GET', '/api/state')
+        ids.forEach((id) => keyChecked.delete(id))
+        const inModal = Boolean(actionButton.closest('#prov-modal-body'))
+        render()
+        if (inModal) reopenProvPanel(actionButton, 'keys')
+        const br = result?.bulkDeleteResult || {}
+        toast(t('本地删了 {n} 把，站点删了 {m} 把；没匹配上的站点令牌没动', {
+          n: br.deletedLocal || 0, m: br.deletedRemote || 0,
+        }), Boolean(br.failedRemote?.length))
+      } catch (error) {
+        toast(error.message || String(error), true)
+      }
     })
     return
   }
@@ -16435,6 +16697,11 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'ch-days') {
     channelsDays = Number(event.target.value) || 7
     void loadChannels({ force: true })
+    return
+  }
+  if (event.target.id === 'ch-availability-filter') {
+    channelsAvailabilityFilter = event.target.value || 'all'
+    renderChannels()
   }
 })
 document.addEventListener('input', (event) => {

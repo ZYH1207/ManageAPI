@@ -98,7 +98,8 @@ async function runChain(providerId, options) {
   // ── 1. 账号密码登录（autoRelogin 内部先试 refresh 再登录；method 告诉我们哪条路成了）
   if (provider.loginCred || provider.refreshTokenEnc) {
     try {
-      const result = await autoRelogin(providerId)
+      const force = options.force === true || options.reason === 'manual'
+      const result = await autoRelogin(providerId, { force, ignoreCooldown: force })
       if (result && result.ok) {
         method = result.method === 'refresh' ? 'refresh' : 'login'
         steps.push(step(method === 'refresh' ? 'refresh 刷新' : '账号密码登录', true))

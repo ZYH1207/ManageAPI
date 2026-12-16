@@ -24,6 +24,14 @@ function jwtExpiry(token) {
   } catch { return null }
 }
 
+function layersOf(value) {
+  const layers = [value]
+  for (const key of ['data', 'result', 'session']) {
+    if (record(value[key])) layers.push(value[key])
+  }
+  return layers
+}
+
 export function parseProviderSession(input, now = Date.now()) {
   let value = input
   if (typeof value === 'string') {
@@ -39,24 +47,45 @@ export function parseProviderSession(input, now = Date.now()) {
   try { size = Buffer.byteLength(JSON.stringify(value), 'utf8') } catch { throw new Error('登录响应格式不正确') }
   if (size > MAX_INPUT) throw new Error('登录响应不能超过 64KB')
   if (value.success === false || (value.code !== undefined && value.code !== 0)) throw new Error('这不是成功的登录响应，请先在站点完成登录与人机验证')
-  const data = record(value.data) ? value.data : value
-  const token = secret(data.access_token ?? data.accessToken, 'access_token')
-  const refreshToken = secret(data.refresh_token ?? data.refreshToken, 'refresh_token', true)
-  const id = data.user?.id ?? data.user_id
-  const userId = id === undefined || id === null ? null : String(id)
+  const layers = layersOf(value)
+  const pickValue = (keys) => {
+    for (const layer of layers) {
+      for (const key of keys) {
+        const v = layer[key]
+        if (v !== undefined && v !== null && v !== '') return v
+      }
+    }
+    return undefined
+  }
+  const tokenRaw = pickValue(['access_token', 'accessToken', 'token'])
+  const token = secret(typeof tokenRaw === 'string' ? tokenRaw.trim() : tokenRaw, 'access_token')
+  const refreshRaw = pickValue(['refresh_token', 'refreshToken'])
+  const refreshToken = secret(typeof refreshRaw === 'string' ? refreshRaw.trim() : refreshRaw, 'refresh_token', true)
+  let rawId = null
+  for (const layer of layers) {
+    const candidate = layer.user?.id ?? layer.user_id ?? layer.id
+    if (candidate !== undefined && candidate !== null && String(candidate).trim()) { rawId = candidate; break }
+  }
+  const userId = rawId === null || rawId === undefined ? null : String(rawId)
   if (userId !== null && (!userId || userId.length > 128)) throw new Error('登录响应中的账号 ID 格式不正确')
-  return { token, refreshToken, userId, expiresAt: tokenExpiresAt(data, now) || jwtExpiry(token) }
+  let expiresAt = null
+  for (const layer of layers) {
+    const hit = tokenExpiresAt(layer, now)
+    if (hit) { expiresAt = hit; break }
+  }
+  if (!expiresAt) expiresAt = jwtExpiry(token)
+  return { token, refreshToken, userId, expiresAt }
 }
 
-/** Validate only the configured origin's authenticated profile, never sk-key fallback or redirects. */
-export async function validateProviderSession({ baseUrl, kind, session, timeoutMs = 12000 }) {
-  if (!['sub2api', 'unknown', undefined, null].includes(kind)) throw new Error('网站登录会话导入目前支持 Sub2API；其他站点请导入官方管理令牌')
-  let origin
+function originOfBase(baseUrl) {
   try {
     const url = new URL(baseUrl)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error()
-    origin = url.origin
+    return url.origin
   } catch { throw new Error('站点地址不正确，无法校验登录会话') }
+}
+
+async function validateSub2Api({ origin, session, timeoutMs }) {
   let response
   try {
     response = await fetch(`${origin}/api/v1/user/profile`, {
@@ -81,4 +110,56 @@ export async function validateProviderSession({ baseUrl, kind, session, timeoutM
   const userId = String(data.id)
   if (session.userId !== null && session.userId !== userId) throw new Error('登录响应账号与站点校验账号不一致，未替换现有令牌')
   return { userId, kind: 'sub2api' }
+}
+
+async function validateOneApi({ origin, session, kind, timeoutMs }) {
+  const headers = { Accept: 'application/json', Authorization: `Bearer ${session.token}` }
+  if (session.userId) headers['New-Api-User'] = String(session.userId)
+  let response
+  try {
+    response = await fetch(`${origin}/api/user/self`, {
+      headers, signal: AbortSignal.timeout(timeoutMs), redirect: 'error',
+    })
+  } catch { throw new Error('无法连接站点校验登录会话，请确认站点地址和网络后重试') }
+  if (!response.ok) {
+    await response.body?.cancel()
+    const error = new Error(`登录会话校验失败（HTTP ${response.status}），请在站点完成登录后重新复制响应`)
+    error.status = response.status
+    throw error
+  }
+  let payload
+  try { payload = await response.json() } catch { throw new Error('站点账号接口没有返回有效 JSON，未替换现有令牌') }
+  if (!record(payload) || payload.success === false || (payload.code !== undefined && payload.code !== 0)) {
+    throw new Error('站点账号接口拒绝了这枚登录令牌，未替换现有令牌')
+  }
+  const data = record(payload?.data) ? payload.data : payload
+  if (!record(data)) throw new Error('站点账号接口没有返回账号信息，未替换现有令牌')
+  const rawId = data.id ?? data.user_id ?? data.user?.id ?? session.userId
+  if (rawId === undefined || rawId === null || !String(rawId).trim() || (typeof rawId === 'number' && !Number.isFinite(rawId))) {
+    throw new Error('站点账号接口未返回有效账号 ID，未替换现有令牌')
+  }
+  const userId = String(rawId)
+  if (session.userId !== null && session.userId !== userId) throw new Error('登录响应账号与站点校验账号不一致，未替换现有令牌')
+  return { userId, kind: kind === 'one-api' ? 'one-api' : 'new-api' }
+}
+
+/** Validate only the configured origin's authenticated profile, never sk-key fallback or redirects. */
+export async function validateProviderSession({ baseUrl, kind, session, knownUserId = null, timeoutMs = 12000 }) {
+  const allowed = ['sub2api', 'one-api', 'new-api', 'unknown', undefined, null]
+  if (!allowed.includes(kind)) throw new Error('网站登录会话导入只支持 Sub2API / OneAPI / NewAPI；其他站点请导入官方管理令牌')
+  const origin = originOfBase(baseUrl)
+  const checkSession = session.userId || !knownUserId ? session : { ...session, userId: String(knownUserId) }
+  if (kind === 'sub2api') return validateSub2Api({ origin, session: checkSession, timeoutMs })
+  if (kind === 'one-api' || kind === 'new-api') {
+    return validateOneApi({ origin, session: checkSession, kind, timeoutMs })
+  }
+  try {
+    return await validateSub2Api({ origin, session: checkSession, timeoutMs })
+  } catch (firstError) {
+    try {
+      return await validateOneApi({ origin, session: checkSession, kind: 'new-api', timeoutMs })
+    } catch {
+      throw firstError
+    }
+  }
 }

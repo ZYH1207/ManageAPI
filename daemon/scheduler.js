@@ -286,7 +286,7 @@ export function startProbeScheduler({
       const healthDue =
         Number.isFinite(healthMinutes) &&
         healthMinutes > 0 &&
-        db.providers.some((p) => p.kind === 'sub2api' && p.refreshTokenEnc) &&
+        db.providers.some((p) => p.refreshTokenEnc) &&
         (!lastHealth || Date.now() - lastHealth >= healthMinutes * 60000)
       if (healthDue) {
         tokenHealthRunning = true
@@ -334,7 +334,7 @@ export function startProbeScheduler({
           for (const candidate of candidates) {
             // 统一走「续期链」：登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验，
             // 任一步成即顺延。只试一条路就放弃正是用户抱怨的「还得手动」。
-            const result = await runRenewChain(candidate.id, { reason: 'pre-expiry', logger })
+            const result = await runRenewChain(candidate.id, { reason: 'pre-expiry', logger, force: Boolean(candidate.force) })
             const ok = Boolean(result && result.ok)
             const why = result && (result.error || (result.steps || []).filter((s) => s.ok === false && s.error).map((s) => s.error)[0])
             logger.info?.(`[续期链] ${candidate.name || candidate.id}（${candidate.level}）：${ok ? `已续期（${result.method}）` : `全链失败——${why || '见步骤'}`}`)
