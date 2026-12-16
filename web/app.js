@@ -7264,7 +7264,7 @@ function openModelMerge() {
     <div class="ig-list">${groupHtml}</div>
     <h4 class="section-title">${t('疑似还没合并')}${data.suggestions.length ? `（${data.suggestions.length}）` : ''}</h4>
     <p class="hint" style="margin:0 0 8px">
-      ${t('这些名字差在 -thinking / -preview / -highspeed 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。')}
+      ${t('这些名字差在 -thinking / -preview / -highspeed / -high / -low / -medium 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。')}
     </p>
     <div class="ig-list">${suggestionHtml}</div>
     ${aliasCount ? `<p class="hint" style="margin-top:12px">${t('当前有 {n} 条手动合并。', { n: aliasCount })}<button class="ghost tiny" data-act="merge-reset">${t('全部恢复自动')}</button></p>` : ''}`
