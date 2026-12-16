@@ -33,6 +33,7 @@ import { fingerprintError } from '../fault/error-fingerprint.js'
 import { classifyFailure } from '../fault/failure.js'
 import { OUTCOME } from '../fault/fault-triage.js'
 import { usageNumbers } from '../gateway/wire.js'
+import { sanitizeCachedTokens } from './cache-sanity.js'
 
 export const OFFER_STATS_MAX_AGE_DAYS = 30
 
@@ -146,7 +147,13 @@ function addUsage(b, usage) {
   // 那种行以前会让命中率分母偏小、命中率虚高。
   b.inputTokens += Math.max(0, Number(numbers.prompt) || 0)
   b.outputTokens += Math.max(0, Number(numbers.output) || 0)
-  b.cachedTokens += Math.max(0, Number(numbers.cached) || 0)
+  // 缓存读要过健全性检查（口径见 core/ledger/cache-sanity.js）：这里 numbers.prompt
+  // 是站点上报的 **prompt 原值**，cached 超过它在数学上不可能，超了就是脏数据。
+  // 注意这里只截断「命中率的分子」，成本估算仍按站点原始 usage 算钱——少算钱比
+  // 伪造一个便宜价更危险，两者不能共用一个截断值。
+  const cacheRead = sanitizeCachedTokens(Number(numbers.prompt) || 0, numbers.cached)
+  b.cachedTokens += cacheRead.cached
+  if (cacheRead.suspicious) b.cachedSuspicious = (b.cachedSuspicious || 0) + 1
   b.cacheCreationTokens = (b.cacheCreationTokens || 0) + Math.max(0, Number(numbers.cacheCreation) || 0)
   b.reasoningTokens += Math.max(0, Number(numbers.reasoning) || 0)
   // 命中率的分母「计费输入」= 净值 + 缓存读 + 缓存写（与 usage.js#finalize 同一口径）。

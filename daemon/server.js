@@ -72,6 +72,9 @@ import {
   shouldLearnNativeAnthropic, upstreamPathFor,
 } from '../core/gateway/upstream-protocol.js'
 import { detailRows, detailRow, sumBuckets, facetOptions } from '../core/ledger/usage-detail.js'
+import { checkDetailHealth } from './detail-health.js'
+import { createIngestDeduper, ingestSignature, resolveDedupeHours } from './ingest-dedupe.js'
+import { sanitizeCachedTokens } from '../core/ledger/cache-sanity.js'
 import {
   selectCandidates,
   listPublicModels,
@@ -6323,6 +6326,34 @@ export function normalizeIngestUsagePayload(body) {
   }
 }
 
+/**
+ * ingest 去重器（进程内，窗口默认 24 小时）。
+ *
+ * 实测 12-08 / 12-09 分别有 24.5% / 27.8% 的 ingest 是同一笔重复上报，
+ * 当日 token 合计因此虚高约 28%（面板上的「今日 N 亿 token」跟着虚胖）。
+ * 窗口可配：settings.ingestDedupeHours，或环境变量 MANAGE_API_INGEST_DEDUPE_HOURS。
+ * 只做进程内判重，不落盘：重启后窗口清空，最多让重启前几分钟的重复漏过一次，
+ * 不引入新文件、也不影响「一条账只写一次」的既有约束。
+ */
+let ingestDeduperCache = null
+let ingestDeduperHours = null
+async function ingestDeduper() {
+  let hours = resolveDedupeHours(process.env.MANAGE_API_INGEST_DEDUPE_HOURS)
+  try {
+    const db = await store.readDb()
+    if (db?.settings?.ingestDedupeHours !== undefined) {
+      hours = resolveDedupeHours(db.settings.ingestDedupeHours)
+    }
+  } catch {
+    // 读库失败就按环境变量/默认值跑：去重是兜底保护，不能因为它挂了拒收用量
+  }
+  if (!ingestDeduperCache || ingestDeduperHours !== hours) {
+    ingestDeduperCache = createIngestDeduper({ windowHours: hours })
+    ingestDeduperHours = hours
+  }
+  return ingestDeduperCache
+}
+
 route('POST', /^\/api\/ingest\/usage$/, async (ctx) => {
   const { provider, entry } = normalizeIngestUsagePayload(ctx.body)
   if (isGatewayRecordedProvider(provider)) {
@@ -6334,7 +6365,66 @@ route('POST', /^\/api\/ingest\/usage$/, async (ctx) => {
       source: 'dsh-ingest',
     }
   }
-  await recordUsage(entry)
+  // 同一笔账被报两次：整条丢掉（聚合与明细都不写），明确回 deduped:true。
+  // 判据是 provider + model + ts + 三个 token 数的完全签名；ts 不同就是两笔，
+  // 真实的并发请求不会被误杀（见 daemon/ingest-dedupe.js）。
+  const deduper = await ingestDeduper()
+  if (deduper.seen(ingestSignature({ ...entry, provider }))) {
+    return {
+      ok: true,
+      recorded: false,
+      deduped: true,
+      windowHours: deduper.windowHours,
+      source: 'dsh-ingest',
+    }
+  }
+  // ingest 的 inputTokens 是 Host 上报的 **prompt 原值**，所以「cached > input」
+  // 在这条路径上确实是脏数据（实测单条 3506 → 369152，105 倍），按原值截断后再落库。
+  // 不放到 recordUsage 里做：那一层的 inputTokens 是净值，cached > 净值是合法的。
+  const cacheRead = sanitizeCachedTokens(entry.inputTokens, entry.cachedTokens)
+  await recordUsage(
+    cacheRead.suspicious
+      ? { ...entry, cachedTokens: cacheRead.cached, cachedSuspicious: true }
+      : entry,
+  )
+  // 逐条明细也要留一份：这条路径（朋友 Host 的 magpie 等外部上报）原先只写聚合，
+  // 于是 usage.json 天天在长、usage-detail/ 却停在 12-05，任何「逐笔」问题都没数据源。
+  // 记成交互日志的形状，标 source='ingest' 与网关自己的记录分开。
+  void appendDetail([
+    {
+      ts: entry.ts || new Date().toISOString(),
+      model: entry.model,
+      providerName: provider,
+      outcome: entry.ok === false ? 'error' : 'ok',
+      ttftMs: entry.ttftMs ?? null,
+      latencyMs: entry.latencyMs ?? null,
+      usage: (() => {
+        // 缓存读用上面同一份截断结果（不再算第二遍）：进聚合的值和进明细的值必须一致，
+        // 否则「汇总说 3506、点开明细看到 369152」又是一处口径打架。
+        // 原值留 cachedReported，事后能查到是哪条报的（见 core/ledger/cache-sanity.js）
+        const usage = {
+          input: entry.inputTokens ?? null,
+          output: entry.outputTokens ?? null,
+          cached: entry.cachedTokens === undefined ? null : cacheRead.cached,
+          cacheCreation: entry.cacheCreationTokens ?? null,
+        }
+        if (cacheRead.suspicious) {
+          usage.cachedReported = cacheRead.reported
+          usage.cachedSuspicious = true
+        }
+        return usage
+      })(),
+      source: 'ingest',
+      keyName: null,
+      keyId: null,
+      providerId: null,
+      chosenProviderId: null,
+      chosenProviderName: provider,
+      chosenGroup: '',
+      attempts: 1,
+      failures: [],
+    },
+  ])
   return { ok: true, recorded: true, source: 'dsh-ingest' }
 })
 
@@ -6347,6 +6437,12 @@ route('PATCH', /^\/api\/gateway$/, async (ctx) => {
 route('PUT', /^\/api\/gateway\/expose$/, async (ctx) => {
   await inv.setGatewayExpose(ctx.body)
   return buildState()
+})
+
+route('GET', /^\/api\/detail-health$/, async () => {
+  if (!detailHealthCache) detailHealthCache = await checkDetailHealth()
+  // 顺路透出去重统计：deduped 一直在涨就说明上游还在重复上报，可以据此去查上报端
+  return { ...detailHealthCache, ingestDedupe: ingestDeduperCache ? ingestDeduperCache.stats() : null }
 })
 
 route('GET', /^\/api\/gateway\/routing$/, async (ctx) => {
@@ -6741,6 +6837,24 @@ route('GET', /^\/api\/export\/backup$/, async () => {
     },
   }
 })
+
+// 明细健康自检：逻辑在 daemon/detail-health.js（那边可以单独测，不必拉起整个 daemon）。
+// 背景：2026-12-05 ~ 12-09 聚合天天在长、明细停在 12-05 且没有任何报错日志——
+// 因为真实流量走 /api/usage/ingest，那条路原先只写聚合。现在 ingest 也写明细，
+// 这条自检负责「哪天又断了要能自己喊出来」。
+
+
+
+let detailHealthCache = null
+
+// 启动即查一次，之后每小时一次：聚合在写、明细不动，必须能自己喊出来
+checkDetailHealth().then((h) => { detailHealthCache = h }).catch(() => {})
+if (!globalThis.__detailHealthTimer) {
+  globalThis.__detailHealthTimer = setInterval(() => {
+    checkDetailHealth().then((h) => { detailHealthCache = h }).catch(() => {})
+  }, 3600000)
+  globalThis.__detailHealthTimer.unref?.()
+}
 
 // ------------------------------------------------------------------ 网关
 

@@ -15,6 +15,7 @@
  */
 
 import { usageNumbers } from '../gateway/wire.js'
+import { cacheHitRateOf } from './cache-sanity.js'
 
 const DAY_MS = 86400000
 
@@ -186,6 +187,7 @@ export function sumBuckets(buckets = [], filter = {}) {
     totals.input += row.input || 0
     totals.output += row.output || 0
     totals.cached += row.cached || 0
+    totals.cachedSuspicious = (totals.cachedSuspicious || 0) + (row.cachedSuspicious || 0)
     totals.cacheCreation += row.cacheCreation || 0
     totals.reasoning += row.reasoning || 0
     totals.latencySum += row.latencySum || 0
@@ -202,7 +204,8 @@ export function sumBuckets(buckets = [], filter = {}) {
     ...totals,
     avgLatencyMs: totals.latencyCount ? Math.round(totals.latencySum / totals.latencyCount) : null,
     avgTtftMs: totals.ttftCount ? Math.round(totals.ttftSum / totals.ttftCount) : null,
-    cacheHitRate: billedInput > 0 ? totals.cached / billedInput : null,
+    // 算法收在 cache-sanity.js（恒 ≤ 1），与 usage.js#finalize 同一口径
+    cacheHitRate: cacheHitRateOf(totals),
     avgTps: genSum > 0 ? Math.round((totals.genOutput / (genSum / 1000)) * 10) / 10 : null,
   }
 }

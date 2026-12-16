@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { readFile, mkdir } from 'node:fs/promises'
 import { dataDir } from '../store/store.js'
 import { writeJsonAtomic } from '../store/fsx.js'
+import { cacheHitRateOf } from './cache-sanity.js'
 
 let cache = null
 let writeChain = Promise.resolve()
@@ -54,6 +55,10 @@ function emptyRow() {
     // 缓存写入（站点按 cache_creation 单独计费，通常是输入价的 1.25 倍）。
     // 之前完全没记，这部分花费一直按 0 算——累计能到几万 token
     cacheCreation: 0,
+    // 缓存读超过净值输入的条数（上游上报不可信，按净值截断后计入 cached）。
+    // 单独计数而不是丢掉：AB 两侧（秋 / rapid）都报过「缓存是输入的 105 倍」这种数，
+    // 不计数就永远不知道有多少行是脏的。口径见 core/ledger/cache-sanity.js
+    cachedSuspicious: 0,
     // 思考 token（reasoning）：已经含在 output 里，单独存一份是为了看清「钱花在思考上了」
     reasoning: 0,
     // 1 = 这一行的 input 里包含缓存（老数据）；新记录 input 是净值，不写这个字段
@@ -146,9 +151,15 @@ export async function recordUsage(entry) {
   if (entry.ok === 'client-aborted') row.clientAborts = (row.clientAborts || 0) + 1
   else if (entry.ok === false) row.errors += 1
   const output = Number(entry.outputTokens) || 0
-  row.input += Math.max(0, Number(entry.inputTokens) || 0)
+  const input = Math.max(0, Number(entry.inputTokens) || 0)
+  row.input += input
   row.output += output
+  // 缓存读**不在这里截断**：这一层的 inputTokens 是净值，而「cached > 净值」是合法的
+  // （1000 prompt 命中 600 → 净值 200，命中率 60%）。截断只能发生在拿到 prompt 原值的
+  // 地方（ingest 入口 / offerStats 桶），见 core/ledger/cache-sanity.js 的注释。
+  // 调用方判定为不可信时带 cachedSuspicious:true，这里只负责计数。
   row.cached += Number(entry.cachedTokens) || 0
+  if (entry.cachedSuspicious === true) row.cachedSuspicious = (row.cachedSuspicious || 0) + 1
   // 这两个字段是后加的，老行没有 → 先兜底再累加
   row.cacheCreation = (row.cacheCreation || 0) + (Number(entry.cacheCreationTokens) || 0)
   row.reasoning = (row.reasoning || 0) + (Number(entry.reasoningTokens) || 0)
@@ -227,6 +238,8 @@ function addRow(target, row) {
   target.input += row.input
   target.output += row.output
   target.cached += row.cached
+  // 老行没有这个字段 → || 0；它只用于「有多少条缓存数不可信」的说明，不参与命中率
+  target.cachedSuspicious = (target.cachedSuspicious || 0) + (row.cachedSuspicious || 0)
   // 这里曾经漏了 cacheCreation：明细行有值、汇总恒为 0，页面上的「缓存写入」
   // 永远是 0，花费也一直少算这一项。后加的字段一律 || 0 兜底（老行没有它们）
   target.cacheCreation += row.cacheCreation || 0
@@ -259,9 +272,12 @@ function finalize(row) {
     avgLatencyMs: row.latencyCount ? Math.round(row.latencySum / row.latencyCount) : null,
     avgTtftMs: row.ttftCount ? Math.round(row.ttftSum / row.ttftCount) : null,
     // 命中率分母是「输入 + 缓存读 + 缓存写」，与 core/gateway/wire.js 的 usageNumbers 同口径。
-    // 分母也交出去：界面写「96%」时要能说清它是「缓存读 ÷ 计费输入」
+    // 分母也交出去：界面写「96%」时要能说清它是「缓存读 ÷ 计费输入」。
+    // 算法收在 cache-sanity.js（恒 ≤ 1），老库里未截断的异常值也不会算出 10537%
     billedInput,
-    cacheHitRate: billedInput > 0 ? row.cached / billedInput : null,
+    cacheHitRate: cacheHitRateOf(row),
+    // 这一格是「有多少条缓存读不可信」，界面写不写由调用方决定（默认不写）
+    cachedSuspiciousSamples: Number(row.cachedSuspicious) || 0,
     // 真实生成速度：只统计有首字的流式请求（见 emptyRow 的 genSum 注释）
     avgTps: genSum > 0 ? Math.round((genOutput / (genSum / 1000)) * 10) / 10 : null,
   }

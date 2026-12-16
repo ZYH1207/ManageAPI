@@ -10602,6 +10602,7 @@ function renderUsage() {
           <div class="s">${t('首字 {t} · 平均 {s} tok/s', { t: msText(totals.avgTtftMs), s: totals.avgTps === null ? '—' : tpsText(totals.avgTps) })}</div></div>
       </div>
     </div>
+    <div class="hint" style="margin-top:8px" title="${esc(t('计费输入 = 输入 + 缓存读 + 缓存写。缓存读按站方上报计入；超过输入的那部分视为上报异常，按输入截断。'))}">${t('这里的 token 总量 = 输入 + 输出，不含缓存读/写（缓存读单列：{cached}）。站点上报的缓存读超过输入总量时视为上报异常，按输入总量截断。', { cached: formatTokens(totals.cached) })}</div>
 
     <div class="usage-dash-grid">
       ${usageDistCard({ title: t('模型分布'), items: modelItems, costOf: (item) => costData.byModel?.[item.key] })}
