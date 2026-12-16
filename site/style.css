@@ -757,53 +757,6 @@ td code { font-size: 12px; }
 /* ---------------------------------------------------------------- 贡献者 / 招募页 */
 .nav-links a[aria-current='page'] { color: var(--text); }
 
-.contrib-hero { padding: 72px 0 24px; text-align: center; }
-.contrib-hero h1 {
-  font-size: clamp(34px, 5.6vw, 52px);
-  line-height: 1.1;
-  letter-spacing: -0.04em;
-  font-weight: 700;
-  margin-bottom: 14px;
-  text-wrap: balance;
-}
-.contrib-hero .lead { max-width: 640px; margin: 0 auto; color: var(--muted); font-size: 16px; }
-.contrib-stats { display: flex; justify-content: center; flex-wrap: wrap; gap: 14px; margin-top: 32px; }
-.stat-badge {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 176px;
-  padding: 14px 18px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  text-align: left;
-  transition: border-color 0.15s, transform 0.15s;
-}
-.stat-badge:hover { border-color: var(--border-strong); transform: translateY(-2px); }
-.stat-badge .ico {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.stat-badge .ico svg { width: 18px; height: 18px; }
-.stat-badge .k {
-  display: block;
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: var(--faint);
-  text-transform: uppercase;
-  line-height: 1.4;
-}
-.stat-badge .v { display: block; font-size: 19px; font-weight: 650; line-height: 1.25; color: var(--text); }
-
 .contrib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
 .contributor {
   display: flex;
@@ -855,7 +808,13 @@ td code { font-size: 12px; }
 .contrib-note a { color: var(--accent); }
 .contrib-note a:hover { text-decoration: underline; }
 
-.join-block { max-width: 720px; margin: 0 auto; text-align: center; }
+.join-block {
+  max-width: 720px;
+  margin: 44px auto 0;
+  padding-top: 36px;
+  border-top: 1px solid var(--divider);
+  text-align: center;
+}
 .join-block .eyebrow { margin-bottom: 10px; }
 .join-block h2 {
   font-size: clamp(24px, 3.2vw, 32px);
@@ -887,6 +846,5 @@ td code { font-size: 12px; }
 .recruit-banner .arrow { color: var(--accent); white-space: nowrap; }
 
 @media (max-width: 760px) {
-  .contrib-hero { padding-top: 44px; }
   .contrib-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 }
