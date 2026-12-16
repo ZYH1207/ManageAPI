@@ -5056,6 +5056,15 @@ route('POST', /^\/api\/protocol\/probe$/, async (ctx) => {
 
 // ------------------------------------------------------------- 协议记录
 
+import { summarizeKeyCapabilities } from '../core/probe/key-capabilities.js'
+
+/** 旧记录没有 summary.keyCapabilities：按已存的能力明细现算一份，不写库（读时补全） */
+function protocolSummaryWithKeyCaps(row) {
+  const summary = row?.summary || null
+  if (!summary || summary.keyCapabilities) return summary
+  return { ...summary, keyCapabilities: summarizeKeyCapabilities(row.protocols || {}) }
+}
+
 route('GET', /^\/api\/protocol\/records$/, async () => {
   // 开了「按天自动清理」就顺手清一次（惰性执行：读记录页时才清，不用定时器）
   const retention = Number((await store.readDb()).settings.protocolRecordMaxAgeDays) || 0
@@ -5085,7 +5094,7 @@ route('GET', /^\/api\/protocol\/records$/, async () => {
         skippedProtocols: row.skippedProtocols || [],
         statusTags: row.statusTags || [],
         badStatus: Boolean(row.badStatus),
-        summary: row.summary || null,
+        summary: protocolSummaryWithKeyCaps(row),
         protocols: Object.fromEntries(
           Object.entries(row.protocols || {}).map(([id, protocol]) => [
             id,
@@ -5120,7 +5129,7 @@ route('GET', /^\/api\/protocol\/records\/([\w-]+)$/, async (ctx) => {
   const db = await store.readDbCached()
   const record = (db.protocolProbes || []).find((row) => row.id === ctx.params[0])
   if (!record) throw new HttpError(404, '记录不存在（可能已被清空）')
-  return { record }
+  return { record: { ...record, summary: protocolSummaryWithKeyCaps(record) } }
 })
 
 route('DELETE', /^\/api\/protocol\/records\/([\w-]+)$/, async (ctx) => {

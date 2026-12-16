@@ -1078,6 +1078,79 @@ function conclusionHtml(protocols) {
 }
 
 /**
+ * 能力探查第一屏：最关键几项 API 能力是否完整（跨协议汇总）。
+ * 数据来自后端 summary.keyCapabilities（core/probe/key-capabilities.js），
+ * 前端只负责画，不自己判，避免页面与接口两套口径。
+ */
+const KEY_CAP_DOT = { pass: 'green', fail: 'red', partial: 'yellow', unknown: 'gray' }
+
+function keyCapabilitiesHtml(entry, protocols, summary) {
+  const kc = summary.keyCapabilities
+  if (!kc || !Array.isArray(kc.items) || kc.items.length === 0) return ''
+  const missing = kc.items.filter((item) => item.status === 'fail' || item.status === 'partial')
+  const badgeCls = kc.complete ? 'ok' : missing.length ? 'danger' : 'warn'
+  const badgeText = kc.complete
+    ? t('完整：{n}/{m} 项具备', { n: kc.passed, m: kc.total })
+    : missing.length
+      ? t('不完整：缺 {n} 项', { n: missing.length })
+      : t('部分未测：{n}/{m} 项具备', { n: kc.passed, m: kc.total })
+  const rows = kc.items
+    .map((item) => {
+      const dot = KEY_CAP_DOT[item.status] || 'gray'
+      const statusText =
+        item.status === 'pass'
+          ? t('具备（{p}）', { p: (item.supportedBy || []).map((id) => PROTOCOL_SHORT[id] || id).join(' / ') })
+          : item.status === 'partial'
+            ? t('部分具备（{p}）', { p: (item.partialBy || []).map((id) => PROTOCOL_SHORT[id] || id).join(' / ') })
+            : item.status === 'fail'
+              ? t('缺失')
+              : t('未测 / 无法判定')
+      return `<div class="pp-keycap-row is-${esc(item.status)}">
+        <span class="cap-dot ${dot}"></span>
+        <div class="pp-keycap-main">
+          <div><b>${esc(t(item.name))}</b><span class="pp-keycap-state">${esc(statusText)}</span></div>
+          <div class="pp-keycap-desc">${esc(t(item.desc))}</div>
+          ${
+            item.status !== 'pass' && item.fallback
+              ? `<div class="pp-keycap-fallback">${esc(t('替代方案：'))}${esc(t(item.fallback))}</div>`
+              : ''
+          }
+        </div>
+      </div>`
+    })
+    .join('')
+  return `
+    <section class="pp-keycap">
+      <div class="pp-keycap-head">
+        <b>${esc(t('上游 API 能力是否完整？'))}</b>
+        <span class="badge ${badgeCls}">${esc(badgeText)}</span>
+      </div>
+      <div class="pp-keycap-sub">${esc(t('以下是最关键的几项 API 功能；若不完整，需要其它替代方案补充。'))}</div>
+      <div class="pp-keycap-list">${rows}</div>
+    </section>`
+}
+
+/** 协议原生性提醒：被翻译层包着的协议，接对应客户端会慢/缺原生特性（Codex 的 Responses 拖慢就是这类） */
+function nativeProtocolWarning(protocols) {
+  const translated = protocols.filter((protocol) => {
+    const outcome = protocol.surface?.outcome
+    const realLabel = String(protocol.real?.label || '')
+    const realId = String(protocol.real?.id || '')
+    return (
+      outcome === 'translated' ||
+      realLabel.includes('翻译') ||
+      realLabel.includes('兼容') ||
+      realId.includes('compat')
+    )
+  })
+  if (translated.length === 0) return ''
+  const names = translated.map((protocol) => PROTOCOL_SHORT[protocol.id] || protocol.id).join(' / ')
+  return `<div class="pp-native-warn">${esc(
+    t('注意：{p} 是翻译层（表面协议背后实际翻成 Chat）。对应客户端接入会更慢，且 previous_response_id / store / instructions 等原生特性可能缺失。', { p: names }),
+  )}</div>`
+}
+
+/**
  * 结果摘要卡（简洁版）：表面协议 + 真实协议 + 统计。
  * 点「支持的表面协议」胶囊展开对应的能力明细卡（原生基线 vs 实测）。
  */
@@ -1142,6 +1215,8 @@ function resultCardHtml(entry, { index, total }) {
           </div>
         </div>
 
+        ${keyCapabilitiesHtml(entry, protocols, summary)}
+
         <div class="pp-surface-row">
           <span class="pp-label">${esc(t('表面协议'))}</span>
           <div class="pp-chips">${chips}${skippedChips}</div>
@@ -1151,6 +1226,7 @@ function resultCardHtml(entry, { index, total }) {
           <span class="pp-label">${esc(t('真实协议'))}</span>
           <div class="pp-conclusion">${conclusionHtml(protocols)}</div>
         </div>
+        ${nativeProtocolWarning(protocols)}
 
         ${entry.advice ? `<div class="pp-advice"><b>${esc(t('怎么用这个站'))}</b><span>${esc(entry.advice)}</span></div>` : ''}
 

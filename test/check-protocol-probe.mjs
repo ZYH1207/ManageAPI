@@ -164,6 +164,10 @@ try {
     }
     check('Codex 适配判定为可用', r.protocols.responses.verdict.consumers.find((c) => c.id === 'codex')?.ready === 'ok')
     check('结果带总建议', typeof r.advice === 'string' && r.advice.length > 0, r.advice)
+    const kc = r.summary.keyCapabilities
+    check('能力探查带关键能力总览', Array.isArray(kc?.items) && kc.items.length >= 6, String(kc?.items?.length))
+    check('native 形态关键能力完整', kc?.complete === true && kc.missingIds.length === 0, JSON.stringify(kc?.missingIds))
+    check('关键能力逐项带协议归属', kc.items.every((item) => Array.isArray(item.supportedBy) && item.supportedBy.length === 4))
   }
 
   console.log('\n形态：lite（只测关键项）')
@@ -240,6 +244,11 @@ try {
     check('anthropic web_search 判红', cap(r, 'anthropic', 'web_search')?.status === 'fail', cap(r, 'anthropic', 'web_search')?.detail)
     check('gemini web_search 判红', cap(r, 'gemini', 'web_search')?.status === 'fail', cap(r, 'gemini', 'web_search')?.detail)
     check('普通函数工具不受牵连', cap(r, 'anthropic', 'tools')?.status === 'pass' && cap(r, 'chat', 'tools')?.status === 'pass')
+    const kc = r.summary.keyCapabilities
+    const webSearch = kc?.items?.find((item) => item.id === 'web_search')
+    check('能力总览：web_search 判缺失并给替代方案', webSearch?.status === 'fail' && Boolean(webSearch?.fallback), JSON.stringify(webSearch))
+    check('能力总览：不完整且缺的正是联网搜索', kc?.complete === false && kc.missingIds.includes('web_search') && !kc.missingIds.includes('tool_loop'), JSON.stringify(kc?.missingIds))
+    check('能力总览：工具循环仍算具备', kc?.items?.find((item) => item.id === 'tool_loop')?.status === 'pass')
   }
 
   console.log('\n形态：no-vision（读不出图）')
