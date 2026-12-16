@@ -1,6 +1,9 @@
 import {
   gatewayOffersForKey,
   normalizeGatewayModelAccess,
+  normalizeGatewayKeyModelMode,
+  gatewayKeyManualActive,
+  gatewayKeyModelMode,
   routeableOffers,
 } from '../core/model/inventory.js'
 
@@ -46,6 +49,29 @@ check(normalized.models.length === 1 && !('providerIds' in normalized) && !('gro
 let rejected = false
 try { normalizeGatewayModelAccess({ enabled: true, models: 'beta' }) } catch { rejected = true }
 check(rejected, '格式错误会被拒绝')
+
+console.log('[5] 输出模式：手动选择与智能决策')
+check(normalizeGatewayKeyModelMode('manual') === 'manual', 'manual 模式合法')
+check(normalizeGatewayKeyModelMode('smart') === 'smart', 'smart 模式合法')
+check(normalizeGatewayKeyModelMode(null) === null, '旧数据保持 null（按智能决策兼容）')
+let badMode = false
+try { normalizeGatewayKeyModelMode('whatever') } catch { badMode = true }
+check(badMode, '未知模式被拒绝')
+check(
+  listIds(gatewayOffersForKey(offers, { enabled: true, models: ['beta'] }, ids, aliases)) === 'b'
+    && listIds(gatewayOffersForKey(offers, null, ids, aliases)) === 'a,b,c,d',
+  'manual 与 smart 的范围只由 modelAccess 决定，互不串味',
+)
+
+// 用户点到「智能决策」后，旧名单会被保留以便切回来，但绝不能继续挡着模型。
+const switchedToSmart = { modelAccessMode: 'smart', modelAccess: { enabled: true, models: ['beta'], scopes: [] } }
+check(gatewayKeyModelMode(switchedToSmart) === 'smart', '切到 smart 后模式读 smart，不看旧 enabled')
+check(gatewayKeyManualActive(switchedToSmart) === false, '切到 smart 后旧勾选不算手动生效')
+check(
+  gatewayKeyManualActive(switchedToSmart) ? 'blocked' : 'all',
+  '切到 smart 后调用方不再进入手动限制分支',
+) === 'all'
+check(gatewayKeyModelMode({ modelAccess: { enabled: true } }) === 'manual', '旧数据没有模式字段仍按 enabled 兼容')
 
 if (failed) process.exitCode = 1
 else console.log('\n全部通过')

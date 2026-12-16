@@ -221,21 +221,8 @@ export function applySnapshot(db, snap) {
       }
     }
 
-    const prevModels = prev.models || {}
-    for (const [name, model] of Object.entries(nextModels)) {
-      const was = prevModels[name]
-      if (!was) continue
-      if (typeof was.inPrice === 'number' && typeof model.inPrice === 'number' && was.inPrice !== model.inPrice) {
-        record('model-in', name, was.inPrice, model.inPrice)
-      }
-      if (
-        typeof was.outPrice === 'number' &&
-        typeof model.outPrice === 'number' &&
-        was.outPrice !== model.outPrice
-      ) {
-        record('model-out', name, was.outPrice, model.outPrice)
-      }
-    }
+    // 倍率变动只记分组级：中转站的倍率都是按分组改的，单模型输入/输出价变化
+    // 不再混进「最近倍率变动」；单条供给的调价由 price-drift 的 priceChanges 单独跟踪。
   }
 
   if (snap.groups || snap.models) {
@@ -254,7 +241,7 @@ export function applySnapshot(db, snap) {
       providerId,
       code: 'rate_changed',
       level: 'warn',
-      title: `检测到 ${changes.length} 项倍率/价格变动`,
+      title: `检测到 ${changes.length} 项分组倍率变动`,
       detail: changes
         .slice(0, 4)
         .map((c) => `${c.key} ${c.from} → ${c.to}`)
@@ -733,6 +720,7 @@ export function buildMonitorView(db, { usageData = null, benchmarks = {}, days =
   const lowest = withBalance[0] || null
 
   const changes = m.rates
+    .filter((row) => row && row.kind === 'group')
     .slice(-60)
     .reverse()
     .map((row) => ({
@@ -763,7 +751,7 @@ export function buildMonitorView(db, { usageData = null, benchmarks = {}, days =
   const unread = m.alerts.filter((a) => !a.readAt).length
   const unreadAnnouncements = m.announcements.filter((a) => !a.readAt).length
   const dayAgo = Date.now() - 86400000
-  const changes24h = m.rates.filter((row) => new Date(row.at).getTime() >= dayAgo).length
+  const changes24h = m.rates.filter((row) => row.kind === 'group' && new Date(row.at).getTime() >= dayAgo).length
 
   return {
     days: range,

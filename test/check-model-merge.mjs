@@ -168,6 +168,17 @@ console.log('[4] 比价分组 / 路由匹配 / 网关模型清单')
   eq(models.length, 1, '/v1/models 里只有一项')
   eq(models[0].providers, 2, '这一项背后有 2 个站')
 
+  const namedProviders = [{ id: 'p1', name: '甲站' }, { id: 'p2', name: '乙站' }]
+  const smartNamed = listPublicModels({
+    offers,
+    scores: new Map(),
+    settings: {},
+    providers: namedProviders,
+    selectedOfferIds: new Set(['o2']),
+  })
+  eq(smartNamed[0].id, models[0].id, '智能决策显示名不改模型 id')
+  eq(smartNamed[0].displayName, '乙站 · deepseek-v4.1-flash', '智能决策换站后显示当前站名 + 型号')
+
   // 客户端用任意一种写法请求，都能拿到整组供给
   const providers = [{ id: 'p1' }, { id: 'p2' }]
   const credentials = [

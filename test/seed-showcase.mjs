@@ -237,7 +237,7 @@ monitor.rates = [
   { providerId: 'p_show02', kind: 'group', key: '默认分组', at: iso(9 * HOUR + 40 * MIN), from: 0.5, to: 0.4 },
   { providerId: 'p_show03', kind: 'group', key: 'Pro 号池', at: iso(1 * DAY + 4 * HOUR), from: 0.7, to: 0.75 },
   { providerId: 'p_show01', kind: 'group', key: '特价池', at: iso(2 * DAY + 6 * HOUR), from: 0.12, to: 0.1 },
-  { providerId: 'p_show02', kind: 'model-in', key: 'kimi-k3', at: iso(3 * DAY + 2 * HOUR), from: 21.5, to: 20 },
+  { providerId: 'p_show02', kind: 'group', key: '默认分组', at: iso(3 * DAY + 2 * HOUR), from: 0.4, to: 0.36 },
 ]
 
 monitor.announcements = [
@@ -289,7 +289,7 @@ monitor.alerts = [
     providerId: 'p_show01',
     code: 'rate_changed',
     level: 'warn',
-    title: '检测到 1 项倍率/价格变动',
+    title: '检测到 1 项分组倍率变动',
     detail: 'Pro 号池 0.14 → 0.11',
     at: iso(3 * HOUR + 12 * MIN),
     readAt: null,

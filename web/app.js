@@ -367,6 +367,11 @@ function priceText(cny) {
   const v = dispPrice(cny)
   return v === null ? '—' : `${priceSym()}${money(v)}`
 }
+/** 细目数字的最简写法：0.300 → 0.3，1.00 → 1，不保留无意义的尾零。 */
+function moneyPlain(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return String(Number(value.toFixed(6)))
+}
 
 /**
  * 站点「1 个额度单位」值多少真实人民币。
@@ -725,26 +730,39 @@ function groupChipHtml(providerId, group, opts = {}) {
   return `<span class="badge ${cls}${extra}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}>${esc(label || t('默认'))}${mark}</span>`
 }
 
-/** 站点卡上的分组胶囊：可点开清单，也可改名（留空 = 清除别名）。 */
-async function renameGroup(providerId, group) {
-  if (!providerId || !group) return
-  const current = groupAliasOf(providerId, group)
-  const input = prompt(
-    `给「${group}」起一个你自己的名字。\n\n留空 = 清除别名，回到站点原名。`,
-    current || '',
-  )
-  if (input === null) return // 取消
-  const next = String(input).trim()
+/** 保存分组显示名；站点卡双击、弹窗标题就地编辑都走这一条口径。 */
+async function saveGroupAlias(providerId, group, nextRaw, { allowClear = true } = {}) {
+  const next = String(nextRaw || '').trim()
+  if (!providerId || !group) return false
+  if (!next && !allowClear) return false
   try {
-    state = await api('PUT', `/api/providers/${encodeURIComponent(providerId)}/group-alias`, {
+    const result = await api('PUT', `/api/providers/${encodeURIComponent(providerId)}/group-alias`, {
       group,
       alias: next || null,
     })
+    // 接口返回的是 { 分组结果, state: 完整状态 }，完整状态在 result.state 里。
+    // 直接合并 result 只会把 state.state 塞进本地 state，settings.groupAliases 还是旧的，
+    // 下一帧 render 就把刚改的名字画回旧值（刷新后才对）。优先解包 result.state。
+    state = mergeStatePatch(result.state || result)
     render()
     toast(next ? `已改名：${next}（原名 ${group}）` : `已恢复原名：${group}`)
+    return true
   } catch (error) {
     toast(String(error && error.message ? error.message : error), true)
+    return false
   }
+}
+
+/** 站点卡上的分组胶囊：双击改名（留空 = 清除别名）。 */
+async function renameGroup(providerId, group) {
+  if (!providerId || !group) return
+  const current = groupAliasOf(providerId, group) || group
+  const input = prompt(
+    `修改这个分组的显示名（全站页面共用）：\n\n原名：${group}\n\n留空 = 清除别名，回到站点原名。`,
+    current,
+  )
+  if (input === null) return // 取消
+  await saveGroupAlias(providerId, group, input)
 }
 
 /**
@@ -3194,7 +3212,7 @@ function paintGroupModal(body) {
       return `
         <label class="${on ? 'on' : ''}" data-act="pick-group" data-pick-group="${esc(g.name)}"${namesTitle}>
           <input type="radio" name="pick-group" value="${esc(g.name)}" ${on ? 'checked' : ''} />
-          <span class="gname">${esc(g.name)}${g.isCurrent ? ' <span class="badge">当前</span>' : ''}</span>
+          <span class="gname">${esc(groupDisplay(groupPicker.providerId, g.name))}${g.isCurrent ? ' <span class="badge">当前</span>' : ''}</span>
           <span class="grate">${g.rate === null ? '—' : `×${g.rate}`}</span>
           <span class="gcount">${covered} 个模型</span>
         </label>`
@@ -3216,7 +3234,7 @@ function paintGroupModal(body) {
         ? `<div class="alert" style="margin:8px 0 0">
             <div>
               <div class="name">当前保存的分组名，站点上已经没有了</div>
-              <div class="desc">存的是「${esc(d.current)}」。站方改过分组名之后，倍率就查不到了，价格会停在上一次的值上。
+              <div class="desc">存的是「${esc(groupDisplay(groupPicker.providerId, d.current))}」。站方改过分组名之后，倍率就查不到了，价格会停在上一次的值上。
               在下面重新选一次正确的分组（鼠标悬停能看到每个分组里有哪些模型）。</div>
             </div>
           </div>`
@@ -3270,7 +3288,8 @@ async function applyPickedGroup(button) {
     const r = result.groupResult
     // 多 Key 时必须点名改的是哪一把，否则用户分不清「第二把改了，第一把怎么没变」
     const keyPrefix = r.credentialLabel ? `${r.credentialLabel}：` : ''
-    const parts = [`${keyPrefix}「${r.group || '未指定分组'}」已应用`]
+    const displayGroup = r.group ? groupDisplay(providerId, r.group) : '未指定分组'
+    const parts = [`${keyPrefix}「${displayGroup}」已应用`]
     if (r.rate !== null) parts.push(`倍率 ×${r.rate}`)
     parts.push(`${r.updated} 个模型`)
     // 分组删掉后重新导入：这个 Key 名下已经没有供给行，后端会按它重新拉一次模型
@@ -3283,7 +3302,7 @@ async function applyPickedGroup(button) {
       setTimeout(
         () =>
           toast(
-            `「${r.group}」不在站点现在的分组列表里，倍率对不上，价格没有改动。站方多半改过分组名，去「选分组」重新选一次。`,
+            `「${displayGroup}」不在站点现在的分组列表里，倍率对不上，价格没有改动。站方多半改过分组名，去「选分组」重新选一次。`,
             true,
           ),
         1700,
@@ -3454,17 +3473,20 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       const groupOffers = offers.filter((o) => (o.group || '') === groupName)
       // 模型数取台账全量（含被忽略的）：这里显示的数要和「点开分组看到的清单」对得上，
       // 用 filtered offers 的话，忽略了一堆模型的站会出现「1 个模型」却点开一堆。
+      // 倍率同理：被整组忽略时 offers 里一条都不剩，只按 offers 算会让外层胶囊丢掉倍率、
+      // 和内层清单里的 ×1.5 对不上；优先用全量台账，只在 Key 上有、还没同步过模型的分组再退回 offers。
       const listed = state.modelsByGroup?.[p.id]?.[groupName]
-      const ratioValues = new Set(groupOffers.map((o) => (o.ratio === null || o.ratio === undefined ? '' : String(o.ratio))))
+      const rows = Array.isArray(listed) && listed.length ? listed : groupOffers
+      const ratioValues = new Set(rows.map((o) => (o.ratio === null || o.ratio === undefined ? '' : String(o.ratio))))
       const siteRatios = new Set(
-        groupOffers.map((o) => (o.siteRatio === null || o.siteRatio === undefined ? '' : String(o.siteRatio))),
+        rows.map((o) => (o.siteRatio === null || o.siteRatio === undefined ? '' : String(o.siteRatio))),
       )
       return [groupName, {
         count: Array.isArray(listed) ? listed.length : groupOffers.length,
         uniform: ratioValues.size === 1 ? [...ratioValues][0] : '',
         mixed: ratioValues.size > 1,
         siteRatio: siteRatios.size === 1 ? [...siteRatios][0] : '',
-        custom: groupOffers.some((o) => o.ratioSource === 'custom'),
+        custom: rows.some((o) => o.ratioSource === 'custom'),
         chipClass: groupChipOf(p.id, groupName),
       }]
     }))
@@ -3507,7 +3529,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       const { uniform, mixed, siteRatio, custom } = st
       return `
         <div class="keyrow" data-group-ratio="${esc(groupName)}">
-          <span>${groupName ? esc(groupName) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
+          <span>${groupName ? esc(groupAliasOf(p.id, groupName) || groupName) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
           <button class="ghost tiny gs-count" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(groupName)}" title="${esc(
             t('点开看这个分组里的模型'),
           )}">${st.count} 个模型</button>
@@ -5079,7 +5101,7 @@ async function loadPriceChanges(box) {
     }
     const fmt = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(v >= 1 ? 2 : 3))
     const head = rows.slice(0, 5).map((r) =>
-      `<div class="hint">${esc(r.modelKey)}${r.group ? ' · ' + esc(r.group) : ''} · ${esc(r.field)} ${fmt(r.from)} → ${fmt(r.to)} · ${String(r.at).slice(5, 10)}</div>`,
+      `<div class="hint">${esc(r.modelKey)}${r.group ? ' · ' + esc(groupDisplay(providerId, r.group)) : ''} · ${esc(r.field)} ${fmt(r.from)} → ${fmt(r.to)} · ${String(r.at).slice(5, 10)}</div>`,
     ).join('')
     list.innerHTML = head + (rows.length > 5 ? `<div class="hint">还有 ${rows.length - 5} 条</div>` : '')
   } catch (error) {
@@ -5315,7 +5337,7 @@ function rateCheckView() {
       const models = state.modelsByGroup?.[providerId]?.[g.name] || []
       return `
         <button class="rate-row${open ? ' open' : ''}" data-act="rate-check-toggle" data-group="${esc(g.name)}">
-          <span class="rate-name">${esc(g.name)}${g.isCurrent ? ` <span class="badge">${t('当前')}</span>` : ''}</span>
+          <span class="rate-name">${esc(groupDisplay(providerId, g.name))}${g.isCurrent ? ` <span class="badge">${t('当前')}</span>` : ''}</span>
           <span class="grow"></span>
           <span class="rate-kv" title="${esc(t('站点公布的分组倍率'))}">${t('站点')} ${siteRate === null ? '—' : ratioText(siteRate)}</span>
           <span class="rate-kv" title="${esc(t('你当前应用的倍率（同组模型一致才算数）'))}">${t('已应用')} ${appliedText}</span>
@@ -5355,7 +5377,7 @@ function rateCheckView() {
     site: provider.name,
     seg: '',
     meta: d
-      ? `${t('{n} 个分组', { n: d.groups?.length || 0 })}${d.current ? ` · ${t('当前 Key 分组：{g}', { g: d.current })}` : ''}`
+      ? `${t('{n} 个分组', { n: d.groups?.length || 0 })}${d.current ? ` · ${t('当前 Key 分组：{g}', { g: groupDisplay(providerId, d.current) })}` : ''}`
       : t('按分组核对站点倍率'),
     models: [],
     customBody: `
@@ -5498,10 +5520,12 @@ function siteCatalogView() {
       : platformEntries[0]?.[0] || ''
     if (selectedPlatform) siteCatalog.openPlatform = selectedPlatform
     const bucket = platforms.get(selectedPlatform) || { groups: new Map(), modelCount: 0 }
+    const rateOf = (v) =>
+      v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v)
     const groupEntries = [...bucket.groups.entries()].sort((a, b) => {
-      const ra = Number(a[1][0]?.rate)
-      const rb = Number(b[1][0]?.rate)
-      if (Number.isFinite(ra) && Number.isFinite(rb) && ra !== rb) return ra - rb
+      const ra = rateOf(a[1][0]?.rate)
+      const rb = rateOf(b[1][0]?.rate)
+      if (ra !== null && rb !== null && ra !== rb) return ra - rb
       return a[0].localeCompare(b[0])
     })
     if (siteCatalog.openGroup && !groupEntries.some(([group]) => group === siteCatalog.openGroup)) {
@@ -5512,7 +5536,7 @@ function siteCatalogView() {
     const visibleGroups = groupEntries.filter(([group]) => !siteCatalog.openGroup || group === siteCatalog.openGroup)
 
     const buildGroupSection = (platform, group, list) => {
-      const rate = Number.isFinite(Number(list[0]?.rate)) ? Number(list[0].rate) : null
+      const rate = rateOf(list[0]?.rate)
       const mult = rate === null ? 1 : rate
       const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
       const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
@@ -5551,7 +5575,7 @@ function siteCatalogView() {
       if (!rows) return ''
       return `<div class="catalog-group">
         <div class="catalog-group-head">
-          <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(group)}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
+          <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(groupDisplay(providerId, group))}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
           <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
         </div>
         <div class="catalog-table-wrap"><table class="catalog-price-table">
@@ -5586,7 +5610,7 @@ function siteCatalogView() {
         const stat = info && info.existingKeys > 0
           ? `<span class="catalog-chip-count" title="${t('这个分组已经有 {n} 把 Key', { n: info.existingKeys })}">已有 ${info.existingKeys}</span>`
           : `<span class="catalog-chip-count">${list.length}</span>`
-        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" ${selectable ? '' : `disabled title="${esc(t('这个分组已有 Key，或后台分组表里找不到对应 id'))}"`}>${checked ? '☑' : '☐'} ${esc(group)} ${stat}</button>`
+        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" ${selectable ? '' : `disabled title="${esc(t('这个分组已有 Key，或后台分组表里找不到对应 id'))}"`}>${checked ? '☑' : '☐'} ${esc(groupDisplay(providerId, group))} ${stat}</button>`
       })
       .join('')
     const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list)).join('')
@@ -5746,7 +5770,8 @@ function pricingSheetView() {
   const matchQ = (o) =>
     !query ||
     String(o.upstreamName || '').toLowerCase().includes(query) ||
-    String(o.group || '').toLowerCase().includes(query)
+    String(o.group || '').toLowerCase().includes(query) ||
+    String(groupDisplay(providerId, o.group || '')).toLowerCase().includes(query)
   const groupOpts = [...new Set(all.map((o) => o.group || ''))].filter(Boolean).sort()
   const modelOpts = [...new Set(all.map((o) => o.upstreamName || ''))].filter(Boolean).sort()
   const selGroup = String(modelsSheet.group || '')
@@ -5767,7 +5792,7 @@ function pricingSheetView() {
   const groupSel = `
     <select id="pricing-sheet-group" aria-label="${esc(t('按分组看'))}" style="width:190px">
       <option value="">${t('全部分组')}</option>
-      ${groupOpts.map((g) => `<option value="${esc(g)}"${g === selGroup ? ' selected' : ''}>${esc(g)}</option>`).join('')}
+      ${groupOpts.map((g) => `<option value="${esc(g)}"${g === selGroup ? ' selected' : ''}>${esc(groupDisplay(providerId, g))}</option>`).join('')}
     </select>`
   const modelSel = `
     <select id="pricing-sheet-model" aria-label="${esc(t('按模型看'))}" style="width:190px">
@@ -5908,7 +5933,11 @@ function groupSheetView() {
   return {
     // 这一弹窗里所有行共用一个作用域：这个站 + 这个分组
     scope: { providerId, group: group || '' },
-    title: group || t('未指定分组'),
+    title: group ? groupDisplay(providerId, group) : t('未指定分组'),
+    titleRename:
+      modelsSheet.kind === 'group' && group
+        ? { providerId, group }
+        : null,
     meta: `${t('总 {n}', { n: models.length })} · ${t('忽略 {n}', { n: ignoredCount })} · ${t('可用 {n}', { n: Math.max(0, models.length - ignoredCount) })}${
       keys.length ? ` · ${t('{n} 把 Key 在这个分组', { n: keys.length })}` : ''
     }`,
@@ -5939,7 +5968,7 @@ function keySheetView() {
   const provider = (state.providers || []).find((p) => p.id === providerId)
   return {
     scope: { providerId, group: credential.group || '' },
-    title: credential.group ? `${credential.label} · ${credential.group}` : credential.label,
+    title: credential.group ? `${credential.label} · ${groupDisplay(providerId, credential.group)}` : credential.label,
     // 站点名后面补 Key 尾号：同一个站点常挂好几把 Key，只看标题分不清是哪一把
     site: `${provider?.name || ''} · sk-••••${credential.tail || '????'}`,
     seg: `<div class="seg gs-seg">${segBtn('all', t('总'), all.length)}${segBtn(
@@ -6003,7 +6032,23 @@ function paintGroupModels() {
   const siteEl = $('#group-models-site')
   const titleEl = $('#group-models-title')
   if (siteEl) siteEl.textContent = siteText
-  if (titleEl) titleEl.textContent = view.title
+  if (titleEl) {
+    titleEl.textContent = view.title
+    if (view.titleRename) {
+      titleEl.dataset.renameProvider = view.titleRename.providerId
+      titleEl.dataset.renameGroup = view.titleRename.group
+      titleEl.setAttribute('contenteditable', 'true')
+      const originalGroup = view.titleRename.group
+      titleEl.title = originalGroup && originalGroup !== view.title
+        ? `${t('原名')}：${originalGroup} · ${t('点进框里直接改名；点框外自动保存，Esc 取消')}`
+        : t('点进框里直接改名；点框外自动保存，Esc 取消')
+    } else {
+      delete titleEl.dataset.renameProvider
+      delete titleEl.dataset.renameGroup
+      titleEl.setAttribute('contenteditable', 'false')
+      titleEl.title = ''
+    }
+  }
 
   // 内容没变就不重写：15 秒自动轮询会重画页面，每次重建 DOM 会把滚动位置打回顶部。
   // （语言、显示币种、汇率也算进签名，它们一变价格文字就该跟着变。）
@@ -6408,20 +6453,20 @@ function baseBasisChipHtml(basis) {
 }
 
 /**
- * DeepSeek V4.1 Flash 版本徽章（1017 / 0910 / 未标注）。
+ * DeepSeek V4.1 Flash 版本徽章（1214 / 1017 / 0910 / 人工版本 / 未标注）。
  *
- * 两代能力完全不同，用户要求**绝不能混**：1017 用中性色，0910 用警示色，
- * 组内出现两个版本（conflict）直接红旗报出来——那是别名把两代合并了，必须立刻看见。
- * 判定在服务端 core/pricing/flash-version.js，只看模型名。
+ * 同一版本自动并到同一组；不同版本并存才报 conflict。
+ * 判定在服务端 core/pricing/flash-version.js。
  */
 function flashVersionChipHtml(info, target = null) {
   if (!info || !info.version) return ''
   const v = info.version
+  const versionText = String(v).replace(/^v/, '')
   if (v === 'conflict') {
     const parts = Object.entries(info.parts || {}).map(([k, names]) => `${k}:${names.join('/')}`).join(' · ')
-    return `<span class="ver-chip conflict" title="${esc(t('这一组里混了两个版本（{parts}）——1017 与 0910 不能混，得分开', { parts }))}">${t('版本混了')}</span>`
+    return `<span class="ver-chip conflict" title="${esc(t('这一组里混了多个版本（{parts}）——不同代不能混，得分开', { parts }))}">${t('版本混了')}</span>`
   }
-  const label = v === 'v1017' ? '1017' : v === 'v0910' ? '0910' : t('未标注')
+  const label = v === 'unknown' ? t('未标注') : versionText
   // 依据来源要写明：同一个「1017」可能是名字里带的、站点描述里写的，或人工指定的
   const srcLabel =
     info.source === 'manual'
@@ -6438,18 +6483,16 @@ function flashVersionChipHtml(info, target = null) {
     ? ` data-act="set-flash-version" data-provider="${esc(target.providerId)}" data-model="${esc(target.modelKey || '')}" data-group="${esc(target.group || '')}" role="button" tabindex="0"`
     : ''
   const title =
-    v === 'v1017'
-      ? t('官方版本 1017（2026-10-17 升级版）{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
-      : v === 'v0910'
-        ? t('官方版本 0910（2026-09-10 的快照，能力与 1017 不同）{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
-        : t('站点未声明版本（裸名 / -hc 这类）。官方 API 的 deepseek-flash 指向最新(1017)，但中转站常不跟随更新，**这条实际可能仍是 0910**，无法从名称判定{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
+    v === 'unknown'
+      ? t('站点未声明版本（裸名 / -hc 这类）。官方 API 的 deepseek-flash 指向最新版，但中转站常不跟随更新，无法从名称判定{manual}', { manual: info.manual ? t(' · 人工指定') : '' })
+      : t('版本 {v}{manual}；相同版本会自动合并为一组', { v: versionText, manual: info.manual ? t(' · 人工指定') : '' })
   const conflictNote = info.nameGroupConflict
     ? t(' · 分组名标注 {g} 与模型名 {n} 冲突，以模型名为准', { g: info.nameGroupConflict.group, n: info.nameGroupConflict.name })
     : ''
   const partialNote = info.partial
     ? t(' · 另有 {n} 条供给站点没写版本（未标注），这一行不是全都确定', { n: info.unknownCount ?? 0 })
     : ''
-  const hint = `${conflictNote}${partialNote}${target?.providerId ? t(' · 点一下可人工指定 1017 / 0910（站上不标日期时用）') : ''}`
+  const hint = `${conflictNote}${partialNote}${target?.providerId ? t(' · 点一下可人工指定任意 4 位版本（如 1214 / 1017 / 0910）；相同版本会自动合并') : ''}`
   return `<span class="ver-chip ${v}"${clickable} title="${esc(`${title} · 依据：${srcLabel}${hint}`)}">${label}${manualMark}</span>`
 }
 
@@ -6546,6 +6589,16 @@ window.addEventListener('beforeunload', () => {
   }
 })
 
+function mergeStatePatch(patch) {
+  if (!patch || typeof patch !== 'object') return state
+  const next = { ...state }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue
+    next[key] = value
+  }
+  return next
+}
+
 async function refreshState({ silent = false } = {}) {
   const focused = document.activeElement
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return
@@ -6559,7 +6612,7 @@ async function refreshState({ silent = false } = {}) {
   const light = !HEAVY_TABS.has(activeTab)
   try {
     const next = await api('GET', `/api/state${light ? '?light=1' : ''}`)
-    state = light && state ? { ...state, ...next } : next
+    state = light && state ? mergeStatePatch(next) : next
     // 用量页默认 30 天与 state.usage 同口径：清掉旧快照轮询才能生效
     // （此前点过范围按钮后快照永不清空，用量页一直渲染旧数据）
     if (usageRange === 30 && !usageCustom) usageData = null
@@ -7480,15 +7533,16 @@ function renderDecision() {
         }
         return `<span class="badge danger" title="${esc(t('标价与站点账单不符：账单反推单价与标价差 {d}%（{tok} token / {days} 天）{thin}', { d: diff, tok, days, thin: thin ? '，样本偏薄仅供参考' : '' }))}">${t('不符 {d}%', { d: diff })}</span>`
       })()
-      // 价格列参考版式：主行综合价，次行输入/输出单价细目（按次计费显示单次价）。
-      // 细目来自比价 rank 行透传（daemon/server.js），旧后端没这些字段时次行不画
+      // 价格细目只写数字：列头已经写明这是中转站挂牌价，不必每行再重复「中转站」。
+      // moneyPlain 去掉固定小数尾巴：0.300 就是 0.3，不占空间。
       const priceSub =
         candidate.perCall && candidate.callPriceCny !== null && candidate.callPriceCny !== undefined
           ? `${t('按次')} ${priceText(candidate.callPriceCny)}`
           : candidate.inCnyPerMtok != null || candidate.outCnyPerMtok != null
-            // 表头已经写了「每百万 token」、主价格也带符号，细目里就不每个数再挂一次单位
-            ? `${t('输入')} ${money(candidate.inCnyPerMtok)} · ${t('输出')} ${money(candidate.outCnyPerMtok)}`
-            : ''
+            ? `${t('输入')} ${moneyPlain(candidate.inCnyPerMtok)} · ${t('输出')} ${moneyPlain(candidate.outCnyPerMtok)}`
+            : candidate.blendedCnyPerMtok != null
+              ? priceText(candidate.blendedCnyPerMtok)
+              : ''
       // ---- 合并版列：每格一个主数字 + 最多一行小字，第三层信息进 title ----
       // 首字/TPS 的来源：探针、标定推算、站点先验这些「推出来的」必须写清楚，
       // 否则用户会拿一个推算值当实测值用
@@ -7565,7 +7619,11 @@ function renderDecision() {
       return `
         <tr class="dec-row${isChosen ? ' cheapest' : ''}" data-offer="${esc(candidate.offerId)}" title="${t('点击勾选这一行为当前使用（再点一下取消勾选），顺序不动')}">
           <td class="num dec-no" style="color:var(--faint)" title="${t('按住这个数字可以拖动调整顺序')}">${index + 1}</td>
-          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>
+          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>${
+            candidate.upstreamName
+              ? ` <span class="cell-name mono" title="${esc(t('这个站实际提供的原始模型名（站点后台/模型广场里看到的名字）'))}">${esc(candidate.upstreamName)}</span>`
+              : ''
+          }
             <div class="cell-subline">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</div>${isChosen ? ' <span class="badge ok">当前</span>' : ''}${
             candidate.faulted ? ` <span class="badge danger failover-badge" title="${t('外部监控上报了真实故障（探针没测到也以监控为准），已故障转移；保持期过后若仍是全场第一会自动提回')}">${t('故障转移')}</span>` : ''
           }${
@@ -7586,9 +7644,10 @@ function renderDecision() {
           <td class="num" data-col="price" title="${esc(priceTitle)}"><span class="num${sortMark('price')}">${
             candidate.price === null ? '—' : priceText(candidate.price)
           }</span>${priceWarnBadge}${
-            // 「峰 / 谷」是**基准价口径**，说的是「这家站的标价按官方哪一侧算的」，
-            // 贴副行「原厂 x%」才对——那个百分比正是按这一侧算出来的。
-            // 贴在价格主数字上会让人以为「当前时段是峰价」（用户 2026-12-12 指出）。
+            priceSub
+              ? `<div class="cell-subline">${esc(priceSub)}</div>`
+              : ''
+          }${
             priceSubLine || basisChip
               ? `<div class="cell-subline">${esc(priceSubLine)}${basisChip}</div>`
               : ''
@@ -7977,8 +8036,9 @@ function routeNowPill() {
   // 十几个分组里，价和速度能差几倍）
   const provider = winner?.providerName || null
   const group = winner?.group || ''
+  const groupLabel = group ? groupDisplay(winner.providerId, group) : ''
   const where = provider
-    ? `<span class="route-now-where">${esc(provider)}${group ? ` · ${esc(group)}` : ''}</span>`
+    ? `<span class="route-now-where">${esc(provider)}${groupLabel ? ` · ${esc(groupLabel)}` : ''}</span>`
     : `<span class="route-now-where dim">${t('定位中…')}</span>`
   const tip = t('自动路由正在把全部请求派给这条供给（当前档位下全场最优）')
   return `<span class="route-now" title="${esc(tip)}">${t('正在使用')}<b class="mono">${esc(takeover.modelKey || '—')}</b>${where}</span>`
@@ -9384,6 +9444,8 @@ function renderGateway() {
     const pctUsed = limit > 0 ? Math.min(100, Math.round((total / limit) * 100)) : 0
     const access = record.modelAccess
     const accessCount = gatewayAccessModelIds(access || {}, state.gateway.modelOptions?.sites || []).size
+    const mode = gatewayKeyModeOf(record)
+    const manualActive = gatewayKeyManualActiveOf(record) && accessCount > 0
     return `
       <tr data-gwkey="${esc(record.id)}">
         <td>
@@ -9401,7 +9463,13 @@ function renderGateway() {
           </button>
         </td>
         <td class="num">
-          <button class="ghost" data-act="edit-gwkey-models" title="${esc(t('设置此 Key 可见的模型'))}">${icon('filter')}${access?.enabled ? t('{n} 个模型', { n: accessCount }) : t('全部模型')}</button>
+          <div class="gw-key-mode-picker">
+            <button class="gw-key-mode manual${manualActive ? ' active' : ''}${mode === 'smart' ? ' ghost-active' : ''}"
+              data-act="gwkey-manual-mode" title="${esc(t('自己勾选站点、分组和模型；只有这里选中的才会输出'))}">${t('选择模型')}${manualActive ? ` <span>${accessCount}</span>` : ''}</button>
+            <button class="gw-key-mode smart${mode === 'smart' ? ' active' : ''}${manualActive ? ' ghost-active' : ''}"
+              data-act="gwkey-smart-mode" title="${esc(t('按智能决策选模型；同一模型换站时，客户端重新拉取模型列表后会看到新的站点名'))}">${t('智能决策')}</button>
+          </div>
+          <button class="ghost" data-act="edit-gwkey-models" title="${esc(t('设置此 Key 手动选择的模型'))}">${icon('filter')}${manualActive ? t('编辑所选') : t('选择')}</button>
           <button class="ghost" data-act="copy-gwkey">复制</button>
           <button class="ghost danger" data-act="del-gwkey">删除</button>
         </td>
@@ -9436,7 +9504,8 @@ function renderGateway() {
   const kindOf = (r) => (r.outcome === 'ok' ? 'ok' : r.outcome === 'client-aborted' ? 'client-aborted' : r.outcome === 'stream-broken' ? 'stream-broken' : 'failed')
   const gwRows = gwAll.filter((r) => {
     if (gwFilter) {
-      const hay = [r.model, r.keyName, r.providerName, r.group, r.upstreamModel]
+      const groupLabel = r.group ? groupDisplay(r.providerId, r.group) : ''
+      const hay = [r.model, r.keyName, r.providerName, r.group, groupLabel, r.upstreamModel]
         .filter(Boolean)
         .some((s) => String(s).toLowerCase().includes(gwFilter))
       if (!hay) return false
@@ -9480,7 +9549,7 @@ function renderGateway() {
         ${gwSelect('provider', t('站点'), optionPairs(gwAll.map((r) => [r.providerId, r.providerName])))}
         ${gwSelect('key', t('API 密钥'), optionPairs(gwAll.map((r) => [r.keyId, r.keyName])))}
         ${gwSelect('model', t('模型'), optionPairs(gwAll.map((r) => [r.model, r.model])))}
-        ${gwSelect('group', t('分组'), optionPairs(gwAll.map((r) => [r.group, r.group])))}
+        ${gwSelect('group', t('分组'), optionPairs(gwAll.map((r) => [r.group, r.group ? groupDisplay(r.providerId, r.group) : r.group])))}
         ${gwSelect('type', t('类型'), [['stream', t('流式')], ['non', t('非流式')]])}
         ${gwSelect('kind', t('请求类别'), [['ok', t('成功')], ['failed', t('失败')], ['client-aborted', t('客户端断开')], ['stream-broken', t('断流')]])}
         ${gwSelect('billing', t('计费模式'), [['token', t('按量')], ['per_call', t('按次')]])}
@@ -9606,6 +9675,14 @@ function renderGateway() {
   if (!view.hidden) void loadGatewayLog()
 }
 
+function gatewayKeyModeOf(record) {
+  if (record?.modelAccessMode === 'manual' || record?.modelAccessMode === 'smart') return record.modelAccessMode
+  return record?.modelAccess?.enabled ? 'manual' : 'smart'
+}
+function gatewayKeyManualActiveOf(record) {
+  return gatewayKeyModeOf(record) === 'manual' && Boolean(record?.modelAccess?.enabled)
+}
+
 function gatewayAccessModelIds(access, sites) {
   const selected = new Set(access.models || [])
   // 行级范围（站点 + 分组 + 模型）：计数按模型名去重，按钮上显示「N 个模型」
@@ -9624,7 +9701,7 @@ function gatewayAccessModelIds(access, sites) {
   return selected
 }
 
-function openGatewayModelAccess(id) {
+function openGatewayModelAccess(id, modalOptions = {}) {
   const record = state.gateway?.keys?.find((k) => k.id === id)
   if (!record) return
   const options = state.gateway.modelOptions || { sites: [] }
@@ -9667,7 +9744,7 @@ function openGatewayModelAccess(id) {
             <button type="button" class="gw-model-expand" data-gw-toggle-group="${esc(groupKey)}" aria-expanded="false" title="${esc(t('展开分组'))}">›</button>
             <label class="gw-model-option">
               <input type="checkbox" data-gw-model-kind="group" data-site-id="${esc(site.id)}" data-group-name="${esc(group.name)}">
-              <span>${esc(group.name)}</span>
+              <span>${esc(groupDisplay(site.id, group.name))}</span>
             </label>
             <span class="gw-model-count" data-gw-count-group="${esc(groupKey)}"></span>
           </div>
@@ -9692,12 +9769,13 @@ function openGatewayModelAccess(id) {
   wrap.id = 'gateway-model-access-modal'
   wrap.innerHTML = `
     <div class="modal-backdrop" data-act="close-gw-model-access"></div>
-    <form class="modal-panel gw-model-panel" data-form="gateway-model-access" data-key-id="${esc(id)}" role="dialog" aria-modal="true">
+    <form class="modal-panel gw-model-panel" data-form="gateway-model-access" data-key-id="${esc(id)}" data-smart-mode="${modalOptions.smartMode ? '1' : ''}" role="dialog" aria-modal="true">
       <div class="modal-head"><h3>${esc(record.name)} · ${t('模型')}</h3><button type="button" class="ghost" data-act="close-gw-model-access">${t('关闭')}</button></div>
       <div class="modal-body">
         <div class="gw-model-toolbar">
           <strong><span data-gw-selected-count>${selectedRows.size}</span> ${t('个模型')}</strong>
         </div>
+        ${modalOptions.smartMode ? `<p class="hint gw-key-mode-note">${t('从智能决策切到手动选择：请勾选要固定输出的模型；取消可回到智能决策。')}</p>` : ''}
         <p class="hint" title="${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}">${t('只列未忽略的模型')}</p>
         <div class="gw-model-tree">${treeHtml}</div>
       </div>
@@ -10001,7 +10079,8 @@ function renderChannels() {
       ...p,
       items: (p.items || []).filter((item) => {
         if (!q) return true
-        return [item.name, item.group, item.primaryModel, ...(item.extraModels || [])]
+        const groupLabel = item.group ? groupDisplay(p.providerId, item.group) : ''
+        return [item.name, item.group, groupLabel, item.primaryModel, ...(item.extraModels || [])]
           .filter(Boolean)
           .some((value) => String(value).toLowerCase().includes(q))
       }),
@@ -10065,7 +10144,7 @@ function renderChannels() {
                 <span class="ch-status ${st.cls}">${st.label}</span>
                 <div class="ch-title">
                   <b title="${esc(item.name)}">${esc(channelDisplayName(item.name))}</b>
-                  <div class="ch-sub">${item.group ? esc(item.group) : t('未标注分组')}</div>
+                  <div class="ch-sub">${item.group ? esc(groupDisplay(p.providerId, item.group)) : t('未标注分组')}</div>
                 </div>
                 ${showRate ? `<span class="ch-rate">×${Math.round(Number(item.rate) * 1e4) / 1e4}</span>` : ''}
               </div>
@@ -10244,7 +10323,7 @@ function renderUsage() {
       const providerName = state.providers.find((p) => p.id === row.providerId)?.name || row.providerId
       return {
         key,
-        label: `${providerName} · ${row.group || t('未分组')}`,
+        label: `${providerName} · ${row.group ? groupDisplay(row.providerId, row.group) : t('未分组')}`,
         ...row,
         value: usageTokenTotal(row),
         color: USAGE_COLORS[index % USAGE_COLORS.length],
@@ -10465,7 +10544,7 @@ function renderSiteLedger() {
       const rows = (list || [])
         .map((r, i) => `<tr class="${i === 0 ? 'is-best' : ''}">
           <td>${i === 0 ? '★ ' : ''}${esc(r.providerName)}</td>
-          <td title="${esc(r.groupLabel || '')}">${esc(r.groupLabel || r.group || '—')}</td>
+          <td title="${esc(groupDisplay(r.providerId, r.group || r.groupLabel) || r.groupLabel || '')}">${esc(groupDisplay(r.providerId, r.group || r.groupLabel) || r.groupLabel || r.group || '—')}</td>
           <td class="num">${r.rate === null || r.rate === undefined ? '—' : r.rate}</td>
           <td class="num"><b>${ledgerPrice(r.paidPerMtok)}</b></td>
           <td class="num">${ledgerPrice(r.effIn)}</td>
@@ -10506,7 +10585,7 @@ function renderSiteLedger() {
         <td><span class="badge">${esc(kindLabel[d.kind] || d.kind)}</span></td>
         <td>${esc(d.providerName)}</td>
         <td>${esc(d.modelKey)}</td>
-        <td>${esc(d.group || '—')}</td>
+        <td>${esc(d.group ? groupDisplay(d.providerId, d.group) : '—')}</td>
         <td class="hint">${esc(d.note || '')}</td>
       </tr>`,
     )
@@ -10813,7 +10892,7 @@ function paintUsageDetail() {
           .map((g, index) =>
             option(
               String(index),
-              `${g.name || t('未指定分组')}（${g.requests} ${t('次请求')}）`,
+              `${g.name ? groupDisplay(g.providerId, g.name) : t('未指定分组')}（${g.requests} ${t('次请求')}）`,
               Boolean(usageDetailFilter.group) &&
                 g.providerId === usageDetailFilter.group?.providerId &&
                 g.name === usageDetailFilter.group?.name,
@@ -11048,7 +11127,7 @@ async function calibPreviewRun() {
     const warn = res.warning || null
     const driftOnly = Boolean(payload.onlyDrifted)
     const rows = (res.targets || []).slice(0, 12).map((x) => `
-      <tr><td>${esc(x.providerName || '—')}</td><td><span class="calib-group" title="${esc(x.group || '—')}">${esc(x.group || '—')}</span></td><td class="calib-model">${esc(x.upstreamName || '')}</td></tr>`).join('')
+      <tr><td>${esc(x.providerName || '—')}</td><td><span class="calib-group" title="${esc(x.group ? groupDisplay(x.providerId, x.group) : '—')}">${esc(x.group ? groupDisplay(x.providerId, x.group) : '—')}</span></td><td class="calib-model">${esc(x.upstreamName || '')}</td></tr>`).join('')
     const chips = [
       `<span class="calib-chip"><b>${n}</b> ${t('条供给')}</span>`,
       `<span class="calib-chip">${t('预估')} <b>¥${Number(c.estimateCny ?? 0).toFixed(4)}</b></span>`,
@@ -11177,7 +11256,7 @@ async function calibRun() {
     const rows = (judged.length ? judged : results).map((r) => `
       <tr>
         <td>${esc(r.providerName || '—')}</td>
-        <td class="mono">${esc(r.group || '—')}</td>
+        <td class="mono">${esc(r.group ? groupDisplay(r.providerId, r.group) : '—')}</td>
         <td class="mono">${esc(r.upstreamName || '')}</td>
         <td class="num">${r.listPrice != null ? priceText(r.listPrice) : '—'}</td>
         <td class="num">${r.diffPct != null ? `${r.diffPct}%` : '—'}</td>
@@ -11943,7 +12022,7 @@ function feedCardsHtml(data) {
       const label = typeof row.pct === 'number' ? `${row.pct > 0 ? '+' : ''}${row.pct}%` : '—'
       return `<div class="monitor-flow-row">
         <div class="monitor-flow-top">
-          <span class="monitor-flow-key">${esc(row.key)}</span>
+          <span class="monitor-flow-key">${esc(row.kind === 'group' ? groupDisplay(row.providerId, row.key) : row.key)}</span>
           <span class="badge ${dir === 'up' ? 'danger' : dir === 'down' ? 'ok' : ''}">${label}</span>
         </div>
         <div class="monitor-flow-meta">
@@ -12524,7 +12603,7 @@ function billReportHtml(res, days) {
     .slice(0, 60)
     .map((m) => `<tr${isBad(m) ? ' class="is-bad"' : ''}>
         <td class="calib-model">${esc(m.modelKey)}</td>
-        <td><span class="calib-group" title="${esc(m.group || '默认')}">${esc(m.group || '默认')}</span></td>
+        <td><span class="calib-group" title="${esc(m.group ? (groupDisplay(m.providerId || res.providerId, m.group) || '默认') : '默认')}">${esc(m.group ? (groupDisplay(m.providerId || res.providerId, m.group) || '默认') : '默认')}</span></td>
         <td class="num">${m.listedIn ?? '—'}</td>
         <td class="num">${m.billedIn ?? '—'}</td>
         <td class="num">${m.billedInCny === null || m.billedInCny === undefined ? '—' : m.billedInCny}</td>
@@ -14094,11 +14173,12 @@ if (chartSiteBtn) {
       ? listed.length
       : state.offers.filter((o) => o.providerId === providerId && (o.group || '') === group).length
     // 两种来源后果不同，确认框里必须分开说清楚，不然用户不知道 Key 会不会被带走
+    const displayGroup = groupDisplay(providerId, group) || group
     const question = keys.length
-      ? `删除分组「${group}」？\n\n· 这个分组下的 ${rowCount} 个模型记录会被删掉\n· 挂在它上面的 Key（${keys
+      ? `删除分组「${displayGroup}」？\n\n· 这个分组下的 ${rowCount} 个模型记录会被删掉\n· 挂在它上面的 Key（${keys
           .map((k) => k.label)
           .join('、')}）保留，只清掉分组归属\n· 之后在那把 Key 那行点「选分组」重新导入，模型和倍率会一起回来`
-      : `删除分组「${group}」？\n\n· 这个分组下的 ${rowCount} 个模型记录会被删掉\n· 这个分组没有挂着 Key（多半是比价页「＋」复制出来的），删掉就没了`
+      : `删除分组「${displayGroup}」？\n\n· 这个分组下的 ${rowCount} 个模型记录会被删掉\n· 这个分组没有挂着 Key（多半是比价页「＋」复制出来的），删掉就没了`
     if (!confirm(question)) return
     await withBusy(actionButton, async () => {
       const result = await api('POST', `/api/providers/${providerId}/delete-group`, { group })
@@ -14106,7 +14186,7 @@ if (chartSiteBtn) {
       render()
       const r = result.groupDeleteResult
       const kept = r.keys.length ? `；Key ${r.keys.join('、')} 保留` : ''
-      toast(`分组「${r.group}」已删除：${r.removedOffers} 个模型记录一并删掉${kept}`)
+      toast(`分组「${groupDisplay(providerId, r.group) || r.group}」已删除：${r.removedOffers} 个模型记录一并删掉${kept}`)
     })
     return
   }
@@ -14752,13 +14832,13 @@ if (chartSiteBtn) {
       return
     }
     const value = prompt(
-      '这条供给实际是哪个版本的 DeepSeek V4.1 Flash？\n\n输入 1017 或 0910；留空 = 清除人工指定，回到按名字/分组名自动判定。',
+      '这条供给实际是哪个版本的 DeepSeek V4.1 Flash？\n\n输入 4 位月日版本号，例如 1214 / 1017 / 0910；未来新版本也按这个格式填。留空 = 清除人工指定，回到按名字/分组名自动判定。相同版本会自动合并到同一组。',
       '',
     )
     if (value === null) return
-    const version = value.trim()
-    if (version && version !== '1017' && version !== '0910') {
-      toast(t('只能填 1017 或 0910'), true)
+    const version = value.trim().replace(/^v/i, '')
+    if (version && !/^(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(version)) {
+      toast(t('版本号要填 4 位月日，例如 1214'), true)
       return
     }
     try {
@@ -15451,6 +15531,30 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'gwkey-manual-mode' || action === 'gwkey-smart-mode') {
+    const id = actionButton.closest('[data-gwkey]').dataset.gwkey
+    const manual = action === 'gwkey-manual-mode'
+    const record = state.gateway?.keys?.find((k) => k.id === id)
+    if (!record) return
+    if (manual && gatewayKeyModeOf(record) === 'smart') {
+      // 从智能决策切回手动：先打开选择器。取消 / 一个都不勾会保留旧名单，不影响智能决策生效。
+      openGatewayModelAccess(id, { smartMode: true })
+      return
+    }
+    if (!manual && gatewayKeyModeOf(record) === 'smart') {
+      toast(t('当前已经是智能决策模式'))
+      return
+    }
+    await withBusy(actionButton, async () => {
+      state = await api('PATCH', `/api/gateway/keys/${id}`, {
+        modelAccessMode: manual ? 'manual' : 'smart',
+      })
+      render()
+      toast(manual ? t('已改为手动选择模型') : t('已改为智能决策模型'))
+    })
+    return
+  }
+
   if (action === 'edit-gwkey-models') {
     openGatewayModelAccess(actionButton.closest('[data-gwkey]').dataset.gwkey)
     return
@@ -15699,11 +15803,13 @@ document.addEventListener('submit', async (event) => {
       const [providerId, group, model] = JSON.parse(key)
       return { providerId, group, model }
     })
+    const fromSmart = modelAccessForm.dataset.smartMode === '1' && scopes.length === 0
     try {
       state = await api('PATCH', `/api/gateway/keys/${modelAccessForm.dataset.keyId}`, {
+        modelAccessMode: fromSmart ? 'smart' : 'manual',
         modelAccess: {
           // 勾选模型本身就是「启用自选」——不再单独要一个开关；
-          // 一个都没勾 = 回到「全部模型」
+          // 从智能决策切过来又没勾，就清掉选择回到智能决策，不留下空名单。
           enabled: scopes.length > 0,
           models: [],
           scopes,
@@ -15711,7 +15817,7 @@ document.addEventListener('submit', async (event) => {
       })
       $('#gateway-model-access-modal')?.remove()
       render()
-      toast('Key 模型已保存')
+      toast(fromSmart ? '已保持智能决策模型' : 'Key 模型已保存')
     } catch (error) {
       toast(error.message, true)
       if (submit) submit.disabled = false
@@ -16108,6 +16214,58 @@ document.addEventListener('dblclick', (event) => {
   const group = chip.dataset.renameGroup || ''
   if (providerId && group) void renameGroup(providerId, group)
 }, true)
+
+// 分组弹窗顶部的名字可就地编辑：点一下光标落在文字里，点框外自动保存，Esc 取消。
+// 用 mousedown 记取消，不在 click 里提前重绘标题——重绘 DOM 会让浏览器丢掉编辑焦点，
+// 那样 focusout 拿到的就是旧文本，看起来像「失焦保存不好使」。
+let groupTitleOriginal = ''
+let groupTitleCancelled = false
+function groupTitleEl(target) {
+  return target?.closest?.('#group-models-title[data-rename-group]') || null
+}
+document.addEventListener('focusin', (event) => {
+  const title = groupTitleEl(event.target)
+  if (!title) return
+  groupTitleOriginal = title.textContent
+  groupTitleCancelled = false
+})
+document.addEventListener('mousedown', (event) => {
+  const esc = event.target?.closest?.('[data-act="cancel-group-rename"]')
+  if (esc) groupTitleCancelled = true
+}, true)
+document.addEventListener('keydown', (event) => {
+  const title = groupTitleEl(event.target)
+  if (!title) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    title.blur()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    groupTitleCancelled = true
+    title.blur()
+  }
+})
+document.addEventListener('focusout', async (event) => {
+  const title = groupTitleEl(event.target)
+  if (!title) return
+  const providerId = title.dataset.renameProvider || ''
+  const group = title.dataset.renameGroup || ''
+  const next = title.textContent.trim()
+  const cancelled = groupTitleCancelled
+  groupTitleCancelled = false
+  if (cancelled) {
+    title.textContent = groupTitleOriginal
+    return
+  }
+  if (!providerId || !group || next === groupTitleOriginal || !next) {
+    title.textContent = groupTitleOriginal || group
+    return
+  }
+  // 全局 render() 会重建弹窗，title 这个节点已经不在 DOM 里；别再往它身上写回文本。
+  // saveGroupAlias 成功后会重画，新标题自然出现；失败再写回旧文本。
+  const ok = await saveGroupAlias(providerId, group, next, { allowClear: false })
+  if (!ok && title.isConnected) title.textContent = groupTitleOriginal
+})
 
 document.addEventListener('click', (event) => {
   // 忽略模型面板：左栏选组（重画两栏，选中态高亮）
@@ -16698,10 +16856,11 @@ document.addEventListener('change', async (event) => {
       if (inModal) reopenProvPanel(groupRow, 'rates')
       const siteRatio = state.groupRatioResult?.siteRatio
       const isSite = siteRatio !== null && siteRatio !== undefined && siteRatio === ratio
+      const groupLabel = group ? groupDisplay(providerId, group) : '未指定分组'
       toast(
         isSite
-          ? `「${group || '未指定分组'}」${updated} 个模型已更新，和站点值一致`
-          : `「${group || '未指定分组'}」${updated} 个模型已改为自定义倍率${siteRatio !== null && siteRatio !== undefined ? `（站点值 ×${siteRatio}，可随时恢复）` : ''}`,
+          ? `「${groupLabel}」${updated} 个模型已更新，和站点值一致`
+          : `「${groupLabel}」${updated} 个模型已改为自定义倍率${siteRatio !== null && siteRatio !== undefined ? `（站点值 ×${siteRatio}，可随时恢复）` : ''}`,
       )
     } catch (error) {
       toast(error.message, true)

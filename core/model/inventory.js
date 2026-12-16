@@ -1284,6 +1284,35 @@ function normalizeTokenLimit(value) {
   return Math.floor(n)
 }
 
+/**
+ * 一把 Key 的模型输出模式。
+ *
+ * manual：只放行人工勾选的站点 + 分组 + 模型；没有勾选时保持旧行为（全部模型）。
+ * smart：走智能决策的当前结果，不在 Key 上保存任何模型名单。
+ * null：旧数据，等价 smart，但不覆盖用户可能已有的 modelAccess。
+ */
+export function normalizeGatewayKeyModelMode(value) {
+  if (value === null || value === undefined || value === '') return null
+  const mode = String(value).trim().toLowerCase()
+  if (mode === 'manual' || mode === 'smart') return mode
+  throw new Error('模型模式只能是 manual 或 smart')
+}
+
+/**
+ * 一把 Key 当前实际生效的输出模式。所有地方都从这里读，别再各自看 modelAccess.enabled：
+ * 切到 smart 时会保留用户之前勾过的名单（方便切回来），但那份名单此时不能生效。
+ * 旧数据没有 modelAccessMode，才回退到 enabled 判断。
+ */
+export function gatewayKeyModelMode(record) {
+  if (record?.modelAccessMode === 'manual' || record?.modelAccessMode === 'smart') return record.modelAccessMode
+  return record?.modelAccess?.enabled ? 'manual' : 'smart'
+}
+
+/** 手动模式是否真的勾了模型（空名单不算生效，按钮上不显示绿色计数）。 */
+export function gatewayKeyManualActive(record) {
+  return gatewayKeyModelMode(record) === 'manual' && Boolean(record?.modelAccess?.enabled)
+}
+
 export async function createGatewayKey({ name, monthlyTokenLimit = null, note = '' }) {
   return mutate((db) => {
     const gateway = db.settings.gateway
@@ -1305,6 +1334,9 @@ export async function updateGatewayKey(id, patch) {
     if (patch.note !== undefined) record.note = patch.note
     if (patch.monthlyTokenLimit !== undefined) {
       record.monthlyTokenLimit = normalizeTokenLimit(patch.monthlyTokenLimit)
+    }
+    if (patch.modelAccessMode !== undefined) {
+      record.modelAccessMode = normalizeGatewayKeyModelMode(patch.modelAccessMode) || 'smart'
     }
     if (patch.modelAccess !== undefined) {
       record.modelAccess = normalizeGatewayModelAccess(patch.modelAccess)
@@ -1347,6 +1379,7 @@ export function normalizeGatewayModelAccess(value) {
  * routeableOffers 已先排除全局忽略、暂停站和下线供给。
  */
 export function gatewayOffersForKey(offers, access, modelIds, aliases = null) {
+  // access 是 modelAccess 子对象（没有模式字段）；模式统一的调用方负责先判 gatewayKeyManualActive。
   if (!access?.enabled) return offers || []
   const eligible = new Set(modelIds || [])
   const offerModelId = (offer) => modelIdentityKey(offer.modelKey || offer.upstreamName, aliases)

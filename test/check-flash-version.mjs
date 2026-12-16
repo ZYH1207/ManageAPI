@@ -44,6 +44,8 @@ console.log('[1] 名字里带日期的判定')
   eq(flashVersionOf('deepseek-v4.1-flash-0910'), 'v0910', '-0910 → 0910')
   eq(flashVersionOf('deepseek-v4.1-flash-expires-on-0910'), 'v0910', '-expires-on-0910 → 0910')
   eq(flashVersionOf('deepseek-4.1-flash-1017'), 'v1017', '横线写法同样认')
+  eq(flashVersionOf('deepseek-v4.1-flash-1214'), 'v1214', '-1214 → 1214')
+  eq(flashVersionFromText('DeepSeek-V4.1-Flash-1214'), 'v1214', '站点描述里的 1214 能认')
 }
 
 console.log('[2] 裸名与无日期变体 → 未标注（不猜）')
@@ -74,6 +76,13 @@ console.log('[3] 未标注不会被并进 1017 / 0910（用户红线）')
   ])
   eq(c.version, 'conflict', '1017 与 0910 同时出现 → 报警')
   ok(Boolean(c.parts?.v1017) && Boolean(c.parts?.v0910), '冲突里分别列出是哪几站')
+  // 人工标注相同版本：不管来自几个站、几个分组，都合并成同一个版本组
+  const same = summarizeFlashVersion([
+    { site: '甲', version: 'v1214', source: 'manual' },
+    { site: '乙', version: 'v1214', source: 'name' },
+  ])
+  eq(same.version, 'v1214', '同版本自动合并')
+  eq(same.manual, true, '合并组保留人工标注标记')
 }
 
 console.log('[4] 站点描述里写了版本 → 用描述（北辰那种情况）')
@@ -178,16 +187,23 @@ console.log('[8] 覆盖按「站 × 模型 × 分组」隔离 + 名字与分组�
   eq(noConflict.nameGroupConflict, null, '两边一致时不算冲突')
 }
 
-console.log('[9] 接线：两个档位都画、判定不进计算')
+console.log('[9] 接线：版本徽章、动态标注、页面口径一致')
 {
   const appSrc = await readFile(join(ROOT, 'web', 'app.js'), 'utf8')
-  eq((appSrc.match(/flashVersionChipHtml\(decision\.flashVersion/g) || []).length, 2, '两个档位各挂一次')
+  ok(/flashVersionChipHtml\(decision\.flashVersion/.test(appSrc), '决策页组头挂版本徽章')
   ok(/data-act="set-flash-version"/.test(appSrc), '徽章可点（人工指定入口）')
+  ok(/4 位月日版本号/.test(appSrc), '人工标注提示允许 1214 等新版本')
   ok(/依据：\$\{srcLabel\}/.test(appSrc), '悬停写明依据来源')
-  ok(/ver-chip\.v0910|\.ver-chip\.v1017/.test(await readFile(join(ROOT, 'web', 'style.css'), 'utf8')), '1017 / 0910 两种样式可分')
+  ok(/ver-chip\.v0910|\.ver-chip\.v1017/.test(await readFile(join(ROOT, 'web', 'style.css'), 'utf8')), '历史版本样式可分')
+  ok(!/groupRatioTagOf/.test(appSrc), '分组倍率后缀不再统一重画')
+  ok(!/stripGroupRatioText/.test(appSrc), '分组名尾部倍率串保持原样')
+  ok(/priceSubLine/.test(appSrc), '价格列保留原厂百分比')
+  ok(!/const priceSub =[\s\S]{0,800}?中转站/.test(appSrc) && /moneyPlain\(candidate\.inCnyPerMtok\)/.test(appSrc), '价格细目去掉「中转站」并用最简数字')
+  ok(/data-col="site"><span class="cell-main">\$\{esc\(candidate\.providerName \|\| '—'\)\}<\/span>[\s\S]{0,250}?class="cell-name/.test(appSrc), '模型名在站点名右侧同一行')
 
   const daemonSrc = await readFile(join(ROOT, 'daemon', 'server.js'), 'utf8')
   ok(/route\('PUT', \/\^\\\/api\\\/flash-version\$\/,/.test(daemonSrc), '有 PUT /api/flash-version 写入口')
+  ok(/normalizeFlashVersion/.test(daemonSrc), '服务端接受任意 4 位月日版本')
   ok(/groupName: offerRecord\?\.group \|\| c\.group/.test(daemonSrc), '判定读的是供给自己的分组名（北辰那种）')
   for (const rel of ['core/pricing/pricing.js', 'core/pricing/price-board.js']) {
     ok(!(await readFile(join(ROOT, rel), 'utf8')).includes('flash-version'), `${rel} 没引用版本判定（不参与计算）`)
