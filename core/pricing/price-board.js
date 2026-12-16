@@ -612,6 +612,8 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
         for (const r of rows) {
           const score = scoreMap?.get(r.offer.id) || null
           const line = {
+            // 就地改价要用它：没有 offerId，前端只能去猜是哪条供给
+            offerId: r.offer.id,
             providerId: r.offer.providerId,
             providerName: siteName.get(r.offer.providerId) || null,
             group: r.offer.group || '',
@@ -641,6 +643,14 @@ export function buildPriceBoard(offers, settings, benchmarks, scoreMap, ctx = {}
             paidPerMtok: r.price?.paidPerMtok ?? null,
             priceWithCache: r.withCache?.price ?? null,
             cachePriceBasis: r.withCache?.basis ?? null,
+            // 原始标价（未换算）：就地改价要把「用户当初填的数」放回输入框，
+            // 不能把换算后的每百万 token 价写回去——那会改坏用户的数据
+            offerInPrice: r.offer.inPrice ?? null,
+            offerOutPrice: r.offer.outPrice ?? null,
+            // 币种 / 计费单位 / 当前定价模式：比价页要能行内切（改完落库）
+            currency: r.offer.currency || 'USD',
+            currencySource: r.offer.currencySource || null,
+            priceUnit: r.offer.priceUnit || 'per_token',
             cachePriceNote: r.withCache?.note ?? null,
             // 含缓存估算用的命中率与来源：prior（先验参考值）/ actual（真实样本）。
             // 界面要把来源写出来——先验不能冒充实测。这里的值与 withCache 折算

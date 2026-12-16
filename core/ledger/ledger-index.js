@@ -155,6 +155,31 @@ export function buildLedgerIndex(db, { windowDays = DEFAULT_WINDOW_DAYS, minToke
         // 站方调过价：上层显示时要提醒「价格近期变过」
         priceChange,
         spreadPct,
+        /**
+         * 实测缓存命中率 = cacheReadTokens ÷ (inputTokens + cacheReadTokens)。
+         *
+         * 口径有实测依据：这类站的 input_tokens **不含** cache_read_tokens
+         * （rapid 12-06 单条 input 911637 / cache_read 13814784）。拿 input 单独当分母
+         * 会算出 1500% 这种假数——踩过。
+         *
+         * 按张计费的行（billUnit !== 'token'）不进分子分母：生图没有「缓存命中」这回事。
+         * 没有样本返回 null（界面显示「—」，不是 0%）。
+         */
+        cacheHit: (() => {
+          let cached = 0
+          let denom = 0
+          for (const r of list) {
+            if (r && r.billUnit && r.billUnit !== 'token') continue
+            const cacheRead = Number(r?.cacheReadTokens)
+            const input = Number(r?.inputTokens)
+            if (!Number.isFinite(cacheRead) || cacheRead < 0) continue
+            const inp = Number.isFinite(input) && input > 0 ? input : 0
+            if (cacheRead <= 0 && inp <= 0) continue
+            cached += cacheRead
+            denom += inp + cacheRead
+          }
+          return denom > 0 ? Math.min(1, cached / denom) : null
+        })(),
       })
     }
   }
