@@ -10606,6 +10606,13 @@ function renderUsage() {
         <div><div class="k">${t('平均耗时')}</div><div class="v">${msText(totals.avgLatencyMs)}</div>
           <div class="s">${t('首字 {t} · 平均 {s} tok/s', { t: msText(totals.avgTtftMs), s: totals.avgTps === null ? '—' : tpsText(totals.avgTps) })}</div></div>
       </div>
+      <div class="usage-stat-card" title="${esc(t('响应里出现服务端搜索执行证据的请求数：Anthropic server_tool_use / Responses web_search_call / Gemini groundingMetadata / Chat 引用注释。声明了搜索工具但响应没有执行证据的，记为「声明未执行」。'))}">
+        <div class="usage-stat-icon">⌕</div>
+        <div><div class="k">${t('联网搜索')}</div><div class="v">${formatTokens(Number(totals.webSearch) || 0)}</div>
+          <div class="s">${Number(totals.webSearchMissed) > 0
+            ? t('另有 {n} 次声明了搜索工具但未执行', { n: totals.webSearchMissed })
+            : t('响应里有搜索执行证据的请求')}</div></div>
+      </div>
     </div>
     <div class="hint" style="margin-top:8px" title="${esc(t('计费输入 = 输入 + 缓存读 + 缓存写。缓存读按站方上报计入；超过输入的那部分视为上报异常，按输入截断。'))}">${t('这里的 token 总量 = 输入 + 输出，不含缓存读/写（缓存读单列：{cached}）。站点上报的缓存读超过输入总量时视为上报异常，按输入总量截断。', { cached: formatTokens(totals.cached) })}</div>
 

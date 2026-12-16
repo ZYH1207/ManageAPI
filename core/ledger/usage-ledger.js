@@ -68,6 +68,9 @@ export function ledgerEntry(entry = {}) {
     ttftMs: entry.ttftMs ?? null,
     latencyMs: entry.latencyMs ?? null,
     usage: entry.usage || null,
+    // 联网搜索：true=响应里有执行证据；webSearchDeclared=请求声明过搜索工具
+    webSearch: entry.webSearch === true,
+    webSearchDeclared: entry.webSearchDeclared === true,
     // 换站原因要留着：这就是「为什么这条不是首选站」的答案
     failures: (entry.failures || []).map((f) => ({
       providerName: f.providerName || '',

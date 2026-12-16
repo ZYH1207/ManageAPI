@@ -61,6 +61,11 @@ function emptyRow() {
     cachedSuspicious: 0,
     // 思考 token（reasoning）：已经含在 output 里，单独存一份是为了看清「钱花在思考上了」
     reasoning: 0,
+    // 响应里出现服务端联网搜索执行证据的请求数（server_tool_use / web_search_call /
+    // groundingMetadata / url_citation 注释）——证明这条线路的搜索真的跑通了
+    webSearch: 0,
+    // 请求声明了服务端搜索工具但响应没有执行证据的请求数（被上游静默忽略）
+    webSearchMissed: 0,
     // 1 = 这一行的 input 里包含缓存（老数据）；新记录 input 是净值，不写这个字段
     inputIncludesCached: 0,
     latencySum: 0,
@@ -163,6 +168,10 @@ export async function recordUsage(entry) {
   // 这两个字段是后加的，老行没有 → 先兜底再累加
   row.cacheCreation = (row.cacheCreation || 0) + (Number(entry.cacheCreationTokens) || 0)
   row.reasoning = (row.reasoning || 0) + (Number(entry.reasoningTokens) || 0)
+  if (entry.webSearch === true) row.webSearch = (row.webSearch || 0) + 1
+  if (entry.webSearchDeclared === true && entry.webSearch !== true) {
+    row.webSearchMissed = (row.webSearchMissed || 0) + 1
+  }
   if (Number.isFinite(entry.latencyMs)) {
     row.latencySum += entry.latencyMs
     row.latencyCount += 1
@@ -244,6 +253,8 @@ function addRow(target, row) {
   // 永远是 0，花费也一直少算这一项。后加的字段一律 || 0 兜底（老行没有它们）
   target.cacheCreation += row.cacheCreation || 0
   target.reasoning = (target.reasoning || 0) + (row.reasoning || 0)
+  target.webSearch = (target.webSearch || 0) + (row.webSearch || 0)
+  target.webSearchMissed = (target.webSearchMissed || 0) + (row.webSearchMissed || 0)
   target.latencySum += row.latencySum
   target.latencyCount += row.latencyCount
   target.ttftSum += row.ttftSum

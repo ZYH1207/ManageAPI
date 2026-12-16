@@ -10,6 +10,8 @@
  * 这里不做翻译：请求体与响应字节一字不改。
  */
 
+import { geminiPayloadSearched } from './web-search.js'
+
 /** 三个动作：非流式生成 / 流式生成 / 本地估 token */
 export const GEMINI_ACTIONS = ['generateContent', 'streamGenerateContent', 'countTokens']
 
@@ -192,6 +194,7 @@ function scanLastUsageMetadata(text) {
  */
 export function createGeminiUsageCollector() {
   let usage = null
+  let searched = false
   const TAIL_MAX = 256 * 1024
   let tail = ''
   let lineBuf = ''
@@ -200,6 +203,7 @@ export function createGeminiUsageCollector() {
     if (obj && typeof obj === 'object' && obj.usageMetadata && typeof obj.usageMetadata === 'object') {
       usage = obj.usageMetadata
     }
+    if (geminiPayloadSearched(obj)) searched = true
   }
   const consumeLine = (line) => {
     const trimmed = line.trim()
@@ -234,7 +238,12 @@ export function createGeminiUsageCollector() {
         const meta = scanLastUsageMetadata(tail)
         if (meta) usage = meta
       }
+      if (!searched && tail.includes('"groundingMetadata"')) searched = true
       return usage
+    },
+    /** 响应里有没有 google_search 的 groundingMetadata 执行证据 */
+    searchUsed() {
+      return searched
     },
   }
 }
