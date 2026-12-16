@@ -231,6 +231,17 @@ try {
     check('但普通工具调用仍然算通过', cap(r, 'chat', 'tools')?.status === 'pass', cap(r, 'chat', 'tools')?.status)
   }
 
+  console.log('\n形态：no-web-search（端点都通、普通工具正常，但服务端联网搜索被忽略）')
+  await setMode('no-web-search')
+  {
+    const r = await runOnce({ mode: 'full' })
+    check('chat web_search 判红', cap(r, 'chat', 'web_search')?.status === 'fail', cap(r, 'chat', 'web_search')?.detail)
+    check('responses web_search 判红', cap(r, 'responses', 'web_search')?.status === 'fail', cap(r, 'responses', 'web_search')?.detail)
+    check('anthropic web_search 判红', cap(r, 'anthropic', 'web_search')?.status === 'fail', cap(r, 'anthropic', 'web_search')?.detail)
+    check('gemini web_search 判红', cap(r, 'gemini', 'web_search')?.status === 'fail', cap(r, 'gemini', 'web_search')?.detail)
+    check('普通函数工具不受牵连', cap(r, 'anthropic', 'tools')?.status === 'pass' && cap(r, 'chat', 'tools')?.status === 'pass')
+  }
+
   console.log('\n形态：no-vision（读不出图）')
   await setMode('no-vision')
   {

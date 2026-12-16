@@ -727,6 +727,28 @@ const JSON_SCHEMA_GEMINI = {
 const WEATHER_RESPONSES_STRICT = { ...WEATHER_RESPONSES_TOOL, strict: true }
 
 const CHAT_TESTS = {
+  async web_search(ctx) {
+    // Chat 没有通行的服务端搜索字段，只有 OpenAI 风格的 web_search_options；
+    // 判定看响应里是否带 citations（message.annotations 的 url_citation）或搜索来源，
+    // 光有一句模型回答不算（被忽略时模型也会照常回话）。
+    const result = await ctx.json('chat', {
+      model: ctx.model,
+      messages: [{ role: 'user', content: '请联网搜索「OpenAI 官网」，只回复搜到的官网标题或网址，不要凭记忆回答。' }],
+      web_search_options: {},
+      max_tokens: TOOL_BUDGET,
+    })
+    if (!result.ok) return httpFailure(result)
+    const message = result.payload?.choices?.[0]?.message || {}
+    const annotations = Array.isArray(message.annotations) ? message.annotations : []
+    const hasCitation = annotations.some((a) => a && (a.type === 'url_citation' || a.url_citation))
+    const hasSearchResults = Array.isArray(message.search_results) || Array.isArray(result.payload?.search_results)
+    if (hasCitation || hasSearchResults) {
+      return pass('返回了带 url_citation 注释的联网结果', { annotations: annotations.length })
+    }
+    const answer = (result.payload?.choices?.[0]?.message?.content || '').slice(0, 60)
+    return fail(`web_search_options 被忽略（响应里没有 citations / 搜索结果）：${answer || '空回答'}`, { text: answer })
+  },
+
   async stream_sse(ctx) {
     const result = await ctx.stream('chat', {
       model: ctx.model,
@@ -1052,6 +1074,28 @@ const CHAT_TESTS = {
 // ------------------------------------------------------------- Responses 能力
 
 const RESPONSES_TESTS = {
+  async web_search(ctx) {
+    // Responses 的内建联网搜索：tools 里给 {"type":"web_search"}（不是函数工具，
+    // 没有 name/parameters）。真执行了才会有 web_search_call 输出项或带引用注释的正文。
+    const result = await ctx.json('responses', {
+      model: ctx.model,
+      tools: [{ type: 'web_search' }],
+      input: '请用 web_search 工具搜索「OpenAI 官网」，只回复搜到的官网标题或网址，不要凭记忆回答。',
+      max_output_tokens: TOOL_BUDGET,
+    })
+    if (!result.ok) return httpFailure(result)
+    const output = Array.isArray(result.payload?.output) ? result.payload.output : []
+    const call = output.some((item) => item?.type === 'web_search_call')
+    const annotations = output.some(
+      (item) => Array.isArray(item?.content) && item.content.some((c) => Array.isArray(c?.annotations) && c.annotations.length > 0),
+    )
+    if (call || annotations) {
+      return pass(`返回了 ${call ? 'web_search_call' : '带引用的结果'}（内置 web_search 已执行）`, { call, annotations })
+    }
+    const text = textOfPayload(result.payload)
+    return fail(`没有 web_search_call 或引用（web_search 内置工具未被执行）：${text ? text.slice(0, 60) : '空回答'}`, { text })
+  },
+
   async instructions(ctx) {
     const result = await ctx.json('responses', {
       model: ctx.model,
@@ -1328,6 +1372,28 @@ const RESPONSES_TESTS = {
 // ------------------------------------------------------------- Anthropic 能力
 
 const ANTHROPIC_TESTS = {
+  async web_search(ctx) {
+    // Claude Code 的 WebSearch：Anthropic 服务端工具（type=web_search_20250305，
+    // 没有 input_schema）。真执行时响应应有 server_tool_use + web_search_tool_result；
+    // 上游只是把请求转给 Chat 的，会忽略这个工具，模型只会说自己没有搜索工具。
+    const result = await ctx.json('anthropic', {
+      model: ctx.model,
+      max_tokens: TOOL_BUDGET,
+      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1 }],
+      messages: [{ role: 'user', content: '请用 web_search 工具搜索「OpenAI 官网」，只回复搜到的官网标题或网址，不要凭记忆回答。' }],
+    })
+    if (!result.ok) return httpFailure(result)
+    const content = Array.isArray(result.payload?.content) ? result.payload.content : []
+    const serverUse = content.some((block) => block?.type === 'server_tool_use' && block?.name === 'web_search')
+    const resultBlock = content.find((block) => block?.type === 'web_search_tool_result')
+    const resultOk = Boolean(resultBlock) && !(resultBlock.content && !Array.isArray(resultBlock.content) && resultBlock.content.type === 'web_search_tool_result_error')
+    if (serverUse && resultOk) {
+      return pass('返回了 server_tool_use + web_search_tool_result（服务端搜索已执行）', { blocks: content.map((b) => b?.type) })
+    }
+    const text = textOfPayload(result.payload)
+    return fail(`服务端搜索未执行：没有 server_tool_use / web_search_tool_result（模型回答：${text ? text.slice(0, 50) : '空'}）`, { types: content.map((b) => b?.type), text })
+  },
+
   async tools(ctx) {
     const result = await ctx.json('anthropic', {
       model: ctx.model,
@@ -1580,6 +1646,26 @@ const ANTHROPIC_TESTS = {
 // -------------------------------------------------------------- Gemini 能力
 
 const GEMINI_TESTS = {
+  async web_search(ctx) {
+    // Gemini 的联网搜索是 tools 里给 { google_search: {} }，真执行时响应带 groundingMetadata
+    const result = await ctx.json('gemini', {
+      contents: [{ role: 'user', parts: [{ text: '请联网搜索「OpenAI 官网」，只回复搜到的官网标题或网址，不要凭记忆回答。' }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: { maxOutputTokens: TOOL_BUDGET },
+    })
+    if (!result.ok) return httpFailure(result)
+    const meta = result.payload?.candidates?.[0]?.groundingMetadata
+    const ok = Boolean(
+      meta &&
+        ((Array.isArray(meta.groundingChunks) && meta.groundingChunks.length > 0) ||
+          (Array.isArray(meta.webSearchQueries) && meta.webSearchQueries.length > 0) ||
+          (Array.isArray(meta.groundingSupports) && meta.groundingSupports.length > 0)),
+    )
+    if (ok) return pass('返回 groundingMetadata（google_search 已执行）', { webSearchQueries: meta.webSearchQueries || [], chunks: meta.groundingChunks?.length || 0 })
+    const text = geminiText(result.payload)
+    return fail(`没有 groundingMetadata（google_search 未被接受/未执行）：${text ? text.slice(0, 60) : '空回答'}`, { text })
+  },
+
   async basic(ctx) {
     const result = await ctx.json('gemini', {
       contents: [{ role: 'user', parts: [{ text: '只回复两个字母：OK' }] }],
