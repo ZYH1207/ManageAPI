@@ -8,13 +8,15 @@
  *   上不吐任何字节，客户端直接挂到超时；同一个 offer 走 /messages 立刻有回应。
  *
  * 判定顺序（前者覆盖后者）：
- *   1. offer 上的显式标记 `upstreamProtocol`：'chat' | 'anthropic'
+ *   1. offer 上的显式标记 `upstreamProtocol`：'chat' | 'anthropic' | 'responses' | 'gemini'
  *      —— 供给级开关，用户在后台点一下就能钉死，不猜。
  *   2. 学到的结果（settings.upstreamProtocols，键 = providerId::group::模型名）
  *      —— 上一次真实请求失败后自动记下来的「这条路走不通 / 走这条能通」。
- *   3. 模型名像 Anthropic 系（claude / anthropic）且该分组从来没成功过 chat
- *      —— 这条不能默认，见 shouldTryNativeAnthropic 的注释。
- *   4. 都没有 → 'chat'（保持改造前的行为，不动绝大多数站）。
+ *   3. 客户端协议兜底：responses → 'responses'；gemini（纯透传入口）→ 'gemini'；
+ *      其余 → 'chat'。
+ *
+ * gemini 只会由「客户端说 Gemini」的请求走到（纯透传，不做方言翻译）：
+ * 上游协议是 chat/anthropic/responses 的供给在 Gemini 入口按「不适用」跳过。
  *
  * 判定的唯一约束：**只影响「往上游打哪个路径」，不影响路由、评分、计费**。
  * 所以本文件是纯函数 + 一个轻量的设置读写，不碰任何派活逻辑。
@@ -38,6 +40,9 @@ export function upstreamPathFor(protocol) {
   return '/chat/completions'
 }
 
+/** 允许的上游协议取值（offer 显式标记与学习表共用这一份） */
+export const UPSTREAM_PROTOCOLS = ['chat', 'anthropic', 'responses', 'gemini']
+
 /**
  * 判定一条供给该走哪个上游协议。
  *
@@ -52,7 +57,7 @@ export function resolveUpstreamProtocol(candidate, settings, { clientProtocol = 
 
   // 1) 供给级显式标记：用户在后台钉死的，最高优先级
   const explicit = String(offer.upstreamProtocol || '').trim()
-  if (explicit === 'anthropic' || explicit === 'chat' || explicit === 'responses') {
+  if (UPSTREAM_PROTOCOLS.includes(explicit)) {
     return { protocol: explicit, source: 'offer', reason: `该供给显式指定 ${explicit}` }
   }
 
@@ -61,7 +66,7 @@ export function resolveUpstreamProtocol(candidate, settings, { clientProtocol = 
   const key = protocolKey({ providerId: provider.id, group: offer.group || credential.group, model })
   const learned = settings?.upstreamProtocols && key ? settings.upstreamProtocols[key] : null
   const learnedMode = learned && typeof learned === 'object' ? String(learned.mode || '') : ''
-  if (learnedMode === 'anthropic' || learnedMode === 'chat' || learnedMode === 'responses') {
+  if (UPSTREAM_PROTOCOLS.includes(learnedMode)) {
     return {
       protocol: learnedMode,
       source: 'learned',
@@ -79,13 +84,15 @@ export function resolveUpstreamProtocol(candidate, settings, { clientProtocol = 
   //    绝大多数中转站的 Claude 也只在 /chat/completions 上提供服务（它们内部再翻），
   //    一刀切会把这些站全部打挂 —— 那是比现状更大的破坏。
   //    真正需要原生的站由 1）/2）两条路解决：用户显式标记，或失败后自动学习。
-  const fallback = clientProtocol === 'responses' ? 'responses' : 'chat'
+  const fallback = clientProtocol === 'responses' ? 'responses' : clientProtocol === 'gemini' ? 'gemini' : 'chat'
   return {
     protocol: fallback,
     source: 'default',
     reason: fallback === 'responses'
       ? 'Responses 客户端继续走 /responses'
-      : '默认走 /chat/completions（绝大多数中转站只有这条路）',
+      : fallback === 'gemini'
+        ? 'Gemini 客户端走 Gemini 上游透传（/v1beta/models/...）'
+        : '默认走 /chat/completions（绝大多数中转站只有这条路）',
   }
 }
 
@@ -114,7 +121,7 @@ export function learnUpstreamProtocol(db, { providerId, group, model, mode, note
     db.settings.upstreamProtocols = {}
   }
   db.settings.upstreamProtocols[key] = {
-    mode: mode === 'anthropic' ? 'anthropic' : 'chat',
+    mode: UPSTREAM_PROTOCOLS.includes(mode) ? mode : 'chat',
     note: String(note || '').slice(0, 200),
     at: new Date().toISOString(),
   }

@@ -58,7 +58,25 @@ import {
 } from '../core/gateway/wire.js'
 // Anthropic Messages 适配：客户端说 Anthropic，上游基本只会 Chat，出入口各翻一次。
 // 只在这一层翻译，路由 / 评分 / 计费 / 空回合守卫全部照旧吃 Chat 形状
-import { anthropicToChat, attachAnthropicSink } from '../core/gateway/anthropic-wire.js'
+import { anthropicToChat, attachAnthropicSink, anthropicErrorBody } from '../core/gateway/anthropic-wire.js'
+// Anthropic Messages 原生协议纯透传：/v1/messages → 原生 /messages 上游，请求形体/响应字节不改，
+// 只旁路读 usage 记账（以前这一格走「翻成 Chat 再翻回 Anthropic」的两次翻译）
+import {
+  ANTHROPIC_MESSAGES_PATH,
+  buildAnthropicUpstreamBody,
+  createAnthropicUsageCollector,
+} from '../core/gateway/anthropic-passthrough.js'
+// Gemini 原生协议纯透传：入口 /v1beta/models/{model}:action → 上游协议为 gemini 的站，
+// 请求体与响应字节一字不改，只旁路解析 usageMetadata 记账（不做方言翻译）
+import {
+  parseGeminiModelPath,
+  geminiUpstreamUrl,
+  geminiUsageToChat,
+  createGeminiUsageCollector,
+  geminiErrorPayload,
+  geminiModelsResponse,
+  estimateGeminiTokens,
+} from '../core/gateway/gemini-passthrough.js'
 import {
   anthropicMessageToChat, anthropicUpstreamToChatStream, chatToAnthropicRequest,
   looksLikeAnthropicMessage,
@@ -336,7 +354,7 @@ async function readUpstreamText(upstreamRes, { touch = null } = {}) {
   }
 }
 
-async function readBody(req, { maxBytes = MAX_BODY } = {}) {
+async function readBodyWithRaw(req, { maxBytes = MAX_BODY } = {}) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
@@ -348,14 +366,34 @@ async function readBody(req, { maxBytes = MAX_BODY } = {}) {
     }
     chunks.push(chunk)
   }
-  if (chunks.length === 0) return {}
-  const text = Buffer.concat(chunks).toString('utf8')
-  if (!text.trim()) return {}
+  const raw = Buffer.concat(chunks)
+  const text = raw.toString('utf8')
+  if (!text.trim()) return { value: {}, raw }
   try {
-    return JSON.parse(text)
+    return { value: JSON.parse(text), raw }
   } catch {
     throw new HttpError(400, '请求体不是合法 JSON')
   }
+}
+
+async function readBody(req, { maxBytes = MAX_BODY } = {}) {
+  const { value } = await readBodyWithRaw(req, { maxBytes })
+  return value
+}
+
+/** 读原始请求体（Buffer）：Gemini 纯透传要原样转发字节，不能先 JSON 再序列化回去。 */
+async function readRawBody(req, { maxBytes = MAX_BODY } = {}) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > maxBytes) {
+      req.resume()
+      throw new HttpError(413, '请求体过大')
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
 }
 
 /** 统一入口：探针 + 真实流量 + 时效。三处调用都用这一份，避免口径漂移。 */
@@ -5447,8 +5485,8 @@ route('PATCH', /^\/api\/offers\/([\w-]+)$/, async (ctx) => {
     // 这是给「自动学习猜错了」留的出口 —— 没有它，判错一次就再也回不来。
     if (b.upstreamProtocol !== undefined) {
       const mode = String(b.upstreamProtocol || 'auto').trim()
-      if (!['auto', 'chat', 'anthropic', 'responses'].includes(mode)) {
-        throw new HttpError(400, '上游协议只能是 auto / chat / anthropic / responses')
+      if (!['auto', 'chat', 'anthropic', 'responses', 'gemini'].includes(mode)) {
+        throw new HttpError(400, '上游协议只能是 auto / chat / anthropic / responses / gemini')
       }
       if (mode === 'auto') {
         delete offer.upstreamProtocol
@@ -7399,6 +7437,8 @@ function authorizeGateway(req, db) {
   const bearer = header.replace(/^Bearer\s+/i, '').trim()
   let token = bearer
   if (!token) token = String(req.headers['x-api-key'] || '').trim()
+  // Gemini 系客户端（@google/genai 等）用 x-goog-api-key 头；官方 SDK 只认这个
+  if (!token) token = String(req.headers['x-goog-api-key'] || '').trim()
   if (!token) {
     try {
       const query = new URL(req.url, 'http://127.0.0.1').searchParams
@@ -7414,7 +7454,8 @@ function authorizeGateway(req, db) {
       ok: false,
       status: 401,
       message: '[客户端→网关] 没带 Key：请在 Authorization 头里写 Bearer <网关 Key>，' +
-        'Anthropic 系客户端（Claude Code / Anthropic SDK）也可以写在 x-api-key 头里。' +
+        'Anthropic 系客户端（Claude Code / Anthropic SDK）也可以写在 x-api-key 头里，' +
+        'Gemini 系客户端（Gemini SDK / CLI）用 x-goog-api-key 头或 ?key=。' +
         '网关 Key 在 面板 → 网关 里，和中转站的 Key 不是同一个。',
     }
   }
@@ -8501,6 +8542,609 @@ function gatewayRequestMeta(req, body) {
   return { endpoint: endpoint || null, clientIp: clientIp || null, reasoningEffort: reasoningEffortOf(body) }
 }
 
+/** Gemini 形状的错误响应（Google SDK 认 error.status 枚举名，不能给 OpenAI 形状）。 */
+function geminiError(res, status, message) {
+  return json(res, status, geminiErrorPayload(status, message))
+}
+
+/**
+ * Gemini 原生协议纯透传。
+ *
+ * 链路：客户端（Gemini SDK / Gemini CLI）说 /v1beta/models/{model}:generateContent
+ * → 网关鉴权 + 选站（与 chat 入口同一套路由/评分/准入/兜底阶梯）
+ * → 原样把请求体发给「上游协议 = gemini」的候选站（只把路径里的模型名换成上游真实名）
+ * → 把上游响应字节原样写回客户端；只旁路解析 usageMetadata 用于记账。
+ *
+ * 不做任何方言翻译：请求体一字不改、响应一字不改。上游是 Chat 的站这里跳过
+ * （若以后要做 Gemini ↔ Chat 翻译，是另一条转换链路，不在这个函数里）。
+ */
+async function handleGeminiPassthrough(req, res, db, keyRecord, { isFreeEntry = false, route, url }) {
+  const { model: requestedModel, action, stream } = route
+  const altSse = Boolean(url && url.searchParams.get('alt') === 'sse')
+  const rawBuf = await readRawBody(req, { maxBytes: MAX_GATEWAY_BODY })
+  let body = null
+  try {
+    body = JSON.parse(rawBuf.toString('utf8'))
+  } catch {
+    body = null
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return geminiError(res, 400, '请求体必须是 JSON 对象')
+  }
+  if (action === 'countTokens') {
+    // 本地估：不花上游 Token；响应形状 { totalTokens }
+    return json(res, 200, { totalTokens: estimateGeminiTokens(body) })
+  }
+  if (!Array.isArray(body.contents) || body.contents.length === 0) {
+    return geminiError(res, 400, 'contents 必须是非空数组')
+  }
+
+  const parsed = resolvePool({ pathname: '', model: requestedModel })
+  const isFree = isFreeEntry || parsed.isFree
+  const model = parsed.model
+  if (keyRecord?.monthlyTokenLimit) {
+    const used = await tokensUsedByKey(keyRecord.id, localMonthStart())
+    if (used >= keyRecord.monthlyTokenLimit) {
+      return geminiError(res, 429, 'Key「' + keyRecord.name + '」本月已用 ' + used + ' token，达到上限 ' + keyRecord.monthlyTokenLimit)
+    }
+  }
+
+  const benchmarks = await bench.readBenchmarks()
+  const scores = scoresFor(db)
+  const split = splitOffers(inv.routeableOffers(db), benchmarks)
+  if (inv.gatewayKeyManualActive(keyRecord)) {
+    const allowedOffers = isFree
+      ? []
+      : inv.gatewayOffersForKey(
+          split.paid,
+          keyRecord.modelAccess,
+          pricing.rankByModel(split.paid, db.settings, benchmarks).ranked.map((group) => group.modelKey),
+          db.settings.modelAliases,
+        )
+    const allowedModels = new Set(listPublicModels({ offers: allowedOffers, scores, settings: db.settings }).map((m) => m.id))
+    if (!allowedModels.has(inv.modelIdentityKey(requestedModel, db.settings.modelAliases))) {
+      return geminiError(res, 403, 'Key「' + keyRecord.name + '」未开放模型 ' + requestedModel)
+    }
+  }
+
+  // 钉住站点（x-manageapi-pin-provider 头，与 chat 入口同语义）：只走这一家，不回退
+  const headerPin = String(req.headers['x-manageapi-pin-provider'] || '').trim()
+  if (headerPin && !/^[A-Za-z0-9_-]{1,64}$/.test(headerPin)) {
+    return geminiError(res, 400, 'x-manageapi-pin-provider 不合法：' + headerPin.slice(0, 40))
+  }
+  if (headerPin && !(db.providers || []).some((p) => p && String(p.id) === headerPin)) {
+    return geminiError(res, 400, 'x-manageapi-pin-provider 指向的站点不存在：' + headerPin)
+  }
+
+  const routeTarget = isFree
+    ? null
+    : routingTargetOf(db.settings.routeGroups, normalizeAutoRoute(db.settings.autoRoute), db.settings)
+  const manualOrder = inv.manualOrderOf(db, model)
+  const isFaulted = faultMatcher(db.failover)
+  ensureDetours(db)
+  const detours = activeDetours(db)
+  const pick = (offers) =>
+    selectCandidates({
+      offers,
+      providers: db.providers,
+      credentials: db.credentials,
+      scores,
+      benchmarks,
+      settings: db.settings,
+      model,
+      order: manualOrder,
+      isFaulted,
+      detours,
+    })
+
+  let pool = isFree ? 'free' : 'paid'
+  let candidates
+  if (isFree) {
+    const freeRows = rankFreePool({
+      offers: split.free,
+      scores,
+      benchmarks,
+      depletedProviderIds: new Set(db.providers.filter(inv.balanceDepleted).map((p) => p.id)),
+      crossPane: db.settings.freeCrossPane || 'remaining',
+    })
+    candidates = pick(freeRows.filter((row) => !row.gate).map((row) => row.offer))
+    if (candidates.length === 0) return geminiError(res, 402, '免费池里的 ' + model + ' 现在没有可用供给')
+  } else {
+    candidates = pick(split.paid)
+    if (candidates.length === 0) {
+      return geminiError(res, 404, '[网关→中转站] 网关里没有可用的 ' + model + '（不是你的客户端 Key 有问题）')
+    }
+  }
+  const allCandidates = candidates
+  const maxOut = Number(body?.generationConfig?.maxOutputTokens ?? body?.generation_config?.max_output_tokens) || null
+  const routeCtx = buildRoutingContext(db, { maxTokens: maxOut })
+  const orderRank =
+    Array.isArray(manualOrder) && manualOrder.length > 0
+      ? new Map(manualOrder.map((id, index) => [String(id), index]))
+      : null
+  const pinnedOfferId = inv.pinnedOfferIdOf(db, model)
+  const decision = decideRoute(candidates, routeCtx, {
+    tried: new Set(),
+    maxPerTier: 4,
+    orderRank,
+    decisionMode: routeTarget?.decisionMode || db.settings.decisionMode,
+    pinnedOfferId,
+  })
+  candidates = decision.chain
+  if (candidates.length === 0) {
+    const failure = admissionFailure(allCandidates, { model, maxTtftMs: Number(db.settings.maxTtftMs) || 0 })
+    return geminiError(res, failure.status || 503, failure.message || failure.detail || '没有可用供给')
+  }
+  candidates = applyPinnedChoice(candidates, pinnedOfferId).candidates
+  candidates = applyLockFailover(candidates, {
+    mode: db.settings?.lockFailover,
+    pinnedOfferId,
+    routeGroups: db.settings?.routeGroups,
+    autoRoute: db.settings?.autoRoute,
+    settings: db.settings,
+  }).chain
+  if (headerPin) {
+    candidates = candidates.filter((c) => c && c.provider && String(c.provider.id) === headerPin)
+    if (candidates.length === 0) return geminiError(res, 503, '钉住的站点 ' + headerPin + ' 没有可用供给')
+  }
+  // 纯透传只接受上游协议为 gemini 的候选；显式/学习标成 chat/anthropic/responses 的跳过
+  const eligible = []
+  for (const candidate of candidates) {
+    const upstream = resolveUpstreamProtocol(candidate, db.settings, { clientProtocol: 'gemini' })
+    if (upstream.protocol === 'gemini') eligible.push(candidate)
+  }
+  if (eligible.length === 0) {
+    return geminiError(
+      res,
+      400,
+      '模型 ' + model + ' 的候选供给上游协议都不是 gemini（纯透传只支持 Gemini 上游；上游是 OpenAI Chat 的站暂不翻译）',
+    )
+  }
+
+  const requestMeta = gatewayRequestMeta(req, body)
+  pushActivity({
+    phase: 'recv',
+    client: keyRecord?.name || 'unknown',
+    keyId: keyRecord?.id || null,
+    model: requestedModel,
+    pool,
+    stream: Boolean(stream),
+    protocol: 'gemini',
+  })
+  if (res.__maTrack) {
+    res.__maTrack.update({
+      phase: 'dispatching',
+      providerId: eligible[0]?.provider?.id ?? null,
+      providerName: eligible[0]?.provider?.name ?? null,
+      group: eligible[0]?.offer?.group ?? null,
+      model,
+      stream: Boolean(stream),
+    })
+  }
+
+  const clientAbort = new AbortController()
+  res.on('close', () => {
+    if (!res.writableFinished) clientAbort.abort()
+  })
+  const started = Date.now()
+  const failures = []
+  let lastError = ''
+
+  for (let index = 0; index < eligible.length; index += 1) {
+    const candidate = eligible[index]
+    if (clientAbort.signal.aborted) return
+    const offer = candidate.offer
+    const provider = candidate.provider
+    const upstreamModel = offer.upstreamName || offer.modelKey
+    const offerId = offer.id
+    const attemptStarted = Date.now()
+    pushActivity({
+      phase: 'attempt',
+      attempt: index + 1,
+      tries: index + 1,
+      model: upstreamModel,
+      provider: provider.name,
+      providerId: provider.id,
+      offerId,
+      pool,
+    })
+    const apiKey = await inv.revealSecret(candidate.credential.id)
+    if (!apiKey) {
+      const msg = 'Key 解密失败'
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: 0 })
+      continue
+    }
+    const targetUrl = geminiUpstreamUrl(provider.baseUrl, upstreamModel, action, { altSse })
+    const controller = new AbortController()
+    const onClientAbort = () => {
+      if (!controller.signal.aborted) controller.abort()
+    }
+    if (clientAbort.signal.aborted) onClientAbort()
+    else clientAbort.signal.addEventListener('abort', onClientAbort, { once: true })
+    let idleTimer = null
+    let timedOut = false
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, STREAM_IDLE_MS)
+      idleTimer.unref?.()
+    }
+    const cleanup = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = null
+      clientAbort.signal.removeEventListener('abort', onClientAbort)
+    }
+    armIdle()
+    let upstreamRes = null
+    try {
+      upstreamRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: stream && altSse ? 'text/event-stream' : 'application/json',
+          'x-goog-api-key': apiKey,
+          Authorization: 'Bearer ' + apiKey,
+        },
+        body: rawBuf,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      cleanup()
+      const cause = error?.cause?.code || error?.code || error?.message || 'unknown'
+      const msg = timedOut
+        ? '上游 ' + Math.round(STREAM_IDLE_MS / 1000) + ' 秒无响应（超时）'
+        : '连接失败（' + cause + '）：' + targetUrl
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      pushActivity({ phase: 'fail', attempt: index + 1, tries: index + 1, provider: provider.name, providerId: provider.id, offerId, pool, error: msg })
+      continue
+    }
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text().catch(() => '')
+      cleanup()
+      const msg = 'HTTP ' + upstreamRes.status + ' ' + errText.slice(0, 500)
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      pushActivity({ phase: 'fail', attempt: index + 1, tries: index + 1, provider: provider.name, providerId: provider.id, offerId, pool, error: msg })
+      continue
+    }
+    // 上游 2xx：从这里开始提交给客户端；流式之后出错只能收尾，不能再换站
+    const upstreamType = upstreamRes.headers.get('content-type')
+    res.writeHead(200, {
+      'Content-Type': upstreamType || (stream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8'),
+      'Cache-Control': 'no-cache',
+      'X-ManageAPI-Provider': encodeURIComponent(provider.name),
+      'X-ManageAPI-Model': encodeURIComponent(upstreamModel),
+      'X-ManageAPI-Attempts': String(index + 1),
+      'X-ManageAPI-Pool': pool,
+    })
+    const collector = createGeminiUsageCollector()
+    let streamError = null
+    let firstByteAt = null
+    try {
+      if (stream && upstreamRes.body) {
+        const reader = upstreamRes.body.getReader()
+        const decoder = new TextDecoder()
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          armIdle()
+          if (firstByteAt === null) firstByteAt = Date.now()
+          if (value && value.length) {
+            const chunk = Buffer.from(value)
+            res.write(chunk)
+            collector.feed(decoder.decode(chunk, { stream: true }))
+          }
+        }
+        collector.feed(decoder.decode())
+      } else {
+        const buf = Buffer.from(await upstreamRes.arrayBuffer())
+        if (firstByteAt === null) firstByteAt = Date.now()
+        collector.feed(buf.toString('utf8'))
+        res.end(buf)
+      }
+    } catch (error) {
+      streamError = timedOut ? '上游流中断：空闲超时' : '上游流中断：' + (error?.message || String(error))
+    } finally {
+      cleanup()
+    }
+    if (!res.writableEnded) res.end()
+    const latencyMs = Date.now() - started
+    const ttftMs = firstByteAt ? firstByteAt - started : null
+    const chatUsage = geminiUsageToChat(collector.finish())
+    const numbers = usageNumbers(chatUsage)
+    const clientAborted = clientAbort.signal.aborted
+    const outcome = clientAborted ? OUTCOME.CLIENT_ABORTED : streamError ? OUTCOME.STREAM_BROKEN : OUTCOME.OK
+    queueRouting({
+      model,
+      pool,
+      ...requestMeta,
+      keyId: keyRecord?.id ?? null,
+      keyName: keyRecord?.name ?? null,
+      chosenOfferId: offerId,
+      offerId,
+      billingMode: offer.priceUnit === 'per_call' ? 'per_call' : 'token',
+      chosenProviderId: offer.providerId,
+      chosenProviderName: provider.name,
+      upstreamModel,
+      chosenGroup: offer.group || '',
+      lastResort: Boolean(candidate.lastResort),
+      attempts: index + 1,
+      outcome,
+      clientAborted,
+      streamError,
+      latencyMs,
+      ttftMs,
+      protocol: 'gemini',
+      stream: Boolean(stream),
+      usage: chatUsage || null,
+      candidates: explain(allCandidates),
+      failures,
+    })
+    await recordUsage({
+      keyId: keyRecord?.id ?? '-',
+      providerId: offer.providerId,
+      group: offer.group || '',
+      model: offer.modelKey || upstreamModel,
+      inputTokens: numbers?.input,
+      outputTokens: numbers?.output,
+      cachedTokens: numbers?.cached,
+      cacheCreationTokens: numbers?.cacheCreation,
+      reasoningTokens: numbers?.reasoning,
+      latencyMs,
+      ttftMs,
+      ok: outcome === OUTCOME.OK ? true : outcome === OUTCOME.CLIENT_ABORTED ? 'client-aborted' : false,
+    })
+    if (!clientAborted) {
+      bufferTraffic(offerId, outcome === OUTCOME.OK, streamError || null, null, provider.id, { modelKey: offer.modelKey, latencyMs })
+    }
+    pushActivity({
+      phase: streamError ? 'fail' : 'ok',
+      attempt: index + 1,
+      tries: index + 1,
+      provider: provider.name,
+      providerId: provider.id,
+      offerId,
+      pool,
+      ms: Date.now() - attemptStarted,
+      error: streamError || null,
+    })
+    return
+  }
+
+  // 所有可透传候选都失败：合并成一条 Gemini 错误交还给客户端
+  pushActivity({ phase: 'fail', model, error: lastError || '全部候选失败' })
+  const detail = failures.map((f) => f.provider + ': ' + f.error).join('；') || lastError
+  return geminiError(res, 502, '[网关→中转站] 全部供给失败：' + detail.slice(0, 600))
+}
+
+/**
+ * Anthropic Messages 原生协议纯透传（客户端 /v1/messages → 上游原生 /messages）。
+ *
+ * 与 Gemini 透传同一套路：路由/准入/兜底由 handleChatCompletions 先算好，
+ * 这里只按候选链依次把原始 Anthropic 请求（只把 model 换成上游真实名）发到
+ * 上游 /messages，把响应字节原样写回；旁路解析 usage 记账。
+ * handleChatCompletions 已经装过 anthropic 出口 sink——这里置
+ * res.__anthropicPassthrough，让 sink 的 writeHead/write/end 直接走原生实现，
+ * 不再把返回的 Anthropic 事件翻成 Chat 再翻回来。
+ */
+async function forwardAnthropicNativePassthrough({
+  req, res, db, keyRecord, chain, allCandidates, model, pool, rawAnthropicBody, stream, requestMeta,
+}) {
+  res.__anthropicPassthrough = true
+  const clientVersion = String(req.headers['anthropic-version'] || '').trim()
+  const clientBeta = String(req.headers['anthropic-beta'] || '').trim()
+  const clientAbort = new AbortController()
+  res.on('close', () => {
+    if (!res.writableFinished) clientAbort.abort()
+  })
+  const started = Date.now()
+  const failures = []
+  let lastError = ''
+
+  for (let index = 0; index < chain.length; index += 1) {
+    const candidate = chain[index]
+    if (clientAbort.signal.aborted) return
+    const offer = candidate.offer
+    const provider = candidate.provider
+    const upstreamModel = offer.upstreamName || offer.modelKey
+    const offerId = offer.id
+    const attemptStarted = Date.now()
+    pushActivity({
+      phase: 'attempt',
+      attempt: index + 1,
+      tries: index + 1,
+      model: upstreamModel,
+      provider: provider.name,
+      providerId: provider.id,
+      offerId,
+      pool,
+    })
+    const apiKey = await inv.revealSecret(candidate.credential.id)
+    if (!apiKey) {
+      const msg = 'Key 解密失败'
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: 0 })
+      continue
+    }
+    const targetUrl = String(provider.baseUrl || '').replace(/\/+$/, '') + ANTHROPIC_MESSAGES_PATH
+    const bodyText = buildAnthropicUpstreamBody(rawAnthropicBody, upstreamModel)
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: stream ? 'text/event-stream' : 'application/json',
+      'x-api-key': apiKey,
+      Authorization: 'Bearer ' + apiKey,
+      'anthropic-version': clientVersion || '2023-06-01',
+    }
+    if (clientBeta) headers['anthropic-beta'] = clientBeta
+    const controller = new AbortController()
+    const onClientAbort = () => {
+      if (!controller.signal.aborted) controller.abort()
+    }
+    if (clientAbort.signal.aborted) onClientAbort()
+    else clientAbort.signal.addEventListener('abort', onClientAbort, { once: true })
+    let idleTimer = null
+    let timedOut = false
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, STREAM_IDLE_MS)
+      idleTimer.unref?.()
+    }
+    const cleanup = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = null
+      clientAbort.signal.removeEventListener('abort', onClientAbort)
+    }
+    armIdle()
+    let upstreamRes = null
+    try {
+      upstreamRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers,
+        body: bodyText,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      cleanup()
+      const cause = error?.cause?.code || error?.code || error?.message || 'unknown'
+      const msg = timedOut
+        ? '上游 ' + Math.round(STREAM_IDLE_MS / 1000) + ' 秒无响应（超时）'
+        : '连接失败（' + cause + '）：' + targetUrl
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      pushActivity({ phase: 'fail', attempt: index + 1, tries: index + 1, provider: provider.name, providerId: provider.id, offerId, pool, error: msg })
+      continue
+    }
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text().catch(() => '')
+      cleanup()
+      const msg = 'HTTP ' + upstreamRes.status + ' ' + errText.slice(0, 500)
+      failures.push({ offerId, provider: provider.name, error: msg })
+      lastError = msg
+      bufferTraffic(offerId, false, msg, null, provider.id, { modelKey: offer.modelKey, latencyMs: Date.now() - attemptStarted })
+      pushActivity({ phase: 'fail', attempt: index + 1, tries: index + 1, provider: provider.name, providerId: provider.id, offerId, pool, error: msg })
+      continue
+    }
+    const upstreamType = upstreamRes.headers.get('content-type')
+    res.writeHead(200, {
+      'Content-Type': upstreamType || (stream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8'),
+      'Cache-Control': 'no-cache',
+      'X-ManageAPI-Provider': encodeURIComponent(provider.name),
+      'X-ManageAPI-Model': encodeURIComponent(upstreamModel),
+      'X-ManageAPI-Attempts': String(index + 1),
+      'X-ManageAPI-Pool': pool,
+    })
+    const collector = createAnthropicUsageCollector()
+    let streamError = null
+    let firstByteAt = null
+    try {
+      if (stream && upstreamRes.body) {
+        const reader = upstreamRes.body.getReader()
+        const decoder = new TextDecoder()
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          armIdle()
+          if (firstByteAt === null) firstByteAt = Date.now()
+          if (value && value.length) {
+            const chunk = Buffer.from(value)
+            res.write(chunk)
+            collector.feed(decoder.decode(chunk, { stream: true }))
+          }
+        }
+        collector.feed(decoder.decode())
+      } else {
+        const buf = Buffer.from(await upstreamRes.arrayBuffer())
+        if (firstByteAt === null) firstByteAt = Date.now()
+        collector.feed(buf.toString('utf8'))
+        res.end(buf)
+      }
+    } catch (error) {
+      streamError = timedOut ? '上游流中断：空闲超时' : '上游流中断：' + (error?.message || String(error))
+    } finally {
+      cleanup()
+    }
+    if (!res.writableEnded) res.end()
+    const latencyMs = Date.now() - started
+    const ttftMs = firstByteAt ? firstByteAt - started : null
+    const rawUsage = collector.finish()
+    const numbers = usageNumbers(rawUsage)
+    const clientAborted = clientAbort.signal.aborted
+    const outcome = clientAborted ? OUTCOME.CLIENT_ABORTED : streamError ? OUTCOME.STREAM_BROKEN : OUTCOME.OK
+    queueRouting({
+      model,
+      pool,
+      ...requestMeta,
+      keyId: keyRecord?.id ?? null,
+      keyName: keyRecord?.name ?? null,
+      chosenOfferId: offerId,
+      offerId,
+      billingMode: offer.priceUnit === 'per_call' ? 'per_call' : 'token',
+      chosenProviderId: offer.providerId,
+      chosenProviderName: provider.name,
+      upstreamModel,
+      chosenGroup: offer.group || '',
+      lastResort: Boolean(candidate.lastResort),
+      attempts: index + 1,
+      outcome,
+      clientAborted,
+      streamError,
+      latencyMs,
+      ttftMs,
+      protocol: 'anthropic',
+      stream: Boolean(stream),
+      usage: rawUsage || null,
+      candidates: explain(allCandidates),
+      failures,
+    })
+    await recordUsage({
+      keyId: keyRecord?.id ?? '-',
+      providerId: offer.providerId,
+      group: offer.group || '',
+      model: offer.modelKey || upstreamModel,
+      inputTokens: numbers?.input,
+      outputTokens: numbers?.output,
+      cachedTokens: numbers?.cached,
+      cacheCreationTokens: numbers?.cacheCreation,
+      reasoningTokens: numbers?.reasoning,
+      latencyMs,
+      ttftMs,
+      ok: outcome === OUTCOME.OK ? true : outcome === OUTCOME.CLIENT_ABORTED ? 'client-aborted' : false,
+    })
+    if (!clientAborted) {
+      bufferTraffic(offerId, outcome === OUTCOME.OK, streamError || null, null, provider.id, { modelKey: offer.modelKey, latencyMs })
+    }
+    pushActivity({
+      phase: streamError ? 'fail' : 'ok',
+      attempt: index + 1,
+      tries: index + 1,
+      provider: provider.name,
+      providerId: provider.id,
+      offerId,
+      pool,
+      ms: Date.now() - attemptStarted,
+      error: streamError || null,
+    })
+    return
+  }
+
+  pushActivity({ phase: 'fail', model, error: lastError || '全部候选失败' })
+  const detail = failures.map((f) => f.provider + ': ' + f.error).join('；') || lastError
+  res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(anthropicErrorBody(502, '[网关→中转站] 全部供给失败：' + detail.slice(0, 600), 'api_error'))
+}
+
 async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = false, protocol = 'chat') {
   // Anthropic 入口：客户端发来的是 /v1/messages 的形状（system 顶层、content 块数组、
   // tool_use/tool_result），而路由、评分、计费、空回合守卫、工具调用本地重建全都只认
@@ -8515,7 +9159,10 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
     // 客户端（Anthropic SDK）才认得出 error.type，而不是拿一个 OpenAI 形状的报错
     anthropicSink = attachAnthropicSink(res)
   }
-  let body = await readBody(req, { maxBytes: MAX_GATEWAY_BODY })
+  const rawInput = await readBodyWithRaw(req, { maxBytes: MAX_GATEWAY_BODY })
+  let body = rawInput.value
+  // 原始请求体（翻译前）：Anthropic 原生透传要用它只改 model 就原样发出
+  const rawOriginalBody = rawInput.value
   const requestMeta = gatewayRequestMeta(req, body)
 
   // 「模型 × 站点」的模型名后缀：静态配置块里的条目是 `<真实模型名>:<站点短码>`。
@@ -9049,6 +9696,31 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
             `${pinnedOfferId ? ` · 勾选 ${pinnedOfferId}` : ''}${state?.text ? ` · ${state.text}` : ''}`,
         )
       }
+    }
+  }
+
+  // Anthropic 客户端 + 链首供给的上游协议是原生 anthropic（/messages）：
+  // 走纯透传（请求体只改 model、响应字节原样回），不再「翻成 Chat 再翻回 Anthropic」。
+  // 链首不是 anthropic 上游时保持原来的翻译路径不变；透传分支只尝试链里的
+  // anthropic 上游候选（chat 上游需要翻译，不在纯透传里混用）。
+  if (protocol === 'anthropic' && rawOriginalBody && typeof rawOriginalBody === 'object') {
+    const upstreamProtocolOf = (c) =>
+      resolveUpstreamProtocol(c, db.settings, { clientProtocol: 'anthropic' }).protocol
+    if (candidates.length > 0 && upstreamProtocolOf(candidates[0]) === 'anthropic') {
+      const nativeChain = candidates.filter((c) => upstreamProtocolOf(c) === 'anthropic')
+      return forwardAnthropicNativePassthrough({
+        req,
+        res,
+        db,
+        keyRecord,
+        chain: nativeChain,
+        allCandidates,
+        model,
+        pool,
+        rawAnthropicBody: rawOriginalBody,
+        stream: rawOriginalBody.stream === true,
+        requestMeta,
+      })
     }
   }
 
@@ -9934,6 +10606,34 @@ async function handleProxy(req, res, url) {
     })
   }
 
+  // Gemini 原生协议纯透传：/v1beta/models 列表 + /v1beta/models/{model}:action。
+  // 入口与 chat/responses/anthropic 三条分开，是因为 Gemini 把模型名和动作写在路径里。
+  if (pathname === '/v1beta/models') {
+    const scores = scoresFor(db)
+    const benchmarks = await bench.readBenchmarks()
+    const split = splitOffers(inv.routeableOffers(db), benchmarks)
+    let offersOut = split.paid
+    if (inv.gatewayKeyManualActive(auth.keyRecord)) {
+      offersOut = inv.gatewayOffersForKey(
+        split.paid,
+        auth.keyRecord.modelAccess,
+        pricing.rankByModel(split.paid, db.settings, benchmarks).ranked.map((group) => group.modelKey),
+        db.settings.modelAliases,
+      )
+    }
+    const paidModels = listPublicModels({ offers: offersOut, scores, settings: db.settings, providers: db.providers })
+    return json(res, 200, geminiModelsResponse(paidModels))
+  }
+  const geminiRoute = parseGeminiModelPath(pathname)
+  if (geminiRoute) {
+    if (geminiRoute.error) return json(res, 400, geminiErrorPayload(400, geminiRoute.error))
+    res.__maTrack = trackActive(
+      { protocol: 'gemini', keyName: auth?.keyRecord?.name ?? null, phase: 'routing' },
+      res,
+    )
+    return handleGeminiPassthrough(req, res, db, auth.keyRecord, { isFreeEntry, route: geminiRoute, url })
+  }
+
   // 三种协议的路径都在这里落地。协议只影响「往上游打哪个路径」和
   // 「怎么解析回来的东西」，路由、评分、计费、免费池这一整套完全不看协议。
   // anthropic 额外多一步出入口翻译（见 core/gateway/anthropic-wire.js）。
@@ -9971,7 +10671,7 @@ async function handleProxy(req, res, url) {
   return openaiError(
     res,
     404,
-    `暂不支持 ${pathname}，目前只代理 /v1/chat/completions、/v1/responses、/v1/messages 与 /v1/models`,
+    `暂不支持 ${pathname}，目前只代理 /v1/chat/completions、/v1/responses、/v1/messages、/v1beta/models/{model}:generateContent|streamGenerateContent 与 /v1/models`,
   )
 }
 
@@ -10087,6 +10787,8 @@ export function isGatewayPath(pathname) {
   return (
     pathname === '/v1' ||
     pathname.startsWith('/v1/') ||
+    pathname === '/v1beta' ||
+    pathname.startsWith('/v1beta/') ||
     pathname === FREE_BASE_PATH ||
     pathname.startsWith(`${FREE_BASE_PATH}/`)
   )
