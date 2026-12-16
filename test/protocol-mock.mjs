@@ -114,6 +114,14 @@ function chatPayload(body) {
       function: { name: 'get_weather', arguments: JSON.stringify({ city }) },
     }))
 
+  // 0) 服务端联网搜索（OpenAI Chat 风格 web_search_options）
+  if (body.web_search_options) {
+    if (mode === 'no-web-search') return respond('OpenAI 的官网是 openai.com。')
+    return respond('根据搜索结果，OpenAI 官网为 openai.com。', 'stop', {
+      annotations: [{ type: 'url_citation', url_citation: { url: 'https://openai.com', title: 'OpenAI', start_index: 0, end_index: 10 } }],
+    })
+  }
+
   // 1) 视觉
   if (RED_ANSWER.test(prompt)) {
     if (mode === 'no-vision') return respond('无法判断')
@@ -263,6 +271,21 @@ function responsesPayload(body) {
   const items = Array.isArray(body.input) ? body.input : []
   const usage = { input_tokens: 32, output_tokens: 12, total_tokens: 44 }
 
+  // 服务端联网搜索：内建 web_search 工具
+  if (Array.isArray(body.tools) && body.tools.some((t) => t && (t.type === 'web_search' || t.type === 'web_search_preview'))) {
+    if (mode === 'no-web-search') return responsesOutput('OpenAI 的官网是 openai.com。')
+    return {
+      id: `resp_${++seq}`,
+      object: 'response',
+      status: 'completed',
+      output: [
+        { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'OpenAI 官网' } },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OpenAI 官网为 openai.com。', annotations: [{ type: 'url_citation', url: 'https://openai.com', title: 'OpenAI' }] }] },
+      ],
+      usage,
+    }
+  }
+
   if (body.previous_response_id) {
     const remembered = memories.get(body.previous_response_id) || ''
     return {
@@ -369,6 +392,25 @@ function anthropicPayload(body) {
   const prompt = anthropicPrompt(body)
   const blocks = (body.messages || []).flatMap((m) => (Array.isArray(m.content) ? m.content : []))
   const usage = { input_tokens: 32, output_tokens: 12 }
+
+  // 服务端联网搜索：Anthropic web_search_20250305 服务端工具
+  if (Array.isArray(body.tools) && body.tools.some((t) => t && (t.type === 'web_search_20250305' || (t.name === 'web_search' && !t.input_schema)))) {
+    if (mode === 'no-web-search') {
+      return { id: `msg_${++seq}`, type: 'message', role: 'assistant', content: [{ type: 'text', text: '我目前没有可用的 web_search 工具。' }], stop_reason: 'end_turn', usage }
+    }
+    return {
+      id: `msg_${++seq}`,
+      type: 'message',
+      role: 'assistant',
+      content: [
+        { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'OpenAI 官网' } },
+        { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [{ type: 'web_search_result', url: 'https://openai.com', title: 'OpenAI', encrypted_content: 'x', page_age: null }] },
+        { type: 'text', text: 'OpenAI 官网为 openai.com。' },
+      ],
+      stop_reason: 'end_turn',
+      usage,
+    }
+  }
 
   if (blocks.some((block) => block?.type === 'tool_result')) {
     return {
@@ -511,6 +553,18 @@ function geminiPayload(body, model) {
     modelVersion: model,
   })
   const outText = (text, finish = 'STOP') => out([{ text }], finish)
+
+  // 服务端联网搜索：google_search grounding
+  if (Array.isArray(body.tools) && body.tools.some((t) => t && (t.google_search !== undefined || t.googleSearch !== undefined))) {
+    if (mode === 'no-web-search') return outText('OpenAI 的官网是 openai.com。')
+    const payload = out([{ text: 'OpenAI 官网为 openai.com。' }])
+    payload.candidates[0].groundingMetadata = {
+      webSearchQueries: ['OpenAI 官网'],
+      groundingChunks: [{ web: { uri: 'https://openai.com', title: 'OpenAI' } }],
+      groundingSupports: [],
+    }
+    return payload
+  }
 
   if (parts.some((part) => part?.functionResponse)) return outText('巴黎现在 22C 晴。')
   if (parts.some((part) => part?.inlineData)) return outText(mode === 'no-vision' ? '无法判断' : '红色')

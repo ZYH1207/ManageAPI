@@ -30,6 +30,7 @@ export const PROTOCOLS = {
       { id: 'stream_sse', name: '流式 SSE', key: true, desc: 'stream=true 时按 choices[].delta 分块返回，并以 finish_reason / [DONE] 收尾', impact: '回答要整段生成完才出现，长回答像卡死；agent 界面看不到实时进度。' },
       { id: 'system_prompt', name: '系统提示 system', key: true, desc: 'role:"system" 的消息被模型采纳', impact: '模型看不到角色设定与规则，指令遵循全乱，等于把 agent 的人格和安全边界丢了。' },
       { id: 'tools', name: '函数调用 tools', key: true, desc: '接受 tools 定义，返回 tool_calls（name + 合法 JSON arguments）', impact: '模型不能读写文件、跑命令，只能陪聊 —— agent 直接退化成聊天机器人。' },
+      { id: 'web_search', name: '服务端联网搜索', desc: '带 web_search_options 请求时返回带 citations（url_citation 注释）或搜索结果的结果', impact: 'Chat 端内建联网搜索不可用：请求照常 200，但模型不会真的搜，只会凭记忆答。' },
       { id: 'tool_result', name: '工具结果回放', key: true, desc: 'role:"tool" + tool_call_id 能把工具结果交回模型', impact: '工具调用链断在第二轮：模型看不到结果，会反复重调同一工具直到上下文烧完。' },
       { id: 'max_tokens', name: 'max_tokens 截断信号', key: true, desc: '额度用完时 finish_reason=length', impact: '不知道回答被砍断，补丁写一半会被当成写完去应用，改坏文件。' },
       { id: 'usage', name: 'usage 计量', desc: '返回 prompt_tokens / completion_tokens', impact: '无法核算花费，网关的计费、余额告警、预算拦截全部失真。' },
@@ -55,6 +56,7 @@ export const PROTOCOLS = {
     capabilities: [
       { id: 'instructions', name: 'instructions 顶层指令', key: true, desc: '顶层 instructions 被模型采纳', impact: 'Codex 的人格、沙箱规则、AGENTS.md 全在这个字段；丢了模型等于裸奔。' },
       { id: 'tools_function', name: '函数调用', key: true, desc: '扁平 tools 定义返回 function_call item', impact: 'Codex 无法执行命令和改文件。' },
+      { id: 'web_search', name: '服务端联网搜索', desc: 'tools 里 type=web_search 时返回 web_search_call 或带 url_citation 引用的结果', impact: 'Codex 的 web_search 静默失效：请求 200，但模型不会搜，只回答「没有搜索工具」。' },
       { id: 'tool_result', name: '工具结果回放', key: true, desc: 'function_call_output 按 call_id 接得上', impact: '工具循环断掉，模型看不到执行结果，反复重试同一步。' },
       { id: 'previous_response_id', name: '跨请求接续', key: true, desc: 'previous_response_id 能继承上一轮上下文', impact: '每轮只看到最后一句，失忆；工具轮还会因 call_id 找不到而 400 或静默丢弃。' },
       { id: 'incomplete', name: 'incomplete 截断状态', key: true, desc: '额度用完返回 status=incomplete + reason', impact: '静默截断：上层以为写完了，实际补丁只写了一半。' },
@@ -79,6 +81,7 @@ export const PROTOCOLS = {
     note: 'Claude Code 与 Anthropic SDK 用的协议；中转站通常也做一层翻译。',
     capabilities: [
       { id: 'tools', name: '工具 tool_use', key: true, desc: 'input_schema 工具返回 tool_use 块', impact: 'Claude Code 无法读写文件、执行命令。' },
+      { id: 'web_search', name: '服务端联网搜索', desc: 'tools 里 web_search_20250305 返回 server_tool_use + web_search_tool_result 块', impact: 'Claude Code 的 WebSearch 静默失效：上游忽略服务端工具，模型会说自己没有 web_search 工具。' },
       { id: 'tool_result', name: '工具结果回放', key: true, desc: 'tool_result 块能把结果交回模型', impact: '工具循环断在第二轮，模型看不到结果。' },
       { id: 'system_param', name: 'system 系统参数', key: true, desc: '顶层 system 被模型采纳', impact: '角色设定和规则全丢，指令遵循崩坏。' },
       { id: 'sse_events', name: '原生 SSE 事件', key: true, desc: 'message_start → content_block_delta → message_stop', impact: '流式客户端等不到事件，界面卡住或报协议错。' },
@@ -103,6 +106,7 @@ export const PROTOCOLS = {
     note: 'Google 原生协议；中转站常把它映射到 Chat，高级参数容易丢。',
     capabilities: [
       { id: 'function_call', name: '函数调用 functionCall', key: true, desc: 'functionDeclarations 返回 functionCall part', impact: 'Gemini 客户端无法调用工具。' },
+      { id: 'web_search', name: '服务端联网搜索', desc: 'tools 里 google_search 时返回 groundingMetadata（webSearchQueries / groundingChunks）', impact: 'Gemini 的内建联网搜索失效：返回照常，但没有 grounding 来源。' },
       { id: 'function_response', name: '函数结果回放', key: true, desc: 'functionResponse 能把结果交回模型', impact: '工具循环断掉。' },
       { id: 'system_instruction', name: 'systemInstruction', key: true, desc: 'systemInstruction 被模型采纳', impact: '角色设定丢失。' },
       { id: 'sse_stream', name: '流式 alt=sse', key: true, desc: 'streamGenerateContent?alt=sse 逐块返回', impact: '只能等整段返回。' },
