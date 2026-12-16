@@ -1163,9 +1163,11 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(cssNow.includes('.ga-dot'), '别名小圆点样式在')
 
   // 入口：站点卡分组胶囊双击即可改名
-  ok(app.includes('data-rename-group='), '站点卡的分组胶囊带改名标记')
-  ok(app.includes("document.addEventListener('dblclick'") && app.includes('void renameGroup(providerId, group)'),
-    '双击分组胶囊进入改名（单击仍是看清单，不冲突）')
+  ok(app.includes('data-act="rename-group"'), '站点卡的分组胶囊带改名铅笔')
+  ok(app.includes("document.addEventListener('dblclick'") && app.includes('beginInlineGroupRename(chip, providerId, group)'),
+    '双击分组胶囊进入内联改名（单击仍是看清单，不冲突）')
+  ok(app.includes('function beginInlineGroupRename(') && app.includes("input.className = 'ga-input'"),
+    '内联改名：chip 就地变输入框，Enter / 失焦保存，Esc 取消')
   ok(!app.includes("data-rename-group") || !/data-col="group"[^>]*data-rename-group/.test(app),
     '决策页行内的 chip 上没有改名入口（那儿太挤）')
   ok(/focusout[\s\S]{0,1100}?saveGroupAlias\(providerId, group, next, \{ allowClear: false \}\)/.test(app),

@@ -5062,14 +5062,16 @@ body.prov-dragging .drop-zone { display: flex; }
    判定见 core/pricing/peak-basis.js。纯展示，不参与排序/有效成本/准入。
    用 sup 而不是绝对定位：它天然贴在数字右上角，行高不变、不会把结论优先档的一行撑成两行。 */
 .base-chip {
-  font-size: 9.5px;
-  line-height: 1;
+  /* 原来是 9.5px + 上标 + 边框，缩到看不清（用户截图里只剩一个红块，像乱码）。
+     基准价口径（峰/谷）有用，但得读得出来：放到数字右侧当普通小字，不叠上标。 */
+  font-size: 11px;
+  line-height: 1.2;
   font-weight: 600;
-  margin-left: 1px;
-  padding: 0 2px;
-  border: 1px solid currentColor;
+  margin-left: 3px;
+  padding: 0 3px;
+  border: none;
   border-radius: 3px;
-  vertical-align: super;
+  vertical-align: baseline;
   white-space: nowrap;
   cursor: help;
 }
@@ -5478,3 +5480,33 @@ body.prov-dragging .drop-zone { display: flex; }
 }
 .gw-key-mode.ghost-active { color: var(--accent); border-style: dashed; border-color: var(--accent-mid); }
 .gw-key-mode.ghost-active:not(.active) { background: transparent; opacity: 0.85; }
+
+/* ── 分组改名（2026-12-07）：铅笔只在 hover 出现，不占位、不撑高行；内联输入沿用 chip 字号 ── */
+.ga-editable { position: relative; }
+.ga-edit {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  display: none;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.ga-editable:hover .ga-edit,
+.ga-edit:focus { display: inline-block; }
+.ga-input {
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}

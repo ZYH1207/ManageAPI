@@ -237,6 +237,11 @@ function hitPattern(key) {
 // key 一律是「空白已归一化」的中文原文。用户填的数据（分组名、模型名）不要放进来。
 
 const EN = {
+  '改这个分组的显示名（只改显示，内部仍用原名）': 'Rename this group for display only (internals keep the original name)',
+  '点开看这个分组里的模型；点铅笔改名': 'Click to open this group; use the pencil to rename',
+  '原名：{name} · 点开看这个分组里的模型；点铅笔改名': 'Original: {name} · click to open this group; pencil to rename',
+  '原名：{name}': 'Original: {name}',
+  '已改名（原名 {name}）': 'Renamed (original: {name})',
   // ---- 文案清扫（2026-12-07）：正文压短，细节移到 title
   '原名：{name} · 点开看这个分组里的模型；双击可改名': 'Original: {name} · click to open this group; double-click to rename',
   '点开看这个分组里的模型；双击可改名': 'Click to open this group; double-click to rename',

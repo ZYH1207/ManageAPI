@@ -88,6 +88,7 @@ const GWLOG_COLS = [
   ['outcome', '结果'],
 ]
 let hiddenCols = (() => {
+  // 没存过就用默认（明细档的「分组」默认收起）；存过就完全按用户的选择来，不覆盖
   try {
     const raw = JSON.parse(localStorage.getItem(COLS_STORE_KEY) || '{}')
     const base = typeof raw === 'object' && raw ? raw : {}
@@ -745,16 +746,6 @@ function groupChipOf(providerId, groupName) {
   if (chips.size === 1) return [...chips][0]
   return 'vchip-mixed'
 }
-
-/**
- * 分组别名：只影响**显示**，内部键一律继续用原始 group。
- *
- * 站点报上来的分组名是站方起的（「国模-007 p哥 dsv4.1」这种），改不了；
- * 用户可以给它起个自己的名字。别名存 settings.groupAliases，键是 `${providerId}::${原分组名}`。
- *
- * 铁律：判档、决策打分、版本判定、expose rules、Key 分组选择**必须继续用原始 group**，
- * 别名只许出现在给人看的文案里。拿别名当 key 会在改名后把所有历史数据对不上。
- */
 function groupAliasOf(providerId, group) {
   if (!group) return ''
   const map = state.settings?.groupAliases || {}
@@ -776,7 +767,11 @@ function groupChipHtml(providerId, group, opts = {}) {
   const cls = opts.pool === 'free' ? 'vchip-free' : groupChipOf(providerId, group)
   const extra = opts.extraClass ? ` ${opts.extraClass}` : ''
   const mark = alias ? '<i class="ga-dot" title="' + esc(t('已改名（原名 {name}）', { name: group })) + '"></i>' : ''
-  return `<span class="badge ${cls}${extra}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}>${esc(label || t('默认'))}${mark}</span>`
+  // 铅笔只在 hover 出现（CSS 控制），点了就地改成输入框；不占位、不撑高行
+  const pencil = opts.editable && group
+    ? `<button type="button" class="ga-edit" data-act="rename-group" data-provider="${esc(providerId)}" data-group="${esc(group)}" title="${esc(t('改这个分组的显示名（只改显示，内部仍用原名）'))}">✎</button>`
+    : ''
+  return `<span class="badge ${cls}${extra}${opts.editable ? ' ga-editable' : ''}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}><span class="ga-name">${esc(label || t('默认'))}</span>${mark}${pencil}</span>`
 }
 
 /** 保存分组显示名；站点卡双击、弹窗标题就地编辑都走这一条口径。 */
@@ -814,6 +809,34 @@ async function renameGroup(providerId, group) {
   await saveGroupAlias(providerId, group, input)
 }
 
+
+/** 内联改名：chip 上的名字就地换成输入框，Enter / 失焦保存，Esc 取消；不动行高。 */
+function beginInlineGroupRename(chipEl, providerId, group) {
+  if (!chipEl || !providerId || !group) return
+  if (chipEl.querySelector('.ga-input')) return
+  const label = chipEl.querySelector('.ga-name') || chipEl
+  const input = document.createElement('input')
+  input.className = 'ga-input'
+  input.value = groupAliasOf(providerId, group) || ''
+  input.placeholder = group
+  input.size = Math.max(6, (input.value || group).length)
+  let done = false
+  const finish = async (save) => {
+    if (done) return
+    done = true
+    const next = input.value
+    input.replaceWith(label)
+    if (save) await saveGroupAlias(providerId, group, next)
+  }
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void finish(true) }
+    else if (event.key === 'Escape') { event.preventDefault(); void finish(false) }
+  })
+  input.addEventListener('blur', () => { void finish(true) })
+  label.replaceWith(input)
+  input.focus()
+  input.select()
+}
 /**
  * 模型行的币种下拉 + 手选标记。
  *
@@ -3559,16 +3582,16 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       // 胶囊本身就是入口：点开弹出这个分组的模型清单。
       // 用 span + role 而不是 button，是因为里面还要嵌一个「删分组」按钮（button 不能套 button），
       // 点删除键时 closest('[data-act]') 命中的是里面的按钮，不会误开弹窗。
-      const alias = g ? groupAliasOf(p.id, g) : ''
-      return `<span class="group-chip ${st.chipClass || ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" data-rename-group="${esc(g)}" title="${esc(
+      const chipAlias = g ? groupAliasOf(p.id, g) : ''
+      return `<span class="group-chip ${st.chipClass || ''}${g ? ' ga-editable' : ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="${esc(
         g
-          ? alias
-            ? t('原名：{name} · 点开看这个分组里的模型；双击可改名', { name: g })
-            : t('点开看这个分组里的模型；双击可改名')
+          ? chipAlias
+            ? t('原名：{name} · 点开看这个分组里的模型；点铅笔改名', { name: g })
+            : t('点开看这个分组里的模型；点铅笔改名')
           : t('点开看这个分组里的模型'),
-      )}">${g ? esc(alias || g) : t('未指定')}${alias ? '<i class="ga-dot"></i>' : ''}${tag}${
+      )}"><span class="ga-name">${g ? esc(chipAlias || g) : t('未指定')}</span>${chipAlias ? '<i class="ga-dot"></i>' : ''}${tag}${
         g
-          ? `<button class="chip-x" data-act="del-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="删掉这个分组（Key 保留，可重新导入）">${icon('trash')}</button>`
+          ? `<button type="button" class="ga-edit" data-act="rename-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="${esc(t('改这个分组的显示名（只改显示，内部仍用原名）'))}">✎</button><button class="chip-x" data-act="del-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="删掉这个分组（Key 保留，可重新导入）">${icon('trash')}</button>`
           : ''
       }</span>`
     }
@@ -3582,7 +3605,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       const { uniform, mixed, siteRatio, custom } = st
       return `
         <div class="keyrow" data-group-ratio="${esc(groupName)}">
-          <span>${groupName ? esc(groupAliasOf(p.id, groupName) || groupName) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
+          <span>${groupName ? groupChipHtml(p.id, groupName, { editable: true }) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
           <button class="ghost tiny gs-count" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(groupName)}" title="${esc(
             t('点开看这个分组里的模型'),
           )}">${st.count} 个模型</button>
@@ -7570,18 +7593,17 @@ function renderDecision() {
       //   未核对  = 没有账单数据 → 无从校验，但标价仍然是网关扣费的依据
       const priceCheckBadge = (() => {
         const hasLedger = candidate.priceSource === 'ledger'
-        if (!hasLedger) {
-          return `<span class="badge" style="opacity:.55" title="${esc(t('没有该供给的账单数据，无法核对标价；价格仍以站点标价为准'))}">${t('未核对')}</span>`
-        }
+        // 「未核对」几乎每条都挂，零信息量（要核价去「数据比价」页）——不再显示
+        if (!hasLedger) return ''
         const diff = candidate.verifyDiffPct
         const thin = candidate.ledgerThin
         const tok = formatTokens(candidate.ledgerTokens || 0)
         const days = candidate.ledgerDays || 0
-        if (diff == null) {
-          return `<span class="badge" style="opacity:.55" title="${esc(t('账单样本不足以核对标价（{tok} token / {days} 天）', { tok, days }))}">${t('未核对')}</span>`
-        }
+        // 样本不足同样只是「没核对」，不再占位
+        if (diff == null) return ''
         if (Math.abs(diff) <= 5) {
-          return `<span class="badge ok" title="${esc(t('标价与站点账单一致（偏差 {d}%，{tok} token / {days} 天）', { d: diff, tok, days }))}">${t('已核对')}</span>`
+          // 「已核对」也删：用户要的是每格一个数。核对结论保留在悬停里（价格数字本身带 title）
+          return ''
         }
         // 偏差正好是汇率倍数 → 几乎必然是基准价币种标错（RUSD/CNY 混淆），
         // 这比「价格不符」更具体也更可修，所以优先报这个。
@@ -7803,10 +7825,8 @@ function renderDecision() {
           <span class="model mono">${esc(shownName)}</span>${flashVersionChipHtml(decision.flashVersion, { providerId: decision.chosenProviderId, modelKey: decision.modelKey, group: decision.chosenGroup })}
           ${variants.length > 1 ? `<span class="badge" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
           <span class="spread">${decision.chosenProviderName
-            ? `当前选 ${esc(decision.chosenProviderName)}${
-                decision.chosenGroup
-                  ? ` ${groupChipHtml(decision.chosenProviderId, decision.chosenGroup)}`
-                  : ''
+            ? `${esc(decision.chosenProviderName)}${
+                decision.chosenGroup ? ` ${groupChipHtml(decision.chosenProviderId, decision.chosenGroup)}` : ''
               }`
             : '没有可用供给'}</span>
           ${pinnedWarnChip(decision)}
@@ -16458,16 +16478,26 @@ async function persistDecisionOrder(modelKey, order) {
   }
 }
 
-// 双击站点卡上的分组胶囊 = 给它改名（留空 = 回到站点原名）。
-// 单击仍然是「点开看这个分组里的模型」，两个动作不冲突。
-document.addEventListener('dblclick', (event) => {
-  const chip = event.target.closest?.('[data-rename-group]')
-  if (!chip) return
+// 铅笔：就地改名（内联输入框，Enter / 失焦保存，Esc 取消）。三个入口共用这一条。
+document.addEventListener('click', (event) => {
+  const pencil = event.target.closest?.('[data-act="rename-group"]')
+  if (!pencil) return
   event.preventDefault()
   event.stopPropagation()
+  const chip = pencil.closest('.badge, .group-chip') || pencil.parentElement
+  beginInlineGroupRename(chip, pencil.dataset.provider || '', pencil.dataset.group || '')
+}, true)
+
+// 双击站点卡上的分组胶囊也能改名（和铅笔走同一套内联编辑）
+document.addEventListener('dblclick', (event) => {
+  const chip = event.target.closest?.('.group-chip[data-group]')
+  if (!chip) return
   const providerId = chip.dataset.provider || ''
-  const group = chip.dataset.renameGroup || ''
-  if (providerId && group) void renameGroup(providerId, group)
+  const group = chip.dataset.group || ''
+  if (!providerId || !group) return
+  event.preventDefault()
+  event.stopPropagation()
+  beginInlineGroupRename(chip, providerId, group)
 }, true)
 
 // 分组弹窗顶部的名字可就地编辑：点一下光标落在文字里，点框外自动保存，Esc 取消。
