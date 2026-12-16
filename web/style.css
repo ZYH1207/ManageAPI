@@ -2044,10 +2044,10 @@ tbody tr.cheapest:hover { background: var(--row-cheapest-hover); }
 tr.dec-row { cursor: grab; user-select: none; }
 tr.dec-row.dragging { opacity: .5; cursor: grabbing; }
 body.row-dragging { user-select: none; cursor: grabbing; }
-.dec-grip-cell { width: 30px; padding-right: 0 !important; }
-.dec-grip { display: inline-flex; color: var(--faint); }
-.dec-grip svg { width: 14px; height: 14px; }
-tr.dec-row:hover .dec-grip { color: var(--muted); }
+/* 顺序拖动：没有独立手柄，按住行首那个序号就能拖（pointerdown 挂在 tr 上，见 app.js） */
+tr.dec-row .dec-no { cursor: grab; user-select: none; }
+body.row-dragging, body.row-dragging tr.dec-row .dec-no { cursor: grabbing; }
+.dec-no-th { width: 30px; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td input { width: 74px; padding: 3px 7px; font-size: 12px; }
 td input.ratio { width: 64px; }
@@ -2090,6 +2090,25 @@ td input.ratio { width: 64px; }
    颜色只用「意义色」（绿=正常、黄=要注意），不做彩虹 */
 .stat { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .stat-main { min-width: 0; }
+/* 卡片里的档位切换：卡片只有 ~166px 宽，默认 flex 会让按钮缩到比文字还窄，
+   「近7天」被折成「近7 / 天」两行。这里禁止收缩、禁止折行，靠 7px 内边距塞进一行。 */
+.stat .seg.seg-tiny {
+  margin-top: 7px;
+}
+.stat .seg.seg-tiny button {
+  padding: 2px 7px;
+  font-size: 12px;
+  min-width: 0;
+  flex: none;
+  white-space: nowrap;
+}
+/* 卡片底部小字允许换行（全局 .sub 是 nowrap），最多三行 */
+.stat .sub {
+  font-size: 12px; color: var(--faint); margin-top: 4px; line-height: 1.3;
+  white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .stat-icon {
   flex: none;
   width: 34px; height: 34px;
@@ -4560,7 +4579,6 @@ body.prov-dragging .drop-zone { display: flex; }
 .colmenu-pop[hidden] { display: none; }
 
 /* ---- 隐藏列：表格容器挂 hide-col-<键>，th/td 带 data-col=<键> ---- */
-.hide-col-group [data-col='group'] { display: none; }
 .hide-col-price [data-col='price'] { display: none; }
 .hide-col-quality [data-col='quality'] { display: none; }
 .hide-col-effective [data-col='effective'] { display: none; }
@@ -5127,3 +5145,96 @@ body.prov-dragging .drop-zone { display: flex; }
 .pb-compare-table th.num, .pb-compare-table td.num { text-align: right; }
 .pb-compare-table tr.pb-cmp-base { background: color-mix(in srgb, var(--ok, #2a7) 7%, transparent); font-weight: 600; }
 .pb-cmp-delta { color: var(--muted); font-size: 12px; }
+
+/* --------------------------------------------------------------- 概览榜单 */
+.board-card {
+  margin: 16px 0 4px;
+  padding: 14px 16px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.board-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.board-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.board-tab {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 5px 11px; border: 1px solid transparent; border-radius: 999px;
+  background: transparent; color: var(--muted);
+  font-size: var(--fs-3); font-family: inherit; cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.board-tab:hover { background: var(--hover); color: var(--text); }
+.board-tab.is-active {
+  background: var(--accent-soft); border-color: var(--accent-mid);
+  color: var(--accent); font-weight: 600;
+}
+.board-window { margin-left: auto; flex-shrink: 0; }
+.board-note {
+  margin: 9px 0 4px; font-size: var(--fs-2); color: var(--muted); line-height: 1.5;
+}
+.board-list { display: flex; flex-direction: column; }
+.board-row {
+  display: grid;
+  grid-template-columns: 24px minmax(60px, 1fr) 92px auto minmax(0, 1.7fr);
+  align-items: center; gap: 10px;
+  padding: 7px 6px; border-radius: 8px; cursor: pointer;
+}
+.board-row:hover { background: var(--hover); }
+.board-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-rank {
+  text-align: center; font-size: var(--fs-2); font-weight: 700;
+  color: var(--faint); font-variant-numeric: tabular-nums;
+}
+.board-rank--1 {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; margin: 0 auto;
+  border-radius: 6px; background: var(--accent); color: var(--bg);
+}
+.board-rank--2 { color: var(--accent); font-weight: 800; }
+.board-rank--3 { color: color-mix(in srgb, var(--accent) 62%, var(--faint)); font-weight: 800; }
+.board-name {
+  font-size: var(--fs-3); color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.board-bar { height: 6px; border-radius: 3px; background: var(--quota-track); overflow: hidden; }
+.board-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.board-main {
+  font-size: var(--fs-3); font-weight: 600; color: var(--text);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.board-sub {
+  font-size: var(--fs-2); color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.board-empty { margin: 10px 0; font-size: var(--fs-2); color: var(--faint); }
+.board-foot {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 6px;
+}
+.board-foot:not(:empty) { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--divider); }
+.board-excluded { margin: 0; font-size: var(--fs-2); color: var(--faint); line-height: 1.5; }
+.board-foot .link-btn {
+  padding: 0; border: none; background: none; cursor: pointer;
+  font-size: var(--fs-2); color: var(--accent); font-family: inherit;
+}
+.board-foot .link-btn:hover { text-decoration: underline; }
+.headline-section {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.headline-section .headline { margin: 0; }
+
+@media (max-width: 760px) {
+  .board-row { grid-template-columns: 22px minmax(0, 1fr) auto; row-gap: 2px; }
+  .board-bar { display: none; }
+  .board-sub { grid-column: 2 / -1; white-space: normal; }
+}
+

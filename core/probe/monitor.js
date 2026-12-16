@@ -575,37 +575,61 @@ function buildSiteSpendSummary(m) {
   const weekStartDate = new Date(now)
   weekStartDate.setDate(weekStartDate.getDate() - ((weekStartDate.getDay() + 6) % 7))
   const weekStart = `${weekStartDate.getFullYear()}-${pad(weekStartDate.getMonth() + 1)}-${pad(weekStartDate.getDate())}`
+  // 滚动口径：最近 7 / 30 个自然日（含今天）。概览页的档位按这个走——「近7天」
+  // 是滚动窗口，不是本周；week/month 保留给老调用方，别删。
+  const dayKeyBack = (offset) => {
+    const d = new Date(now)
+    d.setDate(d.getDate() - offset)
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  }
+  const d7Start = dayKeyBack(6)
+  const d30Start = dayKeyBack(29)
 
   const byProvider = {}
   const totals = {
     today: { actual: 0, requests: 0, providers: 0 },
     week: { actual: 0, requests: 0, providers: 0 },
     month: { actual: 0, requests: 0, providers: 0 },
+    d7: { actual: 0, requests: 0, providers: 0 },
+    d30: { actual: 0, requests: 0, providers: 0 },
   }
 
   for (const [providerId, days] of Object.entries(m.siteSpend || {})) {
     let today = 0
     let week = 0
     let month = 0
+    let d7 = 0
+    let d30 = 0
     let todayRequests = 0
+    let todayFetchedAt = null
     for (const [day, row] of Object.entries(days || {})) {
       const cost = Number(row.actualCost) || 0
       if (day === todayKey) {
         today += cost
         todayRequests += Number(row.requests) || 0
+        todayFetchedAt = row.at || null
       }
       if (day >= weekStart) week += cost
       if (day >= monthStart) month += cost
+      if (day >= d7Start) d7 += cost
+      if (day >= d30Start) d30 += cost
     }
-    byProvider[providerId] = { today, week, month, todayRequests, days: Object.keys(days || {}).length }
+    byProvider[providerId] = {
+      today, week, month, d7, d30, todayRequests, todayFetchedAt,
+      days: Object.keys(days || {}).length,
+    }
     totals.today.actual += today
     totals.today.requests += todayRequests
     totals.week.actual += week
     totals.month.actual += month
+    totals.d7.actual += d7
+    totals.d30.actual += d30
     if (Object.keys(days || {}).length > 0) {
       totals.today.providers += 1
       totals.week.providers += 1
       totals.month.providers += 1
+      totals.d7.providers += 1
+      totals.d30.providers += 1
     }
   }
 
@@ -617,6 +641,8 @@ function buildSiteSpendSummary(m) {
     today: { actual: round(totals.today.actual), requests: totals.today.requests, providers: totals.today.providers },
     week: { actual: round(totals.week.actual), providers: totals.week.providers },
     month: { actual: round(totals.month.actual), providers: totals.month.providers },
+    d7: { actual: round(totals.d7.actual), requests: totals.d7.requests, providers: totals.d7.providers },
+    d30: { actual: round(totals.d30.actual), requests: totals.d30.requests, providers: totals.d30.providers },
   }
 }
 

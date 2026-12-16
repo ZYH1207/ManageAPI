@@ -166,6 +166,7 @@ import { buildMonitorView, markAlertsRead, markAnnouncementsRead, applySnapshot 
 import { aggregateLongTerm } from '../core/ledger/offer-stats.js'
 import { readProbeSpend, clearProbeSpend, buildProbeSpendView } from '../core/probe/probe-spend.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
+import { buildLeaderboards, boardWindowSpecs } from '../core/leaderboards.js'
 import { syncProviderLedger, syncAllLedgers, buildLedgerView, BACKFILL_DAYS } from './ledger-runner.js'
 import { diffOffer, recordPriceChanges, listPriceChanges } from '../core/pricing/price-drift.js'
 import { buildStamp, injectBuildStamp } from './build-stamp.js'
@@ -491,6 +492,13 @@ async function buildState({ light = false } = {}) {
 
   const { ranked, unpriced } = pricing.rankByModel(paidOffers, db.settings, benchmarks, isTrusted)
   const summary = pricing.summarize(paidOffers, db.settings, benchmarks, isTrusted)
+  // 概览标题要像朋友版一样同时交代「在售 / 忽略」：providerCount 只数有在售付费供给的站，
+  // 速览列的是全部站点；忽略数直接复用上面分组台账里的 ignored 标记，不再写第二份判定。
+  summary.providerTotal = db.providers.length
+  summary.ignoredOfferCount = Object.values(modelsByGroup)
+    .flatMap((site) => Object.values(site))
+    .flat()
+    .filter((entry) => entry.ignored).length
 
   // 用量按模型身份键汇总：同一个模型两种写法不该在用量页拆成两行
   const usage = await usageSummary({
@@ -861,6 +869,30 @@ async function buildState({ light = false } = {}) {
     }
   })
 
+  const windowSpecs = boardWindowSpecs(new Date())
+  const usageByWindow = {}
+  for (const spec of windowSpecs) {
+    usageByWindow[spec.id] = await usageSummary({
+      days: spec.days,
+      sinceDay: spec.sinceDay,
+      resolveModel: (name) => inv.modelIdentityKey(name, db.settings?.modelAliases || {}),
+    })
+  }
+  const leaderboards = buildLeaderboards({
+    windowSpecs,
+    usageByWindow,
+    siteRanking,
+    ranked: rankedWithCache,
+    paidOffers,
+    providers: db.providers,
+    settings: db.settings,
+    benchmarks,
+    costProfile: { cacheDiscount: 0.9 },
+  })
+  const usageTodayAll = await usageSummary({ days: 1, source: 'all' })
+  const usage7All = await usageSummary({ days: 7, source: 'all' })
+  const usage30All = await usageSummary({ days: 30, source: 'all' })
+
   // 看板顶部结论：直接吃 decisions（和决策页「当前选」、网关派活同一份），
   // 档位 / 关注模型都在这里定，不在 pricing 里再从 ranked 挑一遍
   const topLine = pricing.decisionHeadline({
@@ -1118,6 +1150,13 @@ async function buildState({ light = false } = {}) {
     champion: pricing.decisionChampion({ decisions, settings: db.settings }),
     // 结论句里可点的模型下拉：本机未忽略且填了价格的模型，带可用供给数
     headlineModels,
+    leaderboards,
+    usageToday: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+    usageRanges: {
+      today: { day: usageTodayAll.days[0] || null, ...usageTodayAll.totals },
+      d7: usage7All.totals,
+      d30: usage30All.totals,
+    },
     // 站点原始走账清单：真实实付单价、台账校验差异、同模型谁真的便宜。
     // 与 ranked（挂牌 blended，不算缓存价）是两个口径，前端要分开标——
     // 混着显示会重现「GPT 看着比 DeepSeek 便宜」那个结论错误

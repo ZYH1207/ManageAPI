@@ -69,7 +69,6 @@ const HEAVY_TABS = new Set(['decision'])
 const COLS_STORE_KEY = 'manageapi.cols'
 // 各页可隐藏的列：键与 th/td 上的 data-col 一一对应，CSS 里有配套的 hide-col-<键> 规则
 const DECISION_COLS = [
-  ['group', '分组'],
   ['price', '价格'],
   ['quality', '质量'],
   ['effective', '有效成本'],
@@ -2135,6 +2134,12 @@ function headlineHtml() {
  * 一组线条图标，只给「统计卡 / 版块标题」用。
  * 为什么不引图标库：全站只需要十来个形状，内联 SVG 比多一个 200KB 的依赖划算。
  */
+function headlineSectionHtml() {
+  return `<section class="headline-section">
+    ${headlineHtml()}
+  </section>`
+}
+
 const ICONS = {
   'eye-off': '<path d="M3 3l18 18"/><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c5 0 9 4.5 9 6 0 .6-.8 1.9-2.2 3.2"/><path d="M6.2 7.6C3.9 9 3 11.2 3 12c0 1.5 4 6 9 6 1 0 1.9-.2 2.8-.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   gift: '<rect x="3" y="8" width="18" height="13" rx="1.5"/><path d="M3 12h18M12 8v13"/><path d="M12 8c-2.5 0-4-1-4-2.6A1.9 1.9 0 0 1 12 5.4a1.9 1.9 0 0 1 4-.1C16 7 14.5 8 12 8z"/>',
@@ -2180,26 +2185,16 @@ function icon(name, cls = '') {
 }
 
 function statsHtml() {
-  const s = state.summary
-  const items = [
-    ['站点', s.providerCount, '', 'servers', 'tint-muted'],
-    ['模型供给', s.offerCount, '条', 'layers', 'tint-accent'],
-    ['可横向比较', s.comparableCount, '个模型', 'columns', 'tint-muted'],
-    [
-      '最大价差',
-      s.maxSpreadPct === null ? '—' : s.maxSpreadPct,
-      s.maxSpreadPct === null ? '' : '%',
-      'trend',
-      'tint-warn',
-    ],
-  ]
+  const items = overviewCardItems()
   return `<div class="stats">${items
     .map(
-      ([k, v, unit, ic, tint]) => `
+      ([k, v, unit, ic, tint, sub, extra]) => `
     <div class="stat">
       <div class="stat-main">
         <div class="k">${k}</div>
         <div class="v">${esc(v)}${unit ? `<small>${unit}</small>` : ''}</div>
+        ${sub ? `<div class="sub">${esc(t(sub))}</div>` : ''}
+        ${extra || ''}
       </div>
       <div class="stat-icon ${tint}">${icon(ic)}</div>
     </div>`,
@@ -2207,17 +2202,726 @@ function statsHtml() {
     .join('')}</div>`
 }
 
-// 概览「需要关注」默认只露前几条：站多了以后一屏全是红点，反而看不到下面的速览
+// ---------------------------------------------------------- 概览的监控数据
+let overviewMonitor = null
+let overviewMonitorAt = 0
+let overviewLoading = false
+let overviewDays = 14
+let overviewSpendRange = 'today'
+let overviewTokenRange = 'today'
+const OVERVIEW_MONITOR_TTL = 60 * 1000
+const SERIES_SLOTS = 18
+let chartSite = 'ALL'
+
+function seriesSlotOf(providerId) {
+  const text = String(providerId || '')
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0) % SERIES_SLOTS
+}
+
+function seriesHueMap(providerIds = []) {
+  const ids = [...new Set(providerIds.filter(Boolean))].sort()
+  const used = new Set()
+  const map = new Map()
+  for (const id of ids) {
+    let slot = seriesSlotOf(id)
+    let guard = 0
+    while (used.has(slot) && guard < SERIES_SLOTS) {
+      slot = (slot + 1) % SERIES_SLOTS
+      guard += 1
+    }
+    used.add(slot)
+    map.set(id, Math.round((slot * 360) / SERIES_SLOTS))
+  }
+  return map
+}
+
+function seriesColorOf(providerId, dark = false, hueMap = null) {
+  const hue = hueMap?.get(providerId) ?? Math.round((seriesSlotOf(providerId) * 360) / SERIES_SLOTS)
+  return dark ? `hsl(${hue} 62% 66%)` : `hsl(${hue} 52% 45%)`
+}
+
+function seriesVarsOf(providerId, hueMap = null) {
+  return `--series:${seriesColorOf(providerId, false, hueMap)};--series-dark:${seriesColorOf(
+    providerId,
+    true,
+    hueMap,
+  )}`
+}
+
+function loadOverviewMonitor(force = false) {
+  if (overviewLoading) return
+  if (!force && overviewMonitor && Date.now() - overviewMonitorAt < OVERVIEW_MONITOR_TTL) return
+  overviewLoading = true
+  api('GET', `/api/monitor?days=${overviewDays}`)
+    .then((data) => {
+      overviewMonitor = data
+      overviewMonitorAt = Date.now()
+      if (activeTab === 'overview') {
+        renderOverview()
+        translateDom($('#view-overview') || document.body)
+      } else {
+        dirtyTabs.add('overview')
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      overviewLoading = false
+    })
+}
+
+function latestBalancePoint(series) {
+  const list = Array.isArray(series) ? series : []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const point = list[i]
+    if (point && typeof point.total === 'number') return point
+  }
+  return null
+}
+
+function siteSpendOf(range = overviewSpendRange) {
+  const spend = overviewMonitor?.siteSpend
+  const rows = Object.values(spend?.byProvider || {})
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  const legacyKey = { d7: 'week', d30: 'month' }[key]
+  const fetched =
+    key === 'today'
+      ? rows.some((row) => row && row.todayFetchedAt)
+      : rows.some((row) => row && Number(row.days) > 0)
+  const row = spend?.[key] || (legacyKey ? spend?.[legacyKey] : null) || { actual: 0, requests: 0, providers: 0 }
+  return { spend, fetched, key, row }
+}
+
+function spendRangeLabels(spend) {
+  const rolling = Boolean(spend && (spend.d7 || spend.d30))
+  return rolling
+    ? { today: '今天', d7: '近7天', d30: '近30天' }
+    : { today: '今天', d7: '本周', d30: '本月' }
+}
+
+function money2(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function tokenUsageOf(range = overviewTokenRange) {
+  const key = ['today', 'd7', 'd30'].includes(range) ? range : 'today'
+  const precomputed = state.usageRanges?.[key]
+  if (precomputed) return precomputed
+  if (key === 'today') return state.usageToday
+  const byDay = state.usage?.byDay
+  if (!byDay) return null
+  const days = Object.keys(byDay).sort().slice(-(key === 'd7' ? 7 : 30))
+  const row = { requests: 0, input: 0, output: 0, cached: 0, cacheCreation: 0 }
+  for (const day of days) {
+    const value = byDay[day]
+    if (!value) continue
+    row.requests += value.requests || 0
+    row.input += value.input || 0
+    row.output += value.output || 0
+    row.cached += value.cached || 0
+    row.cacheCreation += value.cacheCreation || 0
+  }
+  return row
+}
+
+function overviewCardItems() {
+  const s = state.summary
+  const point = latestBalancePoint(overviewMonitor?.balanceSeries)
+  const providerTotal = s.providerTotal ?? s.providerCount
+  const counted = point ? Object.keys(point.perProvider || {}).length : 0
+  const balanceValue = point === null ? '—' : `${priceSym()}${money2(dispPrice(point.total))}`
+  const balanceSub =
+    point === null
+      ? '还没有余额快照'
+      : `${counted}/${providerTotal} 站 · 快照 ${String(point.day || '').slice(5)} · ${
+          priceSym() === '$' ? `≈ ¥${money(point.total)}` : `≈ $${money(point.total / rateCny())}`
+        }`
+
+  const { spend, fetched, row, key: spendKey } = siteSpendOf()
+  const spendValue = fetched ? `${priceSym()}${money2(row.actual)}` : '未采集'
+  const provs = (state.providers || []).filter((p) => !p.paused)
+  const expired = provs.filter((p) => p.hasAdminToken && p.tokenStatus === 'invalid')
+  const noSession = provs.filter((p) => !p.hasAdminToken)
+  const noBillApi = provs.length - expired.length - noSession.length
+  const spendSub = fetched
+    ? `${row.providers} 站${spendKey === 'today' && row.requests ? ` · ${row.requests} 次请求` : ''}${
+        spend?.anyTruncated && spendKey === 'today' ? ' · 有明细未拉全' : ''
+      }`
+    : expired.length > 0
+      ? t('{n} 个站点登录态已失效，续上才读得到账单', { n: expired.length })
+      : noSession.length === provs.length
+        ? t('还没有站点登录态：先到站点页「账号登录」')
+        : noBillApi > 0 && expired.length === 0
+          ? t('有站点没开账单接口，读不到就显示未采集')
+          : t('到「站点」页点「立即同步」后才读得到账单')
+  const renewAllBtn =
+    !fetched && expired.length > 0
+      ? `<div class="seg seg-tiny"><button data-act="renew-all-tokens" title="${esc(t('把登录态失效的站点依次续期一次（刷新令牌优先），再重新采集账单'))}">${t('全部续期')}</button></div>`
+      : ''
+  const spendLabels = spendRangeLabels(overviewMonitor?.siteSpend)
+  const spendSeg = `<div class="seg seg-tiny">${['today', 'd7', 'd30']
+    .map(
+      (value) =>
+        `<button data-overview-spend="${value}" class="${spendKey === value ? 'active' : ''}">${t(spendLabels[value])}</button>`,
+    )
+    .join('')}</div>`
+
+  const token = tokenUsageOf()
+  const tokenTokens = token ? (token.input || 0) + (token.output || 0) + (token.cached || 0) : 0
+  const tokenValue = token && token.requests ? formatTokens(tokenTokens) : '—'
+  const tokenSub = token && token.requests
+    ? t('输入 {a} / 输出 {b} / 缓存 {c}', {
+        a: formatTokens(token.input || 0),
+        b: formatTokens(token.output || 0),
+        c: formatTokens((token.cached || 0) + (token.cacheCreation || 0)),
+      })
+    : overviewTokenRange === 'today'
+      ? t('今天还没有请求')
+      : t(overviewTokenRange === 'd7' ? '近7天还没有请求' : '近30天还没有请求')
+  const tokenSeg = `<div class="seg seg-tiny">${[
+    ['today', '今天'],
+    ['d7', '近7天'],
+    ['d30', '近30天'],
+  ]
+    .map(
+      ([value, label]) =>
+        `<button data-overview-token="${value}" class="${overviewTokenRange === value ? 'active' : ''}">${t(label)}</button>`,
+    )
+    .join('')}</div>`
+  const today = state.usageToday
+  const latencyValue = today && Number.isFinite(today.avgLatencyMs) ? msText(today.avgLatencyMs) : '—'
+  const latencySub = today && today.requests
+    ? t('今天 {n} 次请求的均值', { n: today.requests })
+    : t('今天还没有请求')
+
+  return [
+    [t('站点'), providerTotal, t('个'), 'servers', 'tint-muted', t('在售 {n}', { n: s.providerCount })],
+    [t('总金额'), balanceValue, '', 'wallet', 'tint-accent', balanceSub],
+    [t('真实花费'), spendValue, '', 'receipt', 'tint-warn', spendSub, spendSeg + renewAllBtn],
+    [t('Token 用量'), tokenValue, '', 'box', 'tint-accent', tokenSub, tokenSeg],
+    [t('平均响应'), latencyValue, '', 'clock', 'tint-muted', latencySub],
+  ]
+}
+
+function overviewFlowCard() {
+  const rows = (state.routing || []).slice(0, 14)
+  const badgeOf = (outcome) => {
+    if (outcome === 'ok') return '<span class="badge ok">成功</span>'
+    if (outcome === 'ok-cut') return '<span class="badge ok">已交付 · 客户端先关</span>'
+    if (outcome === 'client-aborted') return '<span class="badge">取消</span>'
+    if (outcome === 'stream-broken') return '<span class="badge danger">断流</span>'
+    return '<span class="badge danger">失败</span>'
+  }
+  const body = rows
+    .map(
+      (row) => `<div class="monitor-flow-row">
+        <div class="monitor-flow-top">
+          <span class="monitor-flow-key">${esc(row.model || '—')}</span>
+          ${badgeOf(row.outcome)}
+        </div>
+        <div class="monitor-flow-meta">
+          <span>${esc(row.chosenProviderName || '—')}</span>
+          ${row.ttftMs ? `<span>${t('首字 {n}ms', { n: row.ttftMs })}</span>` : ''}
+          <span>${t('尝试 {n}', { n: row.attempts || 1 })}</span>
+          <span>${agoText(row.ts)}</span>
+        </div>
+      </div>`,
+    )
+    .join('')
+  return `<div class="card monitor-flow-card">
+    <div class="card-head"><h3>${t('实时流量')}</h3><span class="hint">${t('最近 {n} 次', { n: rows.length })}</span></div>
+    <div class="monitor-flow-list">
+      ${body || '<div class="empty small"><p>还没有请求。网关接到第一单后就会出现在这里。</p></div>'}
+    </div>
+  </div>`
+}
+
+function overviewTrendCard() {
+  const seg = [7, 14, 30]
+    .map(
+      (d) =>
+        `<button data-overview-days="${d}" class="${d === overviewDays ? 'active' : ''}">${t('{n} 天', { n: d })}</button>`,
+    )
+    .join('')
+  const head = `<div class="card-head"><h3>${t('余额概览')}</h3><div class="seg">${seg}</div></div>`
+  const data = overviewMonitor
+  if (!data) {
+    const emptyText = overviewLoading ? t('正在读监控数据…') : t('还没有同步到余额')
+    return `<div class="card monitor-chart-card">${head}<div class="empty small"><p>${emptyText}</p></div></div>`
+  }
+
+  const series = data.balanceSeries || []
+  const spend = data.spendSeries || []
+  const balanceRows = data.balanceByProvider || []
+  const providerIds = balanceRows
+    .filter(
+      (row) =>
+        row.balance !== null || spend.some((d) => (d.byProvider?.[row.providerId] || 0) > 0),
+    )
+    .map((row) => row.providerId)
+  if (chartSite !== 'ALL' && !providerIds.includes(chartSite)) chartSite = 'ALL'
+  const hueMap = seriesHueMap(providerIds)
+  const chart = monitorChartSvg(series, spend, {
+    selected: chartSite,
+    providerIds,
+    colorOf: (pid) => seriesColorOf(pid),
+    seriesVarsOf: (pid) => seriesVarsOf(pid, hueMap),
+    fx: rateCny(),
+  })
+  const chartCtx = {
+    days: series.map((d) => d.day),
+    balance: series.map((d) => {
+      if (chartSite === 'ALL') return typeof d.total === 'number' ? d.total : null
+      const raw = d.perProvider?.[chartSite]
+      return typeof raw === 'number' ? raw * rateCny() : null
+    }),
+    spend: spend.map((d) => d.byProvider || {}),
+    total: spend.map((d) => d.cny || 0),
+    site: chartSite,
+    names: Object.fromEntries(balanceRows.map((row) => [row.providerId, row.name])),
+    providers: providerIds,
+    colors: Object.fromEntries(providerIds.map((pid) => [pid, seriesColorOf(pid, false, hueMap)])),
+  }
+  const allChip = `<button class="monitor-chip${chartSite === 'ALL' ? ' is-on' : ''}" data-chart-site="ALL">${t('全部站点')}</button>`
+  const siteChips = balanceRows
+    .filter((row) => providerIds.includes(row.providerId))
+    .map((row) => {
+      const on = chartSite === row.providerId ? ' is-on' : ''
+      return `<button class="monitor-chip${on}" data-chart-site="${esc(
+        row.providerId,
+      )}" style="${seriesVarsOf(row.providerId, hueMap)}" title="${t('只看这个站')}"><span class="dot"></span>${esc(row.name)}</button>`
+    })
+    .join('')
+  return `<div class="card monitor-chart-card" data-chart-ctx="${esc(JSON.stringify(chartCtx))}">
+    ${head}
+    ${
+      chart
+        ? `<div class="chart-wrap">${chart}<div class="chart-tip" id="chart-tip" role="tooltip"></div></div>`
+        : '<div class="empty small"><p>还没有同步到余额。</p></div>'
+    }
+    <div class="chart-legend">
+      <span><i class="legend-line"></i>${
+        chartSite === 'ALL'
+          ? t('余额合计（{sym}，其他币种按汇率折算）', { sym: priceSym() })
+          : t('该站余额（{sym}）', { sym: priceSym() })
+      }</span>
+      <span><i class="legend-bar"></i>${chartSite === 'ALL' ? t('各站花费（堆叠）') : t('该站每日花费')}</span>
+    </div>
+    <div class="monitor-chips">${allChip}${siteChips}</div>
+  </div>`
+}
+
+function overviewCaptureRow() {
+  const failed = (overviewMonitor?.runs || []).filter((run) => !run.ok)
+  if (!failed.length) return ''
+  const names = [...new Set(failed.map((run) => run.providerName).filter(Boolean))]
+  const who = names.slice(0, 3).join('、')
+  return `<div class="notice danger">
+      <span class="name">采集失败</span>
+      <span class="desc">${names.length} 个站点 · ${agoText(failed[0].at)}</span>
+      <span class="grow"></span>
+      <span class="desc">${esc(who)}${names.length > 3 ? ` 等 ${names.length} 个` : ''}：${esc(failed[0].error || '读不到余额/账单')}</span>
+    </div>`
+}
+
+function overviewCardsHtml() {
+  if (state.providers.length === 0) return ''
+  return `<div class="monitor-cols monitor-cols--overview">${overviewTrendCard()}${overviewFlowCard()}</div>`
+}
+
+const OVERVIEW_BOARD_PREVIEW = 5
+let overviewBoard = 'calls'
+let overviewBoardOpen = false
+let overviewBoardWindow = 'month'
+
+const EXCLUDE_REASONS = {
+  probes: '探测样本不足',
+  quality: '质量不够高',
+  availability: '可用性不够高',
+  share: '调用占比已很高',
+  noQuota: '没有余额数据',
+  unpriced: '用量模型没有可计价供给',
+  noSpend: '本窗口没有消耗',
+}
+
+function boardWindowOf(data) {
+  const windows = Array.isArray(data?.windows) && data.windows.length
+    ? data.windows
+    : [{ id: 'days30', label: '近 30 天', boards: data?.boards || [] }]
+  const win = windows.find((w) => w.id === overviewBoardWindow)
+    || windows.find((w) => w.id === data?.defaultWindow)
+    || windows[0]
+  return { windows, win }
+}
+
+function boardBarPercent(row, board, rows) {
+  if (board?.kind === 'days') {
+    const max = Math.max(1, ...rows.map((r) => Number(r.daysLeft) || 0))
+    return Math.max(2, Math.min(100, ((Number(row.daysLeft) || 0) / max) * 100))
+  }
+  if (board?.kind === 'score') return Math.max(2, Math.min(100, Number(row.score) || 0))
+  if (board?.id === 'value') {
+    const worst = Math.max(1, ...rows.map((r) => Number(r.premiumPct) || 0))
+    return Math.max(2, 100 - ((Number(row.premiumPct) || 0) / worst) * 90)
+  }
+  const max = Math.max(1, ...rows.map((r) => Number(r.requests) || 0))
+  return Math.max(2, ((Number(row.requests) || 0) / max) * 100)
+}
+
+const pctText = (value, digits = 1) => (typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(digits)}%` : '—')
+
+function boardMainText(row, board) {
+  if (board?.kind === 'days') {
+    const d = Number(row.daysLeft)
+    if (!Number.isFinite(d)) return '—'
+    return d >= 365 ? `${(d / 365).toFixed(1)} ${t('年')}` : `${Math.round(d)} ${t('天')}`
+  }
+  if (board?.id === 'value') {
+    const eff = Number(row.effectiveCny)
+    if (!Number.isFinite(eff)) return '—'
+    return `${priceSym()}${eff < 1 ? eff.toFixed(4) : money(dispPrice(eff))}/Mtok`
+  }
+  if (board?.kind === 'score') return `${row.score} ${t('分')}`
+  return `${Number(row.requests || 0).toLocaleString('en-US')} ${t('次')}`
+}
+
+function boardSubText(row, board) {
+  if (board?.id === 'calls') {
+    const share = typeof row.share === 'number' ? Math.round(row.share * 100) : '—'
+    const err = typeof row.errorRate === 'number' ? `${(row.errorRate * 100).toFixed(1)}%` : '—'
+    const ttft = row.avgTtftMs ? t(' · 首字 {ms}ms', { ms: Math.round(row.avgTtftMs / 100) * 100 }) : ''
+    return t('占 {pct}% · 错误 {err}', { pct: share, err }) + ttft
+  }
+  if (board?.id === 'value') {
+    const premium = Number(row.premiumPct) || 0
+    const tag = premium <= 0.1 ? t('同模型最省') : t('比最省贵 {pct}%', { pct: premium.toFixed(1) })
+    return `${t('实付 {price}', { price: priceText(row.priceCny) })} · ${tag} · ${esc(row.modelKey || '')}`
+  }
+  if (board?.id === 'quality') {
+    const err = typeof row.errorRate === 'number' ? `${(row.errorRate * 100).toFixed(1)}%` : '—'
+    return t('探针 {q} · 可用 {avail} · 错误 {err}', {
+      q: row.probeQuality ?? '—',
+      avail: pctText(row.availability, 0),
+      err,
+    })
+  }
+  if (board?.id === 'stability') {
+    return t('可用 {avail} · 成功率 {succ} · {n} 次', {
+      avail: pctText(row.availability, 0),
+      succ: pctText(row.successRate, 0),
+      n: Number(row.requests || 0).toLocaleString('en-US'),
+    })
+  }
+  if (board?.id === 'treasure') {
+    return t('质量 {q} · 可用 {avail} · 占 {share}% 调用', {
+      q: row.quality ?? '—',
+      avail: pctText(row.availability, 0),
+      share: typeof row.share === 'number' ? Math.round(row.share * 100) : '—',
+    })
+  }
+  return t('余额 {quota} · 日均 {per} · 已用 {spend}', {
+    quota: priceText(row.quotaCny),
+    per: `${priceSym()}${Number(row.spendPerDay || 0).toFixed(3)}`,
+    spend: priceText(row.spendCny),
+  })
+}
+
+function boardExcludedText(board) {
+  const excluded = Array.isArray(board?.excluded) ? board.excluded : []
+  if (excluded.length === 0) return ''
+  const parts = excluded.map((item) => {
+    if (typeof item === 'string') return esc(item)
+    const why = Array.isArray(item.reasons) && item.reasons.length
+      ? item.reasons.map((code) => t(EXCLUDE_REASONS[code] || code)).join(t('、'))
+      : t(item.why || '')
+    return `${esc(item.providerName || item.name || '')}（${why}）`
+  })
+  return `<div class="board-foot"><span class="desc">${t('未上榜：{list}', { list: parts.join('、') })}</span></div>`
+}
+
+function overviewBoardsHtml() {
+  const data = state.leaderboards
+  if (!data) return ''
+  const { windows, win } = boardWindowOf(data)
+  if (!win) return ''
+  const boards = Array.isArray(win.boards) ? win.boards : []
+  if (boards.length === 0) return ''
+  const board = boards.find((b) => b.id === overviewBoard) || boards[0]
+  const rows = Array.isArray(board.rows) ? board.rows : []
+  const shown = overviewBoardOpen ? rows : rows.slice(0, OVERVIEW_BOARD_PREVIEW)
+  const tabs = boards
+    .map((b) => `<button class="board-tab${b.id === board.id ? ' is-active' : ''}" data-act="board-pick" data-board="${esc(b.id)}">${t(b.title || b.id)}<span class="seg-count">${b.rows.length}</span></button>`)
+    .join('')
+  const windowChips = windows.length > 1
+    ? `<div class="seg board-window">${windows
+        .map((w) => `<button class="${w.id === win.id ? 'active' : ''}" data-act="board-window" data-window="${esc(w.id)}">${t(w.label)}</button>`)
+        .join('')}</div>`
+    : `<span class="desc board-window">${t(win.label)}</span>`
+  const body = shown.length === 0
+    ? `<div class="board-empty desc">${t('暂时没有满足条件的站点')}</div>`
+    : shown.map((row) => {
+        const bar = boardBarPercent(row, board, rows)
+        const rank = row.rank || 0
+        const rankClass = rank <= 3 ? ` board-rank--${rank}` : ''
+        return `<div class="board-row" role="button" tabindex="0" data-goto="providers">
+          <span class="board-rank${rankClass}">${rank}</span>
+          <span class="board-name">${esc(row.providerName)}</span>
+          <span class="board-bar"><i style="width:${bar.toFixed(1)}%"></i></span>
+          <span class="board-main">${boardMainText(row, board)}</span>
+          <span class="board-sub desc">${boardSubText(row, board)}</span>
+        </div>`
+      }).join('')
+  const moreBtn = rows.length > OVERVIEW_BOARD_PREVIEW
+    ? `<div class="board-foot"><button class="link-btn" data-act="board-more">${overviewBoardOpen ? t('收起') : t('展开全部 {n} 个', { n: rows.length })}</button></div>`
+    : ''
+  return `<h3 class="section-title">
+    <span class="s-icon">${icon('chart')}</span>${t('站点排行榜')}
+  </h3>
+  <section class="board-card">
+    <div class="board-head">
+      <div class="seg board-tabs">${tabs}</div>
+      ${windowChips}
+    </div>
+    <div class="board-note desc">${t(board.note)}</div>
+    <div class="board-list">${body}</div>
+    ${moreBtn}
+    ${boardExcludedText(board)}
+  </section>`
+}
+
+function showChartTip(hitEl) {
+  const card = hitEl.closest('[data-chart-ctx]')
+  const tip = document.getElementById('chart-tip')
+  if (!card || !tip) return
+  let ctx
+  try {
+    ctx = JSON.parse(card.dataset.chartCtx)
+  } catch {
+    return
+  }
+  const i = Number(hitEl.dataset.chartDay)
+  if (!Number.isInteger(i) || i < 0) return
+
+  // 注意不能叫 money：那会和模块级 money() 撞名，函数体里再调用就是
+  // 自我引用的 TDZ 错误（整个 hover 处理器会静默失败）
+  const fmtMoney = (v) => `${priceSym()}${money(dispPrice(v))}`
+  const rows = []
+
+  if (ctx.site === 'ALL') {
+    const bal = ctx.balance[i]
+    rows.push(`<div class="chart-tip-head">${esc(ctx.days[i])}</div>`)
+    // 先给「这一天花了多少」，再拆到各站，最后才是余额：
+    // 之前把余额放最上面，下面那排小数会被读成「各站余额」，和侧栏余额对不上。
+    rows.push(`<div class="chart-tip-row"><span>${t('花费合计（站点账单）')}</span><b>${fmtMoney(ctx.total[i] || 0)}</b></div>`)
+    const parts = ctx.providers
+      .map((pid) => ({ pid, name: ctx.names[pid] || pid, value: ctx.spend[i]?.[pid] || 0 }))
+      .filter((r) => r.value > 0)
+      .sort((a, b) => b.value - a.value)
+    for (const part of parts) {
+      rows.push(
+        `<div class="chart-tip-row"><span><i class="chart-tip-dot" style="background:${esc(ctx.colors[part.pid] || 'var(--faint)')}"></i>${esc(part.name)}</span><span>${fmtMoney(part.value)}</span></div>`,
+      )
+    }
+    rows.push(
+      `<div class="chart-tip-sep"></div><div class="chart-tip-row"><span>${t('余额合计')}</span><b>${bal === null ? '—' : fmtMoney(bal)}</b></div>`,
+    )
+  } else {
+    const bal = ctx.balance[i]
+    rows.push(`<div class="chart-tip-head">${esc(ctx.days[i])} · ${esc(ctx.names[ctx.site] || ctx.site)}</div>`)
+    rows.push(`<div class="chart-tip-row"><span>${t('余额')}</span><b>${bal === null ? '—' : fmtMoney(bal)}</b></div>`)
+    rows.push(`<div class="chart-tip-row"><span>${t('花费（站点账单）')}</span><b>${fmtMoney(ctx.spend[i]?.[ctx.site] || 0)}</b></div>`)
+  }
+
+  tip.innerHTML = rows.join('')
+  tip.classList.add('is-on')
+
+  // 定位：跟随光标所在列，靠右时翻到左侧
+  const wrap = tip.parentElement
+  const wrapRect = wrap.getBoundingClientRect()
+  const hitRect = hitEl.getBoundingClientRect()
+  const centerX = hitRect.left + hitRect.width / 2 - wrapRect.left
+  const tipW = tip.offsetWidth
+  let left = centerX + 14
+  if (left + tipW > wrapRect.width) left = centerX - tipW - 14
+  tip.style.left = `${Math.max(0, left)}px`
+  tip.style.top = '12px'
+}
+
 const OVERVIEW_ISSUE_PREVIEW = 4
 let overviewIssuesOpen = false
+let overviewSub = ''
+
+function monitorChartSvg(balanceSeries = [], spendSeries = [], options = {}) {
+  const W = 760
+  const H = 240
+  const padL = 54
+  const padR = 54
+  const padT = 14
+  const padB = 26
+  const innerW = W - padL - padR
+  const innerH = H - padT - padB
+  const n = Math.max(balanceSeries.length, spendSeries.length)
+  if (n === 0) return ''
+
+  const {
+    selected = 'ALL',
+    providerIds = [],
+    colorOf = () => 'var(--accent)',
+    seriesVarsOf = () => '',
+    fx = 7.2,
+  } = options
+  const isAll = selected === 'ALL'
+  const accent = isAll ? 'var(--accent)' : colorOf(selected)
+  // 深色主题下同一站用亮一档的色（切主题只换 CSS 变量，不重新渲染）
+  const accentDark = isAll ? 'var(--accent)' : colorOf(selected, true)
+
+  // 余额序列：全部用后端 total（人民币），单站用该站余额折人民币
+  const balVals = balanceSeries.map((d) => {
+    if (isAll) return typeof d.total === 'number' ? d.total : null
+    const raw = d.perProvider?.[selected]
+    return typeof raw === 'number' ? raw * fx : null
+  })
+
+  const known = balVals.filter((v) => v !== null).map((v) => dispPrice(v))
+  const hasSpend = spendSeries.some((d) => {
+    if (isAll) return providerIds.some((pid) => (d.byProvider?.[pid] || 0) > 0)
+    return (d.byProvider?.[selected] || 0) > 0
+  })
+  if (known.length === 0 && !hasSpend) return ''
+
+  let min = known.length ? Math.min(...known) : 0
+  let max = known.length ? Math.max(...known) : 1
+  if (min === max) {
+    min = Math.max(0, min - 1)
+    max += 1
+  }
+  max += (max - min) * 0.15
+
+  // 花费：全部按当日所有站合计定轴，单站按该站
+  const spendVals = spendSeries.map((d) => {
+    const cny = isAll
+      ? providerIds.reduce((sum, pid) => sum + (d.byProvider?.[pid] || 0), 0)
+      : (d.byProvider?.[selected] || 0)
+    return dispPrice(cny) ?? 0
+  })
+  const spendMax = Math.max(0.01, ...spendVals) * 1.15
+
+  const x = (i) => padL + (n === 1 ? innerW / 2 : (i / (n - 1)) * innerW)
+  const yBal = (v) => padT + innerH - ((v - min) / (max - min)) * innerH
+  const ySpend = (v) => padT + innerH - (v / spendMax) * innerH
+  const barW = Math.max(3, Math.min(24, (innerW / Math.max(n, 1)) * 0.5))
+
+  // 网格 + 双轴刻度
+  const grid = [0, 1, 2, 3]
+    .map((i) => {
+      const ratio = i / 3
+      const py = padT + innerH * (1 - ratio)
+      const balLabel = min + (max - min) * ratio
+      const spendLabel = spendMax * ratio
+      return `<line class="grid-line" x1="${padL}" x2="${W - padR}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" />
+      <text class="axis-label" x="${padL - 8}" y="${(py + 3.5).toFixed(1)}" text-anchor="end">${priceSym()}${money(balLabel)}</text>
+      <text class="axis-label" x="${W - padR + 8}" y="${(py + 3.5).toFixed(1)}">${priceSym()}${money(spendLabel)}</text>`
+    })
+    .join('')
+
+  // 柱子
+  let bars = ''
+  spendSeries.forEach((d, i) => {
+    const cx = x(i)
+    if (isAll) {
+      let acc = 0
+      for (const pid of providerIds) {
+        const cny = d.byProvider?.[pid] || 0
+        if (cny <= 0) continue
+        const v = dispPrice(cny) ?? 0
+        if (v <= 0) continue
+        const y0 = ySpend(acc)
+        const y1 = ySpend(acc + v)
+        bars += `<rect class="spend-seg" style="${seriesVarsOf(pid)}" x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.8, y0 - y1).toFixed(1)}" rx="1" opacity="0.85" />`
+        acc += v
+      }
+    } else {
+      const v = spendVals[i]
+      if (v <= 0) return
+      const y1 = ySpend(v)
+      bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, padT + innerH - y1).toFixed(1)}" rx="1" fill="${accent}" opacity="0.3" />`
+    }
+  })
+
+  // 余额折线（连续有效点才连）
+  const segments = []
+  let current = []
+  balVals.forEach((raw, i) => {
+    const v = raw === null ? null : dispPrice(raw)
+    if (v === null) {
+      if (current.length) segments.push(current)
+      current = []
+      return
+    }
+    current.push([x(i), yBal(v)])
+  })
+  if (current.length) segments.push(current)
+  const linePaths = segments
+    .filter((seg) => seg.length > 1)
+    .map((seg) => `M${seg.map(([px, py]) => `${px.toFixed(1)} ${py.toFixed(1)}`).join('L')}`)
+    .join(' ')
+  const dots = segments
+    .flat()
+    .map(([px, py]) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" />`)
+    .join('')
+
+  // 逐日命中区：悬停看当天明细（余额 + 各站花费）。
+  // 同时做成可聚焦：键盘 Tab 到某一天也能看到同一份提示（焦点事件在上面的全局监听里）
+  const hits = balanceSeries
+    .map((d, i) => {
+      const w = innerW / Math.max(n, 1)
+      const spendValue = spendVals[i] || 0
+      const balValue = balVals[i]
+      const label = `${d.day}：${t('花费')} ${priceSym()}${money(spendValue)}${
+        balValue === null || balValue === undefined
+          ? ''
+          : `，${t('余额')} ${priceSym()}${money(dispPrice(balValue) ?? 0)}`
+      }`
+      // pointer-events="all" 必须显式写：fill="transparent" 的 rect 在 SVG 里
+      // 默认不接收指针事件（透明填充被当成不可见），悬停会直接穿透到 svg
+      return `<rect x="${(x(i) - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${innerH}" fill="transparent" pointer-events="all" tabindex="0" role="img" aria-label="${esc(label)}" data-chart-day="${i}" />`
+    })
+    .join('')
+
+  const step = Math.max(1, Math.ceil(n / 7))
+  const dayLabels = balanceSeries
+    .map((d, i) => {
+      const keep = (i > 0 && i % step === 0) || (i === n - 1 && n > 1)
+      if (!keep) return ''
+      const anchor = i === n - 1 ? 'end' : 'middle'
+      return `<text class="axis-label" x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${esc(String(d.day).slice(5))}</text>`
+    })
+    .join('')
+
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('余额与花费趋势'))}" style="--chart-accent:${accent};--chart-accent-dark:${accentDark}">
+    ${grid}
+    ${bars}
+    ${linePaths ? `<path class="line" d="${linePaths}" />` : ''}
+    <g class="dots">${dots}</g>
+    ${dayLabels}
+    ${hits}
+  </svg>`
+}
 
 function renderOverview() {
   const view = $('#view-overview')
   const scores = state.scores || {}
   const providers = state.providers
-
+  loadOverviewMonitor()
   if (providers.length === 0) {
-    setPageSubFor('overview', '还没有数据')
+    overviewSub = '还没有数据'
+    setPageSubFor('overview', overviewSub)
     view.innerHTML = `
       <div class="empty">
         <h3>从添加一个中转站开始</h3>
@@ -2227,7 +2931,6 @@ function renderOverview() {
     return
   }
 
-  // 探针判定有问题的供给——按站点聚合，避免同一个站刷屏
   const issueMap = new Map()
   for (const [offerId, score] of Object.entries(scores)) {
     if (!['degraded', 'unstable', 'stale'].includes(score.status)) continue
@@ -2242,11 +2945,10 @@ function renderOverview() {
     if (score.availability !== null && score.availability < 0.8) entry.reasons.add('可用率低')
     if (score.fingerprintRate !== null && score.fingerprintRate < 1) entry.reasons.add('指纹不符')
     if (score.truncationRate !== null && score.truncationRate < 1) entry.reasons.add('输出截断')
-    if (score.billingRate !== null && score.billingRate < 1) entry.reasons.add('用量虚报')
+    if (score.billingRate !== null && score.billingRate < 1) entry.reasons.add('计费异常')
     issueMap.set(provider.id, entry)
   }
   const issues = [...issueMap.values()]
-
   const issueRows = (list) =>
     list
       .map(
@@ -2259,13 +2961,14 @@ function renderOverview() {
         </div>`,
       )
       .join('')
-
+  const captureRow = overviewCaptureRow()
   const hiddenCount = overviewIssuesOpen ? 0 : Math.max(0, issues.length - OVERVIEW_ISSUE_PREVIEW)
   const issueBlock =
     issues.length === 0
       ? `
     <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注</h3>
     <div class="notice-list">
+      ${captureRow}
       <div class="notice calm">
         <span class="name">一切正常</span>
         <span class="grow"></span>
@@ -2275,6 +2978,7 @@ function renderOverview() {
       : `
     <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注（${issues.length} 个站点）</h3>
     <div class="notice-list">
+      ${captureRow}
       ${issueRows(overviewIssuesOpen ? issues : issues.slice(0, OVERVIEW_ISSUE_PREVIEW))}
       ${
         hiddenCount > 0
@@ -2291,7 +2995,6 @@ function renderOverview() {
     const rb = rankingMap.get(b.id)?.score
     return (rb ?? -1) - (ra ?? -1)
   })
-
   const siteRows = orderedProviders.map((provider) => {
     const offers = state.offers.filter((o) => o.providerId === provider.id)
     const healthy = offers.filter((o) => scores[o.id]?.routable).length
@@ -2299,7 +3002,6 @@ function renderOverview() {
     const rank = rankingMap.get(provider.id)
     const issue = issueMap.get(provider.id)
     const dotClass = issue ? (issue.severe ? 'red' : 'yellow') : rank ? 'green' : 'gray'
-
     const scoreCell = rank
       ? `<div class="score-wrap">
            <b>${rank.score}</b>
@@ -2309,7 +3011,6 @@ function renderOverview() {
            rank.avgQuality !== null ? ` · 质量 ${rank.avgQuality.toFixed(2)}` : ''
          }${rank.avgTtft ? ` · ${rank.avgTtft}ms` : ''}${rank.probes ? ` · ${rank.probes} 次` : ''}</div>`
       : '<span style="color:var(--faint)">未探测</span>'
-
     return `
       <tr>
         <td><span class="dot ${dotClass}"></span>${esc(provider.name)}</td>
@@ -2321,14 +3022,17 @@ function renderOverview() {
       </tr>`
   }).join('')
 
-  setPageSubFor(
-    'overview',
-    `${state.summary.providerCount} 个站点 · ${state.summary.offerCount} 条模型供给 · ${state.probeTotal} 次探测`,
-  )
+  const summaryIgnored = state.summary.ignoredOfferCount || 0
+  overviewSub = `${state.summary.providerTotal ?? state.summary.providerCount} 个站点（在售 ${state.summary.providerCount}） · ${state.summary.offerCount} 条模型供给${
+    summaryIgnored > 0 ? `（另有 ${summaryIgnored} 条在忽略名单里）` : ''
+  } · ${state.probeTotal} 次探测`
+  setPageSubFor('overview', overviewSub)
 
   view.innerHTML = `
-    ${headlineHtml()}
     ${statsHtml()}
+    ${headlineSectionHtml()}
+    ${overviewCardsHtml()}
+    ${overviewBoardsHtml()}
     ${issueBlock}
     <h3 class="section-title">
       <span class="s-icon">${icon('table')}</span>站点速览
@@ -5959,9 +6663,9 @@ function renderDecision() {
       // 只改勾选，顺序不动；能不能真发出去看状态列，失败了网关会往后转移
       return `
         <tr class="dec-row${isChosen ? ' cheapest' : ''}" data-offer="${esc(candidate.offerId)}" title="${t('点击勾选这一行为当前使用（再点一下取消勾选），顺序不动')}">
-          <td class="dec-grip-cell"><span class="dec-grip" title="${t('拖动调整顺序')}">${icon('grip')}</span></td>
-          <td class="num" style="color:var(--faint)">${index + 1}</td>
-          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>${isChosen ? ' <span class="badge ok">当前</span>' : ''}${
+          <td class="num dec-no" style="color:var(--faint)" title="${t('按住这个数字可以拖动调整顺序')}">${index + 1}</td>
+          <td data-col="site"><span class="cell-main">${esc(candidate.providerName || '—')}</span>
+            <div class="cell-subline">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</div>${isChosen ? ' <span class="badge ok">当前</span>' : ''}${
             candidate.faulted ? ` <span class="badge danger failover-badge" title="${t('外部监控上报了真实故障（探针没测到也以监控为准），已故障转移；保持期过后若仍是全场第一会自动提回')}">${t('故障转移')}</span>` : ''
           }${
             // 只标少数派写法：多数派每行重复一遍没信息量，
@@ -5970,7 +6674,6 @@ function renderDecision() {
               ? `<div class="cell-subline mono">${t('该站写作 {name}', { name: candidate.upstreamName })}</div>`
               : ''
           }</td>
-          <td data-col="group">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</td>
           <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}${baseBasisChipHtml(candidate.baseBasis)}</span>${
             priceCheckBadge ? ` ${priceCheckBadge}` : ''
           }${
@@ -6099,7 +6802,7 @@ function renderDecision() {
         ${isCollapsed ? '' : `
         <table>
           <thead><tr>
-            <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
+            <th class="num dec-no-th">#</th><th data-col="site">站点</th>
             <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
             <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
             <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
@@ -6132,7 +6835,7 @@ function renderDecision() {
         ${isCollapsed ? '' : `
         <table>
           <thead><tr>
-            <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
+            <th class="num dec-no-th">#</th><th data-col="site">站点</th>
             <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
             <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
             <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
@@ -11075,6 +11778,49 @@ document.addEventListener('click', async (event) => {
     return
   }
 
+// 花费卡的时间段切换：三个区间后端一次算好，这里只重渲染，不重新拉数据
+const overviewSpendBtn = event.target.closest('[data-overview-spend]')
+if (overviewSpendBtn) {
+  const next = overviewSpendBtn.dataset.overviewSpend
+  if (next && next !== overviewSpendRange) {
+    overviewSpendRange = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
+const overviewTokenBtn = event.target.closest('[data-overview-token]')
+if (overviewTokenBtn) {
+  const next = overviewTokenBtn.dataset.overviewToken
+  if (next && next !== overviewTokenRange) {
+    overviewTokenRange = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
+const overviewDaysBtn = event.target.closest('[data-overview-days]')
+if (overviewDaysBtn) {
+  const days = Number(overviewDaysBtn.dataset.overviewDays)
+  if (days === overviewDays && overviewMonitor) return
+  overviewDays = days
+  loadOverviewMonitor(true)
+  return
+}
+
+const chartSiteBtn = event.target.closest('[data-chart-site]')
+if (chartSiteBtn) {
+  const next = chartSiteBtn.dataset.chartSite
+  if (next && next !== chartSite) {
+    chartSite = next
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+  }
+  return
+}
+
   // 点在看板结论句以外的地方 → 收起模型下拉，别让它一直挂着挡住下面的卡
   if (headlineModelsOpen && !event.target.closest('.headline')) {
     headlineModelsOpen = false
@@ -11240,6 +11986,29 @@ document.addEventListener('click', async (event) => {
   if (action === 'overview-issues-toggle') {    overviewIssuesOpen = !overviewIssuesOpen
     renderOverview()
     // renderOverview 内部不走 t()，英文界面下靠这层 DOM 翻译兜底
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-pick') {
+    overviewBoard = actionButton.dataset.board || overviewBoard
+    overviewBoardOpen = false
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-window') {
+    overviewBoardWindow = actionButton.dataset.window || overviewBoardWindow
+    overviewBoardOpen = false
+    renderOverview()
+    translateDom($('#view-overview') || document.body)
+    return
+  }
+
+  if (action === 'board-more') {
+    overviewBoardOpen = !overviewBoardOpen
+    renderOverview()
     translateDom($('#view-overview') || document.body)
     return
   }
@@ -14702,6 +15471,39 @@ document.addEventListener('change', async (event) => {
     toast(error.message, true)
   }
 })
+// 用 mousemove 而不是 click —— 图表信息是「扫过去看」的，不该要求点击。
+// 高频鼠标事件只记最新目标，实际渲染放到 requestAnimationFrame 里做（一帧最多一次）。
+let chartHoverFrame = 0
+const chartHover = { hit: null, inChart: false }
+function applyChartHover() {
+  chartHoverFrame = 0
+  const tip = document.getElementById('chart-tip')
+  if (chartHover.hit) {
+    showChartTip(chartHover.hit)
+    return
+  }
+  // 移出图表范围才隐藏；在卡片内移动（比如滑到图例上）保持显示
+  if (tip?.classList.contains('is-on') && !chartHover.inChart) tip.classList.remove('is-on')
+}
+document.addEventListener('mousemove', (event) => {
+  chartHover.hit = event.target.closest?.('[data-chart-day]') || null
+  chartHover.inChart = Boolean(event.target.closest?.('.chart-wrap'))
+  if (chartHoverFrame) return
+  chartHoverFrame = requestAnimationFrame(applyChartHover)
+})
+
+// 键盘也能看图表：每个命中区可 Tab 聚焦，focus 时显示同一份明细
+document.addEventListener('focusin', (event) => {
+  const hit = event.target.closest?.('[data-chart-day]')
+  if (hit) showChartTip(hit)
+})
+document.addEventListener('focusout', (event) => {
+  if (!event.target.closest?.('[data-chart-day]')) return
+  // 焦点在命中区之间移动时不闪
+  if (event.relatedTarget?.closest?.('[data-chart-day]')) return
+  document.getElementById('chart-tip')?.classList.remove('is-on')
+})
+
 document.addEventListener('click', async (event) => {
   // ---- 价格校准 ----
   if (event.target.id === 'btn-calib-preview') {
