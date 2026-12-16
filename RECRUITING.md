@@ -116,5 +116,5 @@ README 的「已知限制」里明文写着只代理 `/v1/chat/completions` 和 
 ## 联系方式
 
 - 本 issue 下留言（推荐，别人能看到进度，也不会重复认领）
-- QQ 群：361801207
+- QQ 群：[361801207](https://qm.qq.com/q/C5dCg2ZL4k)
 - 邮箱：<2385377554@qq.com>

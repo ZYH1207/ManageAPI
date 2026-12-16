@@ -6028,12 +6028,14 @@ async function withBusy(button, fn) {
 /**
  * 联系方式 —— 开源前把 value 改成你自己的。
  * type: github / blog / qq / email / link
- * qq 和 email 点击是复制，其余点击是打开链接。value 留空则该项不显示。
+ * 带 url 的项点击打开 url；其余 qq / email 点击复制，http(s) 点击打开链接。value 留空则该项不显示。
  */
+const QQ_GROUP_URL =
+  'https://qm.qq.com/q/C5dCg2ZL4k'
 const CONTACTS = [
   { type: 'github', label: 'GitHub', value: 'https://github.com/ZYH1207/ManageAPI', desc: '源码与更新' },
   { type: 'blog', label: '博客', value: 'https://zyh1207.github.io/', desc: '使用笔记与踩坑记录' },
-  { type: 'qq', label: 'QQ 群', value: '361801207', desc: '问题交流' },
+  { type: 'qq', label: 'QQ 群', value: '361801207', url: QQ_GROUP_URL, desc: '问题交流' },
   { type: 'email', label: '邮箱', value: '2385377554@qq.com', desc: '合作与反馈' },
 ]
 
@@ -6061,6 +6063,17 @@ function renderContacts() {
   grid.innerHTML = items
     .map((c) => {
       const copyable = c.type === 'qq' || c.type === 'email'
+      if (c.url) {
+        const external = /^https?:\/\//i.test(c.url)
+        return `
+      <a class="contact-card" href="${esc(c.url)}"${external ? ' target="_blank" rel="noopener"' : ''}>
+        <span class="contact-icon"><svg viewBox="0 0 24 24">${CONTACT_ICONS[c.type] || CONTACT_ICONS.link}</svg></span>
+        <span class="contact-text">
+          <b>${esc(c.label)}</b>
+          <span>${esc(c.desc || c.value)}</span>
+        </span>
+      </a>`
+      }
       return `
       <div class="contact-card" role="button" tabindex="0" data-act="${copyable ? 'copy-contact' : 'open-contact'}" data-value="${esc(c.value)}">
         <span class="contact-icon"><svg viewBox="0 0 24 24">${CONTACT_ICONS[c.type] || CONTACT_ICONS.link}</svg></span>
@@ -6547,6 +6560,8 @@ document.addEventListener('click', async (event) => {
   }
   const contactCard = event.target.closest('.contact-card')
   if (contactCard) {
+    // 带 href 的卡片（例如 QQ 群）交给浏览器默认跳转
+    if (contactCard.tagName === 'A' && contactCard.getAttribute('href')) return
     const value = contactCard.dataset.value || ''
     if (contactCard.dataset.act === 'copy-contact') {
       try {

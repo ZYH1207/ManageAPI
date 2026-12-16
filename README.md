@@ -17,7 +17,7 @@
   <a href="https://github.com/ZYH1207/ManageAPI/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/ZYH1207/ManageAPI?style=flat-square&logo=github&logoColor=white&color=0f766e"></a>
   <a href="https://github.com/ZYH1207/ManageAPI/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/ZYH1207/ManageAPI/total?style=flat-square&label=downloads&color=0f766e"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/ZYH1207/ManageAPI?style=flat-square&color=0f766e"></a>
-  <img alt="QQ group" src="https://img.shields.io/badge/QQ_group-361801207-12b7f5?style=flat-square&logo=tencentqq&logoColor=white">
+  <a href="https://qm.qq.com/q/C5dCg2ZL4k" title="QQ 群 361801207"><img alt="QQ 群 361801207" src="docs/qq-icon.svg" width="20" height="20"></a>
   <a href="https://github.com/ZYH1207/ManageAPI/blob/main/package.json"><img alt="version" src="https://img.shields.io/github/package-json/v/ZYH1207/ManageAPI?style=flat-square&label=version&color=0f766e"></a>
   <a href="https://nodejs.org/"><img alt="node" src="https://img.shields.io/badge/node-%E2%89%A520-339933?style=flat-square&logo=node.js&logoColor=white"></a>
   <a href="https://github.com/ZYH1207/ManageAPI/blob/main/package.json"><img alt="zero dependencies" src="https://img.shields.io/badge/dependencies-0-0f766e?style=flat-square"></a>
@@ -214,7 +214,8 @@ node daemon/index.js --open  # 本地开发
 ## 反馈
 
 - Issue：<https://github.com/ZYH1207/ManageAPI/issues>
-- QQ 群：361801207
+- 想一起做？见 [RECRUITING.md](RECRUITING.md)
+- QQ 群：[361801207](https://qm.qq.com/q/C5dCg2ZL4k)
 - 邮箱：<2385377554@qq.com>
 - 博客：<https://zyh1207.github.io/>
 
