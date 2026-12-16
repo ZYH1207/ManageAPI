@@ -2748,7 +2748,10 @@ async function loginAndSave(providerId, { user, password, confirmUnknown = false
     p.tokenRenewedAt = nowIso()
     p.tokenRenewMethod = 'login'
     p.tokenRenewError = null
-    p.adminUserId = result.userId || null
+    p.tokenRenewAttemptAt = nowIso()
+    p.sessionDead = false
+    p.loginUserName = String(user || '').trim() || p.loginUserName || null
+    p.adminUserId = result.userId || p.adminUserId || null
     // 双端点试探的结果就是系别证据（unknown 站也能借此归位）
     if (result.kind) {
       p.kind = result.kind
@@ -2779,7 +2782,7 @@ async function importAndSaveSession(providerId, input) {
   const provider = (await readDb()).providers.find((p) => p.id === providerId)
   if (!provider) throw new Error('站点不存在')
   const session = parseProviderSession(input)
-  const verified = await validateProviderSession({ baseUrl: provider.baseUrl, kind: provider.kind, session })
+  const verified = await validateProviderSession({ baseUrl: provider.baseUrl, kind: provider.kind, session, knownUserId: provider.adminUserId })
   const tokenEnc = await encryptSecret(session.token)
   const refreshEnc = session.refreshToken ? await encryptSecret(session.refreshToken) : null
   await mutate((db) => {
@@ -2791,6 +2794,7 @@ async function importAndSaveSession(providerId, input) {
     p.adminTokenTail = session.token.slice(-6)
     p.adminTokenSource = 'session'
     p.refreshTokenEnc = refreshEnc
+    if (p.loginCred === undefined) p.loginCred = null
     // 这里**绝不能**清 loginCred：每次后台自动登录成功都会走这条导入，
     // 清了就等于「填一次就记住」永远失效（用户实测：每次都被要求重新输密码）。
     p.adminTokenExpiresAt = session.expiresAt
@@ -2800,6 +2804,8 @@ async function importAndSaveSession(providerId, input) {
     p.tokenRenewedAt = nowIso()
     p.tokenRenewMethod = 'session-import'
     p.tokenRenewError = null
+    p.tokenRenewAttemptAt = nowIso()
+    p.sessionDead = false
     p.tokenStatus = 'ok'
     p.tokenStatusAt = nowIso()
     p.tokenStatusMessage = null
@@ -2842,29 +2848,49 @@ export async function refreshSiteUnitPrice(providerId) {
 
 /** 旋转刷新令牌只能消费一次：同站所有调用共享同一个续期。 */
 const renewals = new Map()
-export function autoRelogin(providerId) {
+export function autoRelogin(providerId, options = {}) {
   if (renewals.has(providerId)) return renewals.get(providerId)
   // refresh_token 单次可用：探测在跑时不要再拿同一个去刷
   if (tokenProbes?.has(providerId)) return Promise.resolve({ ok: false, reason: '此站正在做续期探测，请稍后再试' })
-  const pending = renewProviderSession(providerId).finally(() => renewals.delete(providerId))
+  const pending = renewProviderSession(providerId, options).finally(() => renewals.delete(providerId))
   renewals.set(providerId, pending)
   return pending
 }
 
-async function renewProviderSession(providerId) {
+/** 这个站的令牌能不能自动续、靠什么续（界面、续期、调度共用这一口径）。 */
+export function renewModeOf(p) {
+  if (!p) return null
+  if (!['login', 'session'].includes(p.adminTokenSource)) return null
+  if (p.refreshTokenEnc) return 'refresh'
+  if (p.adminTokenSource === 'login' && p.loginCred) return 'login'
+  return null
+}
+
+/** 到期前主动续期的提前量：令牌寿命的一半（短寿令牌最多提前一半寿命）。 */
+const RENEW_LEAD_MIN_MS = 10 * 60 * 1000
+const RENEW_LEAD_RATIO = 0.5
+/** 被判死的会话多久强制重试一次：403/404 可能是临时风控或发版，不永久焊死。 */
+const DEAD_RETRY_MS = 6 * 60 * 60 * 1000
+
+async function renewProviderSession(providerId, { force = false, ignoreCooldown = false } = {}) {
   const db = await readDb()
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) return { ok: false, reason: '站点不存在' }
   const imported = provider.adminTokenSource === 'session'
+  if (provider.adminTokenSource === 'manual') return { ok: false, reason: '手动令牌不做自动覆盖' }
   if (!['login', 'session'].includes(provider.adminTokenSource)) return { ok: false, reason: '当前令牌不做自动覆盖，请账号登录启用续期' }
-  if (imported && (!provider.refreshTokenEnc || provider.kind !== 'sub2api')) return { ok: false, reason: '此网站会话没有可用的刷新令牌，请在站点重新登录并导入登录响应' }
+  if (provider.sessionDead && !force) {
+    return { ok: false, reason: provider.tokenRenewError || '站点的刷新会话已失效，请重新登录后导入登录响应' }
+  }
+  if (imported && !provider.refreshTokenEnc) return { ok: false, reason: '此网站会话没有可用的刷新令牌，请在站点重新登录并导入登录响应' }
   if (!provider.loginCred && !provider.refreshTokenEnc) return { ok: false, reason: '没有登录凭据，请重新登录' }
-  if (!reloginAllowed(providerId)) return { ok: false, reason: '自动续期冷却中（10 分钟内已尝试过）' }
+  if (!ignoreCooldown && !reloginAllowed(providerId)) return { ok: false, reason: '自动续期冷却中（10 分钟内已尝试过）' }
   markRelogin(providerId)
+  let deadSession = false
   try {
     let result
     let method = 'login'
-    if (provider.kind === 'sub2api' && provider.refreshTokenEnc) {
+    if (provider.refreshTokenEnc) {
       try {
         result = await providers.refreshProviderToken({
           baseUrl: provider.baseUrl,
@@ -2881,12 +2907,14 @@ async function renewProviderSession(providerId) {
             : error.message || String(error))
         }
         // 刷新被站点拒绝：只要存了账号密码就退回账号登录。session 导入的站
-        // 也可能另存了账号密码（秋实测 refresh 已失效、账号登录却可用），
-        // 以前这里见 imported 就直接判死，链永远停在「请重新登录」。
+        // 也可能另存了账号密码（秋实测 refresh 已失效、账号登录却可用）。
         if (!provider.loginCred) {
+          deadSession = true
           throw new Error(imported
-            ? '网站刷新会话已失效或被拒绝，请在站点重新登录、完成人机验证后导入新的登录响应'
-            : error.message || String(error))
+            ? (error.status === 401
+                ? '站点的刷新会话已失效（登录会话到期或被撤销，刷新令牌救不回来），请在站点重新登录后导入新的登录响应'
+                : `站点拒绝了刷新请求（HTTP ${error.status}，可能是临时风控或接口异常），已暂停自动续期并会在稍后重试；若持续失败请重新登录后导入登录响应`)
+            : (error.message || String(error)))
         }
       }
     }
@@ -2910,12 +2938,14 @@ async function renewProviderSession(providerId) {
         .some((key) => JSON.stringify(p[key]) !== JSON.stringify(provider[key]))) return false
       p.adminToken = tokenEnc
       p.adminTokenTail = String(result.token).slice(-6)
-      p.refreshTokenEnc = refreshEnc
+      if (refreshEnc) p.refreshTokenEnc = refreshEnc
       p.adminTokenExpiresAt = result.expiresAt || null
       p.tokenRenewedAt = nowIso()
+      p.tokenRenewAttemptAt = nowIso()
       p.tokenRenewMethod = method
       if (method === 'login') p.adminUserId = result.userId || p.adminUserId || null
       p.tokenRenewError = null
+      p.sessionDead = false
       p.tokenStatus = 'ok'
       p.tokenStatusAt = nowIso()
       p.tokenStatusMessage = null
@@ -2936,6 +2966,13 @@ async function renewProviderSession(providerId) {
       const p = db.providers.find((x) => x.id === providerId)
       if (!p || JSON.stringify(p.adminToken) !== JSON.stringify(provider.adminToken)) return
       p.tokenRenewError = message
+      p.tokenRenewAttemptAt = nowIso()
+      if (deadSession) {
+        p.sessionDead = true
+        p.tokenStatus = 'invalid'
+        p.tokenStatusAt = nowIso()
+        p.tokenStatusMessage = message
+      }
       // 验证码历史要留住：这次是验证码，下次哪怕错误是别的，也不能判成「能自动重登」
       if (isCaptchaError(message)) p.tokenCaptchaAt = nowIso()
       p.updatedAt = nowIso()
@@ -3030,7 +3067,7 @@ async function probeRefreshOnly(providerId) {
   const db = await readDb()
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) return { ok: false, reason: '站点不存在' }
-  if (provider.kind !== 'sub2api' || !provider.refreshTokenEnc) {
+  if (!provider.refreshTokenEnc) {
     // 北辰那种「只贴了 access_token」的会话就走这里：只说明原因，不去撞登录/验证码
     return { ok: false, reason: 'no-refresh-token' }
   }
@@ -3090,7 +3127,7 @@ async function probeRefreshOnly(providerId) {
  */
 export async function checkTokenRenewalHealth({ logger = console } = {}) {
   const db = await readDb()
-  const targets = db.providers.filter((p) => p.kind === 'sub2api' && p.refreshTokenEnc)
+  const targets = db.providers.filter((p) => p.refreshTokenEnc)
   const results = []
   for (const provider of targets) {
     const r = await testTokenRenewal(provider.id).catch((error) => ({ ok: false, error: String(error?.message || error) }))
@@ -3177,19 +3214,74 @@ export function isCaptchaError(message) {
 export function proactiveLoginCandidates(db, now = Date.now()) {
   const out = []
   for (const p of (db && db.providers) || []) {
+    if (p.paused) continue
     // 临期主动续期的范围要包括「只有浏览器登录态」的站：它们没有账号也没有 refresh，
     // 但续期链会重读一次 Chrome——用户这期间在浏览器里刷新过，就能读到新令牌顺延。
-    // 以前这里要求必须有 refresh/账号，正好把它们排除在外，等于放弃了最后一次机会。
     if (!['login', 'session', 'long-lived'].includes(p.adminTokenSource) && !p.browserSync) continue
-    const selfRenew = ['login', 'session'].includes(p.adminTokenSource)
-      ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : 'browser')
-      : 'browser'
-    const deadline = tokenDeadlineOf(p, selfRenew, now)
-    if (!deadline.expiresAt) continue
-    if (deadline.level !== 'warn' && deadline.level !== 'urgent') continue
-    out.push({ id: p.id, name: p.name, level: deadline.level, expiresAt: deadline.expiresAt })
+    if (p.sessionDead || p.tokenStatus === 'invalid') {
+      const lastTry = Date.parse(p.tokenRenewAttemptAt || '')
+      if (Number.isFinite(lastTry) && now - lastTry < DEAD_RETRY_MS) continue
+      if (renewModeOf(p) || p.browserSync) {
+        out.push({ id: p.id, name: p.name, level: 'urgent', expiresAt: p.adminTokenExpiresAt || null, force: true })
+      }
+      continue
+    }
+    const expiresRaw = p.adminTokenExpiresAt || (p.browserSync && p.browserSync.expiresAt) || null
+    const expiresAt = Date.parse(expiresRaw || '')
+    if (!Number.isFinite(expiresAt)) continue
+    const issuedAt = Date.parse(p.tokenRenewedAt || '')
+    const lifetime = Number.isFinite(issuedAt) && expiresAt > issuedAt ? expiresAt - issuedAt : 0
+    // 有签发时间：提前量按寿命一半算（不超过寿命一半）；老数据没有签发时间：退回 72h 临期线。
+    const base = Math.max(RENEW_LEAD_MIN_MS, lifetime * RENEW_LEAD_RATIO)
+    const lead = lifetime > 0 ? Math.min(base, lifetime / 2) : 72 * 3600 * 1000
+    if (expiresAt - now > lead) continue
+    out.push({
+      id: p.id,
+      name: p.name,
+      level: expiresAt - now <= 24 * 3600 * 1000 ? 'urgent' : 'warn',
+      expiresAt: expiresRaw,
+      force: false,
+    })
   }
   return out
+}
+
+/**
+ * 兼容旧调用：按到期时间/熔断重试挑出该续期的站，直接跑 autoRelogin。
+ * 调度器现在走 runRenewChain；这个入口保留给脚本与单测。
+ */
+export async function renewExpiringSessions({ db: knownDb = null, logger = console, now = Date.now() } = {}) {
+  const db = knownDb || (await readDb())
+  const due = []
+  for (const p of db.providers) {
+    if (p.paused || !p.adminToken) continue
+    if (!renewModeOf(p)) continue
+    if (p.sessionDead || p.tokenStatus === 'invalid') {
+      const lastTry = Date.parse(p.tokenRenewAttemptAt || '')
+      if (Number.isFinite(lastTry) && now - lastTry < DEAD_RETRY_MS) continue
+      due.push({ provider: p, force: true })
+      continue
+    }
+    const expiresAt = Date.parse(p.adminTokenExpiresAt || '')
+    if (!Number.isFinite(expiresAt)) continue
+    const issuedAt = Date.parse(p.tokenRenewedAt || '')
+    const lifetime = Number.isFinite(issuedAt) && expiresAt > issuedAt ? expiresAt - issuedAt : 0
+    const base = Math.max(RENEW_LEAD_MIN_MS, lifetime * RENEW_LEAD_RATIO)
+    const lead = lifetime > 0 ? Math.min(base, lifetime / 2) : 72 * 3600 * 1000
+    if (expiresAt - now > lead) continue
+    due.push({ provider: p, force: false })
+  }
+  const results = []
+  for (const { provider: p, force } of due) {
+    const result = await autoRelogin(p.id, { force }).catch((error) => ({ ok: false, reason: error.message }))
+    results.push({ providerId: p.id, name: p.name, ...result })
+    if (result.ok) {
+      logger.info?.(`[续期] ${p.name}：${force ? '失效会话重试' : '到期前主动续期'}成功（${result.method === 'refresh' ? '刷新令牌' : '账号密码'}）`)
+    } else if (!force) {
+      logger.warn?.(`[续期] ${p.name}：到期前续期失败——${result.reason}`)
+    }
+  }
+  return results
 }
 
 /**
@@ -3211,7 +3303,7 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
   const auto = autoLogin || {}
   const sync = p && p.browserSync ? p.browserSync : null
   const renewal = ['login', 'session'].includes(p && p.adminTokenSource)
-    ? (p.kind === 'sub2api' && p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
+    ? (p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
     : null
 
   // 「同步过」不等于「现在还能用」：浏览器那份令牌有自己的到期时间。
@@ -3235,7 +3327,7 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
   if (browserSynced) {
     return { tier: 'conditional', reason: '只有浏览器登录态，会话过期要重新登录' }
   }
-  if (renewal === 'refresh' || (p && p.kind === 'sub2api' && p.refreshTokenEnc)) {
+  if (renewal === 'refresh' || (p && p.refreshTokenEnc)) {
     return { tier: 'conditional', reason: '只有短期 refresh_token，不能证明能一直轮换' }
   }
   if (auto.canAutoLogin === true) {
@@ -3292,7 +3384,7 @@ export function longTermRootCause(p, autoLogin, tier, probe, now = Date.now()) {
   if (tier !== 'conditional' && tier !== 'manual') return null
   const auto = autoLogin || {}
   const ev = (probe && probe.evidence) || null
-  const hasRefresh = Boolean(p && p.kind === 'sub2api' && p.refreshTokenEnc)
+  const hasRefresh = Boolean(p && p.refreshTokenEnc)
   // 验证码历史一旦留下就永远算被拦：这张站以后不判 auto
   const captcha = auto.captchaBlocked === true || (ev && ev.login === 'captcha') || Boolean(p && p.tokenCaptchaAt)
 
@@ -3619,11 +3711,9 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
-  const tokenRenewal = ['login', 'session'].includes(p.adminTokenSource)
-    ? (p.kind === 'sub2api' && refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null)
-    : null
+  const tokenRenewal = renewModeOf(p)
   const autoLogin = {
-    canAutoLogin: Boolean(loginCred) || (p.kind === 'sub2api' && Boolean(refreshTokenEnc)),
+    canAutoLogin: Boolean(loginCred) || Boolean(refreshTokenEnc),
     hasLoginCred: Boolean(loginCred),
     // 验证码历史一旦留下就永远算「被拦」：这次错误是别的（比如 refresh invalid）也不翻案
     captchaBlocked: isCaptchaError(p.tokenRenewError) || Boolean(p.tokenCaptchaAt),
@@ -3632,6 +3722,8 @@ export function publicProvider(p) {
   return {
     ...view,
     hasAdminToken: Boolean(adminToken),
+    sessionDead: Boolean(p.sessionDead),
+    renewable: renewModeOf(p),
     // 只给布尔/时间/文案，密文一律不出这个函数
     // 只回账号名（便于界面回填），密码绝不外露
     loginUserName: p.loginUserName || null,
@@ -3640,7 +3732,7 @@ export function publicProvider(p) {
     // 验证码类型（用户可标注，决定后台静默/需人工辅助分档）
     captchaKind: p.captchaKind || null,
     // session 导入且没有 refresh_token：只能撑到过期，面板要红字提示
-    sessionRenewWarning: p.kind === 'sub2api' && p.adminTokenSource === 'session' && !refreshTokenEnc,
+    sessionRenewWarning: p.adminTokenSource === 'session' && !refreshTokenEnc,
     tokenRenewal,
     // 到期语义（可自动续 vs 必须重登）+ 预警等级：web 与插件共用这一个口径
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
@@ -3651,7 +3743,7 @@ export function publicProvider(p) {
       // 按证据**实时重算**，不沿用库里存的 probe.tier：判档口径改过几次，
       // 旧 probe 存的是旧代码的结论（秋/rapid 就因此卡在错的档上）。
       const base = (p.longTermProbe && p.longTermProbe.evidence)
-        ? gradeLongTerm(p, p.longTermProbe.evidence, Boolean(loginCred), Boolean(p.kind === 'sub2api' && refreshTokenEnc))
+        ? gradeLongTerm(p, p.longTermProbe.evidence, Boolean(loginCred), Boolean(refreshTokenEnc))
         : longTermTier(p, autoLogin)
       const ev = (p.longTermProbe && p.longTermProbe.evidence) || null
       const rootCause = longTermRootCause(p, autoLogin, base.tier, p.longTermProbe)

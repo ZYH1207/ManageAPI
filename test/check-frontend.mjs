@@ -1237,6 +1237,9 @@ console.log('\n[批量建 Key] 站点定价页按分组多选，只创建所选�
   ok(app.includes('/key-groups') && app.includes('/create-group-keys'),
     '候选分组与创建各走一个接口')
   ok(/concurrency:\s*2/.test(app), '前端默认 2 并发，不做无限并发')
+  const pickHandler = app.slice(app.indexOf("if (action === 'catalog-pick-group-key')"), app.indexOf("if (action === 'catalog-create-selected-keys')"))
+  ok(pickHandler.length > 0 && !/info\?\.selectable/.test(pickHandler), '分组勾选不因不可建 Key 被拦住')
+  ok(!/catalog-pick-chip[^`]*disabled/.test(app), '分组胶囊保留浏览能力，不输出 disabled')
   const cssBulk = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(cssBulk.includes('.catalog-pick-chip.is-key-picked'), '勾选态有独立样式')
 }

@@ -3034,6 +3034,10 @@ body.prov-dragging .drop-zone { display: flex; }
 }
 .site-pager { display: inline-flex; align-items: center; gap: 8px; }
 .site-pager .hint { margin: 0; }
+.paused-sites-drawer { margin: 8px 0 12px; padding: 10px 12px; }
+.paused-sites-drawer .keyrow { flex-wrap: wrap; gap: 8px; }
+.paused-sites-drawer .hint { overflow-wrap: anywhere; }
+.ch-stats small { margin-left: 4px; font-size: 10px; color: var(--accent); font-weight: 400; }
 .site-toolbar {
   display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap;
   padding-bottom: 0;
@@ -5083,6 +5087,10 @@ body.prov-dragging .drop-zone { display: flex; }
 .slot-chip.off { opacity: .55; }
 
 /* 角标现在跟在副行「原厂 x%」后面，不再是上标贴数字：尺寸压到与 11.5px 小字齐平 */
+/* 智能决策价格列：站价输入/输出 → 均价 → 原厂百分比，三行一个口径 */
+.dec-price-cell { text-align: right; white-space: nowrap; }
+.dec-price-detail { color: var(--faint); font-size: 11px; }
+.dec-price-avg { font-variant-numeric: tabular-nums; }
 .cell-subline .base-chip {
   vertical-align: baseline; margin-left: 4px;
   font-size: 9.5px; padding: 1px 3px; border-radius: 3px;

@@ -586,6 +586,62 @@ export async function fetchChannelMonitors({ baseUrl, adminToken, timeoutMs = 15
   return items
 }
 
+/**
+ * 拉渠道质量的公开静态快照（部分站点，如 Rapid 的
+ * /custom-spa/channel-status-bot.json）。
+ *
+ * 这些站点的 /api/v1/channel-monitors 只给基础探测字段，缓存命中率、
+ * 首字、真实可用率放在前端额外拿的公开快照里。没这个文件的站点（返回 404
+ * 或 HTML）不是错误——直接返回 null，调用方继续用基础监控数据。
+ *
+ * 与站点前端同一口径：只接受带 channels 数组的 JSON，并保留 generated_at
+ * 供调用方判断这份快照是否够新。
+ */
+export async function fetchChannelMetricSnapshot({ baseUrl, timeoutMs = 5000 } = {}) {
+  for (const origin of originCandidates(baseUrl)) {
+    try {
+      const payload = await requestJson(`${origin}/custom-spa/channel-status-bot.json`, {
+        timeoutMs,
+        headers: { 'Cache-Control': 'no-store' },
+      })
+      if (Array.isArray(payload?.channels)) return payload
+    } catch {
+      /* 站点没有这个快照：静默忽略，别影响基础监控 */
+    }
+  }
+  return null
+}
+
+/**
+ * 拉新版渠道监控矩阵（/api/v1/channel-monitor-v2/matrix）。
+ *
+ * 实测 yyds 这类站点把基础 /channel-monitors 返回空数组，真实数据在
+ * V3 页面的 matrix 接口里：按平台×分组给可用率、缓存率、首字 P50、
+ * 输出 TPS P50。参数与站点前端一致：group_by=platform_group、
+ * include_last_known=true，range 支持 90m / 24h / 7d / 30d。
+ */
+export async function fetchChannelMonitorMatrix({
+  baseUrl,
+  adminToken,
+  range = '7d',
+  timeoutMs = 15000,
+}) {
+  const origin = originOf(baseUrl, { stripApiPrefix: true })
+  if (!origin) throw new Error(`站点地址无法解析：${baseUrl}`)
+  const query = new URLSearchParams({
+    group_by: 'platform_group',
+    include_last_known: 'true',
+    range: String(range || '7d'),
+  })
+  const payload = await requestJson(`${origin}/api/v1/channel-monitor-v2/matrix?${query.toString()}`, {
+    apiKey: adminToken,
+    timeoutMs,
+  })
+  const data = payload?.data || {}
+  const items = Array.isArray(data.items) ? data.items : []
+  return { items, coverage: data.coverage || null }
+}
+
 export async function fetchAvailableChannels({ baseUrl, adminToken, timeoutMs = 10000 }) {
   const origin = originOf(baseUrl, { stripApiPrefix: true })
   if (!origin) throw new Error(`站点地址无法解析：${baseUrl}`)
@@ -937,13 +993,25 @@ export async function createProviderKey({
 }
 
 /** 删除站点后台令牌；只用于「建好但本地落库失败」的回滚，不供前端直接调用。 */
-export async function deleteProviderKey({ baseUrl, adminToken, keyId, timeoutMs = 10000 }) {
+export async function deleteProviderKey({ baseUrl, adminToken, keyId, timeoutMs = 10000, balanceUnit: explicitBalanceUnit = '' }) {
   if (!adminToken || !keyId) return false
   const origins = originCandidates(baseUrl)
+  let balanceUnit = String(explicitBalanceUnit || '').trim()
+  if (!balanceUnit) {
+    try {
+      const response = await fetch(`${origins[0]}/api/v1/auth/me`, {
+        headers: { Accept: 'application/json', Authorization: `Bearer ${adminToken}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      balanceUnit = String(response.headers.get('x-subnexus-balance-unit') || '').trim()
+      if (response.ok) await response.text().catch(() => {})
+    } catch {}
+  }
+  const headers = balanceUnit ? { 'X-Subnexus-Balance-Unit': balanceUnit } : {}
   for (const origin of origins) {
     try {
       await requestJson(`${origin}/api/v1/keys/${encodeURIComponent(String(keyId))}`, {
-        apiKey: adminToken, method: 'DELETE', timeoutMs,
+        apiKey: adminToken, method: 'DELETE', timeoutMs, extraHeaders: headers,
       })
       return true
     } catch {
@@ -1459,6 +1527,20 @@ export function tokenExpiresAt(data, now = Date.now()) {
 }
 
 /** Sub2API 官方旋转式刷新；失败保留 HTTP 状态供编排层决定是否允许重登。 */
+/** 从访问令牌 JWT 的 exp 推断到期时间（只读，不验签）：响应没带 expires_in 时的兜底。 */
+export function jwtExpiresAt(token) {
+  const parts = String(token || "").split(".")
+  if (parts.length !== 3) return null
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"))
+    const exp = Number(payload?.exp)
+    if (!Number.isFinite(exp) || exp <= 0) return null
+    const ms = exp * 1000
+    if (ms > 8.64e15) return null
+    return new Date(ms).toISOString()
+  } catch { return null }
+}
+
 export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
   if (!refreshToken) throw new Error('没有可用的刷新令牌')
   const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
@@ -1468,8 +1550,13 @@ export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 
     body: JSON.stringify({ refresh_token: refreshToken }),
   })
   const d = payload?.data ?? payload
-  if (payload?.success === false || (payload?.code != null && payload.code !== 0) || !d?.access_token || !d?.refresh_token) throw new Error('站点刷新响应未返回完整令牌对，请重新登录')
-  return { token: d.access_token, refreshToken: d.refresh_token || null, expiresAt: tokenExpiresAt(d), kind: 'sub2api' }
+  if (payload?.success === false || (payload?.code != null && payload.code !== 0) || !d?.access_token) throw new Error('站点刷新响应未返回 access_token，请重新登录')
+  return {
+    token: d.access_token,
+    refreshToken: d.refresh_token || d.refreshToken || null,
+    expiresAt: tokenExpiresAt(d) || jwtExpiresAt(d.access_token),
+    kind: 'sub2api',
+  }
 }
 
 /** 旧版 OneAPI/NewAPI 官方接口：显式生成会替换旧管理令牌，不能用于探测。 */
@@ -1522,9 +1609,9 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
         if (!token) throw new Error(`登录响应里没有 access_token：${JSON.stringify(d).slice(0, 120)}`)
         return {
           token,
-          userId: String(d?.user?.id ?? '') || null,
-          refreshToken: d?.refresh_token || null,
-          expiresAt: tokenExpiresAt(d),
+          userId: (() => { const raw = d?.user_id ?? d?.user?.id ?? d?.id; return raw === null || raw === undefined ? null : String(raw) })(),
+          refreshToken: d?.refresh_token || d?.refreshToken || null,
+          expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
           kind: 'sub2api',
         }
       }
@@ -1553,7 +1640,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
         token,
         userId: uid !== undefined && uid !== null ? String(uid) : null,
         refreshToken: null,
-        expiresAt: tokenExpiresAt(d),
+        expiresAt: tokenExpiresAt(d) || jwtExpiresAt(token),
         kind: kind === 'one-api' ? 'one-api' : 'new-api',
       }
     } catch (error) {
