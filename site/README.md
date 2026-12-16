@@ -16,10 +16,11 @@ python -m http.server 8000 -d site   # 或直接双击 index.html
 
 ```
 site/
-  index.html      单页：Hero / 能力 / 界面 / 快速开始 / 开源 / FAQ
+  index.html      中文单页：Hero / 能力 / 界面 / 快速开始 / 开源 / FAQ
+  en.html         英文单页，与 index.html 结构一致，右上角互切
   style.css       配色与 web/style.css 同源，改产品配色时同步这里
   main.js         主题切换、界面 Tab、复制按钮、GitHub 数据
-  assets/         截图（浅色 + 深色两套，WebP）
+  assets/         截图（中文/英文 × 浅色/深色，WebP）
 ```
 
 ## 截图

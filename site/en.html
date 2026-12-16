@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ManageAPI · Your AI relay manager</title>
+  <meta name="description" content="ManageAPI is your AI relay manager: a local tool to manage and monitor AI relay stations with cross-site pricing, degradation probes and a unified API gateway. Zero dependencies, no build step, data stays on your machine." />
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b0d10" media="(prefers-color-scheme: dark)" />
+  <meta property="og:title" content="ManageAPI · Your AI relay manager" />
+  <meta property="og:description" content="Cross-site pricing, degradation probes and a unified API gateway. Local-first, zero dependencies, data stays on your machine." />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="en_US" />
+  <link rel="alternate" hreflang="zh-CN" href="./" />
+  <link rel="alternate" hreflang="en" href="en.html" />
+  <link rel="alternate" hreflang="x-default" href="./" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230f746c'/%3E%3Cstop offset='1' stop-color='%230c615a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Cg fill='none' stroke='white' stroke-linecap='round'%3E%3Cg stroke-width='2.4'%3E%3Cpath d='M32 32L18 15.7'/%3E%3Cpath d='M32 32L42.6 15.1'/%3E%3Cpath d='M32 32L44.7 31.9'/%3E%3Cpath d='M32 32L18.9 36.3'/%3E%3Cpath d='M32 32L41 48.6'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='10.5' stroke-width='3.2'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='3.9' fill='white'/%3E%3Ccircle cx='16.05' cy='13.4' r='2.9' fill='white'/%3E%3Ccircle cx='44.16' cy='12.53' r='2.9' fill='white'/%3E%3Ccircle cx='47.67' cy='31.88' r='2.9' fill='white'/%3E%3Ccircle cx='16.06' cy='37.17' r='2.9' fill='white'/%3E%3Ccircle cx='42.4' cy='51.26' r='2.9' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+  <script>
+    (function () {
+      var key = 'mapi-site-theme';
+      var saved = null;
+      try { saved = localStorage.getItem(key); } catch (e) {}
+      var dark = saved ? saved === 'dark' : !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="#" aria-label="ManageAPI home">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="lgSite" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#0f746c" />
+              <stop offset="1" stop-color="#0c615a" />
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="14" fill="url(#lgSite)" />
+          <g fill="none" stroke="#fff" stroke-linecap="round">
+            <g stroke-width="1.45">
+              <path d="M32 32L18 15.7" /><path d="M32 32L42.6 15.1" /><path d="M32 32L44.7 31.9" />
+              <path d="M32 32L18.9 36.3" /><path d="M32 32L41 48.6" />
+            </g>
+            <circle cx="32" cy="32" r="10.5" stroke-width="2.2" />
+            <circle cx="16.05" cy="13.4" r="2.35" stroke-width="2" />
+            <circle cx="44.16" cy="12.53" r="2.35" stroke-width="2" />
+            <circle cx="47.67" cy="31.88" r="2.35" stroke-width="2" />
+            <circle cx="16.06" cy="37.17" r="2.35" stroke-width="2" />
+            <circle cx="42.4" cy="51.26" r="2.35" stroke-width="2" />
+          </g>
+          <circle cx="32" cy="32" r="3.3" fill="#fff" />
+        </svg>
+        <span>ManageAPI</span>
+      </a>
+      <nav class="nav-links" aria-label="Site navigation">
+        <a href="#features">Features</a>
+        <a href="#screens">Interface</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="#open-source">Open source</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <a class="lang-btn" href="./" hreflang="zh-CN" lang="zh-CN" aria-label="切换到中文" title="切换到中文">中文</a>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+          </svg>
+        </button>
+        <a class="btn btn-ghost btn-small" href="https://github.com/ZYH1207/ManageAPI" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+          </svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap">
+        <div class="badge"><i></i>v0.6.1 · Local-first AI relay gateway</div>
+        <h1>Your AI relay manager.</h1>
+        <p class="lead">Manage and monitor the AI relay stations you buy: cross-site pricing, degradation probes and a unified API gateway. Zero dependencies, no build step — all data stays on your machine.</p>
+        <div class="hero-cta">
+          <a class="btn" href="#quickstart">Get started →</a>
+          <a class="btn btn-ghost" href="https://github.com/ZYH1207/ManageAPI" target="_blank" rel="noopener">View on GitHub</a>
+        </div>
+        <div class="meta-row">
+          <span>v0.6.1</span>
+          <span>Node ≥ 20</span>
+          <span>0 dependencies</span>
+          <span>MIT</span>
+          <span>Local-first</span>
+        </div>
+        <div class="hero-shot">
+          <div class="frame">
+            <div class="frame-bar">
+              <span class="frame-dots"><i></i><i></i><i></i></span>
+              <span class="frame-url">127.0.0.1:4319</span>
+            </div>
+            <img
+              data-src-light="assets/shot-overview-en-light.webp"
+              data-src-dark="assets/shot-overview-en-dark.webp"
+              src="assets/shot-overview-en-light.webp"
+              width="1440" height="900" fetchpriority="high" decoding="async"
+              alt="ManageAPI overview page: station balances, actual spend, token usage and station ranking" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="eyebrow">CORE FEATURES</div>
+          <h2>Make sense of your relay stations.</h2>
+          <p>Three capabilities for the three things that go wrong: you can't tell which station is cheaper, you can't tell if the model was degraded, and switching between them is a chore.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7h15m0 0-3.5-3.5M19 7l-3.5 3.5M20 17H5m0 0 3.5 3.5M5 17l3.5-3.5" />
+              </svg>
+            </div>
+            <h3>Cross-site pricing</h3>
+            <p>List prices, group multipliers, billing basis and FX are normalised to one yardstick. Impossible prices are blocked outright — better to rank nothing than to crown a fake bargain.</p>
+            <div class="formula">price = list × multiplier × basis ÷ FX</div>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12h4l3-8 4 16 3-8h4" />
+              </svg>
+            </div>
+            <h3>Degradation probes</h3>
+            <p>Fingerprint, truncation, billing and cache probes catch relays that still answer but quietly swap the model. Scores expire after 6 hours and expired data never picks a route.</p>
+            <div class="formula">probe quality = availability × integrity</div>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 3v6m0 6v6M3 12h6m6 0h6" />
+                <circle cx="12" cy="3" r="1" /><circle cx="12" cy="21" r="1" />
+                <circle cx="3" cy="12" r="1" /><circle cx="21" cy="12" r="1" />
+              </svg>
+            </div>
+            <h3>Unified gateway</h3>
+            <p>One endpoint takes all traffic; OpenAI / Responses / Anthropic / Gemini share one Key. If the first station fails, the next candidate is tried before the response is committed.</p>
+            <div class="formula">effective cost = expected price ÷ quality</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-surface" id="screens">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="eyebrow">INTERFACE</div>
+          <h2>Nine pages, each with one job.</h2>
+          <p>From the overview to the request log — here are the five most-used pages; start it locally to see the rest.</p>
+        </div>
+        <div class="tabbar" role="tablist" aria-label="Interface screenshots">
+          <button class="tab" role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true" type="button"><span class="num">01</span>Overview</button>
+          <button class="tab" role="tab" id="tab-pricing" aria-controls="panel-pricing" aria-selected="false" type="button"><span class="num">02</span>Pricing</button>
+          <button class="tab" role="tab" id="tab-decision" aria-controls="panel-decision" aria-selected="false" type="button"><span class="num">03</span>Routing</button>
+          <button class="tab" role="tab" id="tab-probes" aria-controls="panel-probes" aria-selected="false" type="button"><span class="num">04</span>Probes</button>
+          <button class="tab" role="tab" id="tab-gateway" aria-controls="panel-gateway" aria-selected="false" type="button"><span class="num">05</span>Gateway</button>
+        </div>
+        <div class="tabpanels">
+          <div class="tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+            <figure class="shot">
+              <div class="frame">
+                <div class="frame-bar"><span class="frame-dots"><i></i><i></i><i></i></span><span class="frame-url">127.0.0.1:4319/#overview</span></div>
+                <img data-src-light="assets/shot-overview-en-light.webp" data-src-dark="assets/shot-overview-en-dark.webp"
+                  src="assets/shot-overview-en-light.webp" width="1440" height="900" loading="lazy" decoding="async"
+                  alt="ManageAPI overview page: station balances, actual spend, token usage and station ranking" />
+              </div>
+              <figcaption><b>Overview</b><span>One-line verdict, balance trend, station ranking</span></figcaption>
+            </figure>
+          </div>
+          <div class="tabpanel" role="tabpanel" id="panel-pricing" aria-labelledby="tab-pricing" hidden>
+            <figure class="shot">
+              <div class="frame">
+                <div class="frame-bar"><span class="frame-dots"><i></i><i></i><i></i></span><span class="frame-url">127.0.0.1:4319/#pricing</span></div>
+                <img data-src-light="assets/shot-pricing-en-light.webp" data-src-dark="assets/shot-pricing-en-dark.webp"
+                  src="assets/shot-pricing-en-light.webp" width="1440" height="900" loading="lazy" decoding="async"
+                  alt="ManageAPI pricing page: comparing the same model across stations" />
+              </div>
+              <figcaption><b>Pricing</b><span>Compare the same model across stations; edit prices inline</span></figcaption>
+            </figure>
+          </div>
+          <div class="tabpanel" role="tabpanel" id="panel-decision" aria-labelledby="tab-decision" hidden>
+            <figure class="shot">
+              <div class="frame">
+                <div class="frame-bar"><span class="frame-dots"><i></i><i></i><i></i></span><span class="frame-url">127.0.0.1:4319/#decision</span></div>
+                <img data-src-light="assets/shot-decision-en-light.webp" data-src-dark="assets/shot-decision-en-dark.webp"
+                  src="assets/shot-decision-en-light.webp" width="1440" height="900" loading="lazy" decoding="async"
+                  alt="ManageAPI routing page: candidate order, quality and effective cost" />
+              </div>
+              <figcaption><b>Routing</b><span>Candidate order, quality and effective cost; reorder by hand</span></figcaption>
+            </figure>
+          </div>
+          <div class="tabpanel" role="tabpanel" id="panel-probes" aria-labelledby="tab-probes" hidden>
+            <figure class="shot">
+              <div class="frame">
+                <div class="frame-bar"><span class="frame-dots"><i></i><i></i><i></i></span><span class="frame-url">127.0.0.1:4319/#probes</span></div>
+                <img data-src-light="assets/shot-probes-en-light.webp" data-src-dark="assets/shot-probes-en-dark.webp"
+                  src="assets/shot-probes-en-light.webp" width="1440" height="900" loading="lazy" decoding="async"
+                  alt="ManageAPI probes page: fingerprint, truncation, billing and cache results" />
+              </div>
+              <figcaption><b>Probes</b><span>Fingerprint / truncation / billing / cache checks</span></figcaption>
+            </figure>
+          </div>
+          <div class="tabpanel" role="tabpanel" id="panel-gateway" aria-labelledby="tab-gateway" hidden>
+            <figure class="shot">
+              <div class="frame">
+                <div class="frame-bar"><span class="frame-dots"><i></i><i></i><i></i></span><span class="frame-url">127.0.0.1:4319/#gateway</span></div>
+                <img data-src-light="assets/shot-gateway-en-light.webp" data-src-dark="assets/shot-gateway-en-dark.webp"
+                  src="assets/shot-gateway-en-light.webp" width="1440" height="900" loading="lazy" decoding="async"
+                  alt="ManageAPI gateway page: endpoint, API keys and recent routing logs" />
+              </div>
+              <figcaption><b>Gateway</b><span>One endpoint for all traffic, with routing logs</span></figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="eyebrow">QUICK START</div>
+          <h2>Three commands and you're up.</h2>
+          <p>Requires Node.js ≥ 20. No npm install, no build step.</p>
+        </div>
+        <div class="quick-grid">
+          <ol class="steps">
+            <li>
+              <span class="n">1</span>
+              <div><h3>Add a station</h3><p>Open the Stations page and paste the relay base URL (ending in <code>/v1</code>) and its Key.</p></div>
+            </li>
+            <li>
+              <span class="n">2</span>
+              <div><h3>Sync once</h3><p>Pull models, balance and groups. If the group isn't detected, pick your tier by hand.</p></div>
+            </li>
+            <li>
+              <span class="n">3</span>
+              <div><h3>Run a probe</h3><p>Let it learn which stations to trust. Anything below 0.8 falls back by default and is skipped for routing.</p></div>
+            </li>
+            <li>
+              <span class="n">4</span>
+              <div><h3>Point your client</h3><p>Set the client's Base URL to the gateway and use a Key starting with <code>sk-mapi-</code>.</p></div>
+            </li>
+          </ol>
+          <div>
+            <div class="terminal">
+              <div class="terminal-bar">
+                <span class="terminal-dots"><i></i><i></i><i></i></span>
+                <span class="terminal-title">bash</span>
+                <button class="copy-btn" type="button" id="copy-cmd"
+                  data-copy="git clone https://github.com/ZYH1207/ManageAPI.git&#10;cd ManageAPI&#10;node daemon/index.js"
+                  data-copied="Copied">Copy</button>
+              </div>
+<pre><code><span class="t-prompt">$</span> git clone https://github.com/ZYH1207/ManageAPI.git
+<span class="t-prompt">$</span> cd ManageAPI
+<span class="t-prompt">$</span> node daemon/index.js
+<span class="t-ok">➜</span> <span class="t-dim">ManageAPI</span>  http://127.0.0.1:4319/</code></pre>
+            </div>
+            <p class="term-note">Then open <code>http://127.0.0.1:4319/</code>. On first launch it creates the data directory and encryption key in <code>~/.manage-api/</code>.</p>
+          </div>
+        </div>
+
+        <details class="clients">
+          <summary>
+            <span>Client endpoints</span>
+            <span class="hint">OpenAI / Responses / Anthropic / Gemini</span>
+            <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Client dialect</th><th>Base URL</th><th>Auth</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>OpenAI-compatible</td><td><code>http://127.0.0.1:4319/v1</code></td><td><code>Authorization: Bearer sk-mapi-...</code></td></tr>
+                <tr><td>OpenAI Responses (Codex)</td><td><code>http://127.0.0.1:4319/v1</code></td><td><code>Authorization: Bearer sk-mapi-...</code></td></tr>
+                <tr><td>Anthropic Messages</td><td><code>http://127.0.0.1:4319</code></td><td><code>x-api-key: sk-mapi-...</code></td></tr>
+                <tr><td>Gemini</td><td><code>http://127.0.0.1:4319</code></td><td><code>x-goog-api-key: sk-mapi-...</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section" id="open-source">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="eyebrow">OPEN SOURCE</div>
+          <h2>MIT licensed, source in the open.</h2>
+          <p>Code, issues and releases live on GitHub. The gateway only listens on localhost and your data stays on your machine.</p>
+        </div>
+        <div class="oss-card">
+          <div>
+            <div class="repo-line">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" /></svg>
+              <span>ZYH1207 / ManageAPI</span>
+            </div>
+            <h3>Manage and monitor your AI relay stations</h3>
+            <p class="oss-desc">Cross-site pricing, degradation probes and a unified API gateway. A local OpenAI-compatible gateway with zero dependencies and data that stays on your machine.</p>
+            <div class="chips">
+              <span class="chip">MIT License</span>
+              <span class="chip">JavaScript</span>
+              <span class="chip">Node ≥ 20</span>
+              <span class="chip">0 dependencies</span>
+            </div>
+            <div class="oss-actions">
+              <a class="btn" href="https://github.com/ZYH1207/ManageAPI" target="_blank" rel="noopener">
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" /></svg>
+                Star on GitHub
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/ZYH1207/ManageAPI/issues" target="_blank" rel="noopener">Open an issue / feedback</a>
+            </div>
+            <div class="oss-links">
+              <a href="https://github.com/ZYH1207/ManageAPI/releases" target="_blank" rel="noopener">Releases</a>
+              <a href="https://github.com/ZYH1207/ManageAPI/tree/main/docs" target="_blank" rel="noopener">Docs</a>
+              <button class="link-btn" type="button" data-copy="361801207" data-copied="Group number copied">QQ group 361801207</button>
+              <a href="mailto:2385377554@qq.com">Email</a>
+              <a href="https://zyh1207.github.io/" target="_blank" rel="noopener">Blog</a>
+            </div>
+          </div>
+          <div class="oss-side">
+            <div class="oss-stats">
+              <div class="stat"><div class="v accent" id="gh-stars">9</div><div class="k">Stars</div></div>
+              <div class="stat"><div class="v">v0.6.1</div><div class="k">Latest version</div></div>
+              <div class="stat"><div class="v">MIT</div><div class="k">License</div></div>
+              <div class="stat"><div class="v">JavaScript</div><div class="k">Language</div></div>
+              <div class="oss-meta"><span id="gh-issues">1</span> open issue · Last commit 2026-12-11 · Snapshot 2026-12-16</div>
+            </div>
+            <p class="oss-note">No telemetry, ad tracking or automatic crash reporting. Credentials are encrypted with AES-256-GCM; backups stay on your machine.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="faq">
+      <div class="wrap">
+        <div class="section-head faq-head">
+          <div class="eyebrow">FAQ</div>
+          <h2>Frequently asked questions</h2>
+        </div>
+        <div class="faq">
+          <details>
+            <summary>Where is my data stored?</summary>
+            <p>Everything lives in <code>~/.manage-api/</code>: <code>db.json</code>, <code>master.key</code>, <code>usage.json</code> and friends. Credentials are encrypted with AES-256-GCM and <code>master.key</code> is mode 0600. Backups are written at startup and every 24 hours to <code>manage-api-backups/</code>, keeping 30 copies by default.</p>
+          </details>
+          <details>
+            <summary>Do I need a public server?</summary>
+            <p>No — and it's not recommended. The daemon only listens on <code>127.0.0.1</code> and validates the Host header against DNS rebinding; don't put a reverse proxy in front of it and expose it to the internet.</p>
+          </details>
+          <details>
+            <summary>Which clients are supported?</summary>
+            <p>OpenAI-compatible, OpenAI Responses (Codex), Anthropic Messages and Gemini all share one Key, routing, accounting and monthly limits. Embeddings and images aren't supported yet.</p>
+          </details>
+          <details>
+            <summary>How do probes detect degraded models?</summary>
+            <p>Each model gets 3–5 streaming requests checking fingerprint, truncation, billing and cache. Availability and integrity are scored separately; scores expire after 6 hours by default, and anything below 0.8 is marked unavailable and falls back.</p>
+          </details>
+          <details>
+            <summary>How do I use free quota?</summary>
+            <p>The free pool is separate and never enters paid pricing or automatic routing. Use <code>/free/v1</code> or the <code>free/</code> model prefix. When it runs out you get <code>402 free_pool_exhausted</code> instead of a silent fallback to paid stations.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="#" aria-label="ManageAPI home">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <defs>
+                <linearGradient id="lgFoot" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#0f746c" />
+                  <stop offset="1" stop-color="#0c615a" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="14" fill="url(#lgFoot)" />
+              <g fill="none" stroke="#fff" stroke-linecap="round">
+                <g stroke-width="1.45">
+                  <path d="M32 32L18 15.7" /><path d="M32 32L42.6 15.1" /><path d="M32 32L44.7 31.9" />
+                  <path d="M32 32L18.9 36.3" /><path d="M32 32L41 48.6" />
+                </g>
+                <circle cx="32" cy="32" r="10.5" stroke-width="2.2" />
+                <circle cx="16.05" cy="13.4" r="2.35" stroke-width="2" />
+                <circle cx="44.16" cy="12.53" r="2.35" stroke-width="2" />
+                <circle cx="47.67" cy="31.88" r="2.35" stroke-width="2" />
+                <circle cx="16.06" cy="37.17" r="2.35" stroke-width="2" />
+                <circle cx="42.4" cy="51.26" r="2.35" stroke-width="2" />
+              </g>
+              <circle cx="32" cy="32" r="3.3" fill="#fff" />
+            </svg>
+            <span>ManageAPI</span>
+          </a>
+          <p>A local-first manager and monitor for your AI relay stations. Cross-site pricing, degradation probes and a unified API gateway.</p>
+        </div>
+        <div class="footer-col">
+          <h4>Product</h4>
+          <a href="#features">Features</a>
+          <a href="#screens">Interface</a>
+          <a href="#quickstart">Quick start</a>
+          <a href="#faq">FAQ</a>
+        </div>
+        <div class="footer-col">
+          <h4>Resources</h4>
+          <a href="https://github.com/ZYH1207/ManageAPI" target="_blank" rel="noopener">GitHub repo</a>
+          <a href="https://github.com/ZYH1207/ManageAPI/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/ZYH1207/ManageAPI/tree/main/docs" target="_blank" rel="noopener">Docs</a>
+          <a href="https://github.com/ZYH1207/ManageAPI/issues" target="_blank" rel="noopener">Issues</a>
+        </div>
+        <div class="footer-col">
+          <h4>Community</h4>
+          <button type="button" data-copy="361801207" data-copied="Group number copied">QQ group 361801207</button>
+          <a href="mailto:2385377554@qq.com">2385377554@qq.com</a>
+          <a href="https://zyh1207.github.io/" target="_blank" rel="noopener">Blog</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 ZYH · MIT License</span>
+        <span>Local-first · Listens on 127.0.0.1 only</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

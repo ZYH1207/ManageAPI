@@ -8,12 +8,16 @@
   var root = document.documentElement
   var THEME_KEY = 'mapi-site-theme'
   var themeBtn = document.getElementById('theme-toggle')
+  var isEN = (root.lang || '').toLowerCase().indexOf('en') === 0
+  var STR = isEN
+    ? { toDark: 'Switch to dark mode', toLight: 'Switch to light mode', copyFailed: 'Copy failed' }
+    : { toDark: '切换到深色模式', toLight: '切换到浅色模式', copyFailed: '复制失败' }
 
   function applyTheme(theme) {
     root.dataset.theme = theme
     try { localStorage.setItem(THEME_KEY, theme) } catch (e) {}
     if (themeBtn) {
-      var label = theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'
+      var label = theme === 'dark' ? STR.toLight : STR.toDark
       themeBtn.setAttribute('aria-label', label)
       themeBtn.title = label
     }
@@ -120,8 +124,8 @@
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       copyText(btn.dataset.copy).then(
-        function () { flash(btn, btn.dataset.copied || '已复制') },
-        function () { flash(btn, '复制失败') }
+        function () { flash(btn, btn.dataset.copied || (isEN ? 'Copied' : '已复制')) },
+        function () { flash(btn, STR.copyFailed) }
       )
     })
   })
