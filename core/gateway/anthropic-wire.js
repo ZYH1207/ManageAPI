@@ -698,6 +698,11 @@ export function attachAnthropicSink(res, options = {}) {
     const source = headers && typeof headers === 'object' ? { ...headers } : {}
     const head = (payload) =>
       statusMessage ? rawWriteHead(status, statusMessage, payload) : rawWriteHead(status, payload)
+    // 纯透传（Anthropic 客户端 → Anthropic 原生上游）：响应字节原样走，
+    // 不翻成 Chat 再翻回来；由 daemon 在确定走透传后置位这个标记
+    if (res.__anthropicPassthrough) {
+      return head(headers && typeof headers === 'object' ? { ...headers } : undefined)
+    }
 
     if (status >= 400) {
       mode = 'error'
@@ -726,6 +731,7 @@ export function attachAnthropicSink(res, options = {}) {
   }
 
   res.write = (chunk, encoding, callback) => {
+    if (res.__anthropicPassthrough) return rawWrite(chunk, encoding, callback)
     if (mode === 'sse') {
       ensureTranslator().push(typeof chunk === 'string' ? chunk : String(chunk))
       if (callback) callback()
@@ -747,6 +753,7 @@ export function attachAnthropicSink(res, options = {}) {
   }
 
   res.end = (chunk, encoding, callback) => {
+    if (res.__anthropicPassthrough) return rawEnd(chunk, encoding, callback)
     // end(chunk, cb) 这种写法 Node 也认，回调不能吞掉——网关收尾时靠它判断落盘时机
     let cb = callback
     if (typeof encoding === 'function') {
