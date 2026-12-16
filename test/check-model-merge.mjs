@@ -139,6 +139,38 @@ console.log('[3b] 速率档建议带「可能不同价」标记')
   ok(Boolean(speed), '-highspeed 的建议被标成 speed（前端据此提示价格可能不同）')
 }
 
+console.log('[3c] 推理强度后缀只进「疑似」：不自动合并，按主模型分组给建议')
+{
+  // 形状归一一律不动推理强度：gemini-4-argon-high 仍是独立身份，不会被静默合并
+  eq(canonicalModelKey('gemini-4-argon-high'), 'gemini-4-argon-high', '推理强度不进入自动归一键')
+  eq(looseModelKey('gemini-4-argon-xhigh'), 'gemini-4-argon', '宽松键剥掉 -xhigh')
+  eq(looseModelKey('gemini-4-argon-high'), 'gemini-4-argon', '宽松键剥掉 -high')
+  eq(looseModelKey('gemini-4-argon-low'), 'gemini-4-argon', '宽松键剥掉 -low')
+  eq(looseModelKey('gemini-4-argon-medium'), 'gemini-4-argon', '宽松键剥掉 -medium')
+  eq(looseModelKey('gemini-4-argon-minimal'), 'gemini-4-argon', '宽松键剥掉 -minimal')
+  eq(looseModelKey('qwen3-max'), 'qwen3-max', '-max 不是推理强度尾巴，不剥')
+
+  const names = [
+    'gemini-4-argon',
+    'gemini-4-argon-high',
+    'gemini-4-argon-low',
+    'gemini-4-argon-medium',
+    'gemini-4-argon-xhigh',
+    'gemini-4-hydrogen-tiered',
+    'gemini-4-hydrogen-tiered-high',
+    'gemini-4-hydrogen-tiered-xhigh',
+  ]
+  const { groups, suggestions } = mergeOverview(names, {})
+  eq(groups.length, 0, '推理强度变体不自动合并进主模型')
+  const argon = suggestions.find((s) => s.target === 'gemini-4-argon')
+  ok(Boolean(argon), '主模型与各推理强度出现在同一条疑似建议里')
+  eq(argon?.members.length, 5, '疑似建议包含主模型 + 4 个推理强度')
+  eq(argon?.reason, 'decor', '推理强度建议不标「可能不同价」')
+  const tiered = suggestions.find((s) => s.target === 'gemini-4-hydrogen-tiered')
+  ok(Boolean(tiered) && tiered.members.length === 3, '带 tiered 前缀的强度变体也归到自己的主模型下')
+  ok(!tiered?.members.some((m) => m.name === 'gemini-4-hydrogen'), 'tiered 变体不会串到无 tiered 的主模型')
+}
+
 // ------------------------------------------------------------ 生效点
 console.log('[4] 比价分组 / 路由匹配 / 网关模型清单')
 {

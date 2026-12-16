@@ -41,6 +41,12 @@ const RE_VERSION_V = /(^|[-_])v(\d)/g
 
 /** 装饰尾巴（合并建议用）：多数只是同一个模型的另一种叫法，但也可能不是 */
 const RE_DECOR = /-(?:thinking|preview|latest|beta|exp|hc)$/
+/**
+ * 推理强度尾巴（合并建议用）：同一模型按思考强度拆出来的变体，
+ * 例如 gemini-4-argon-high / -low / -medium / -xhigh。中转站通常同价，
+ * 但只列进「疑似」让用户点确认，不自动合并。
+ */
+const RE_EFFORT = /-(?:x-?high|high|medium|low|minimal)$/
 /** 速率档尾巴：官方通常单独计价，合并前必须看清价格 */
 const RE_SPEED = /-(?:highspeed|ultraspeed)$/
 
@@ -168,7 +174,7 @@ export function looseModelKey(name) {
   if (!s) return ''
   for (let round = 0; round < 3; round += 1) {
     const before = s
-    s = s.replace(RE_DECOR, '').replace(RE_SPEED, '').replace(RE_SHORT_DATE, '')
+    s = s.replace(RE_DECOR, '').replace(RE_EFFORT, '').replace(RE_SPEED, '').replace(RE_SHORT_DATE, '')
     if (s === before) break
   }
   return s.replace(/[-_]+/g, '-').replace(/^-+|-+$/g, '')

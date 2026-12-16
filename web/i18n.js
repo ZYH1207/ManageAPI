@@ -1595,7 +1595,7 @@ Object.assign(EN, {
     'When sites spell the same model differently (missing v, dash instead of dot, date suffix), the gateway counts them as two models. Merged spellings count as one in pricing, routing and the gateway model list. The name sent upstream is unchanged.',
   '已归并': 'Merged',
   '疑似还没合并': 'Possibly the same model',
-  '这些名字差在 -thinking / -preview / -highspeed 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。':
+  '这些名字差在 -thinking / -preview / -highspeed / -high / -low / -medium 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。':
     'These differ only by suffixes like -thinking / -preview / -highspeed: maybe just another name, maybe a genuinely different (often pricier) tier. Check the price before merging.',
   '没有需要归并的名字：每个模型在名下都只有一种写法。':
     'Nothing merged: every model has exactly one spelling.',
@@ -1634,7 +1634,7 @@ Object.assign(EN, {
     'When sites spell the same model differently (missing v, dash instead of dot, dated suffix), the gateway treats them as two models. Merged names count as one model in pricing, routing and the gateway model list. The name sent upstream is untouched.',
   '已归并': 'Merged',
   '疑似还没合并': 'Probably not merged yet',
-  '这些名字差在 -thinking / -preview / -highspeed 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。':
+  '这些名字差在 -thinking / -preview / -highspeed / -high / -low / -medium 这类尾巴上：可能只是叫法不同，也可能是真的不同型号（高速版常贵一倍）。确认价格后再合。':
     'These differ only by a -thinking / -preview / -highspeed suffix: possibly the same model, possibly a different (often pricier) tier. Check the price before merging.',
   '没有需要归并的名字：每个模型在名下都只有一种写法。':
     'Nothing to merge: every model has a single spelling here.',
