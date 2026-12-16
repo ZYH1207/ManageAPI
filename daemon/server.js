@@ -2645,14 +2645,23 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   // 同步主体仍是已有的 Key——导入只是顺手，不能让它把同步撜住。
   const syncTimeoutMs = Math.min(Number(db.settings.probeTimeoutMs) || 15000, 20000)
   let keyImport = { attempted: false, imported: 0, skipped: 0, total: 0, labels: [] }
+  let keyReconcile = { attempted: false, deletedCredentials: 0, deletedOffers: 0, groups: [], keptManual: [] }
+  let siteTokens = null
   try {
     const adminToken = await inv.ensureAdminToken(provider.id)
     if (adminToken) {
       const fetched = await withAdminToken(provider.id, (token, userId) =>
         providers.fetchTokenList({ baseUrl: provider.baseUrl, adminToken: token, userId, timeoutMs: syncTimeoutMs }),
       )
+      siteTokens = fetched.items
       const result = await inv.importProviderKeys(provider.id, fetched.items)
       keyImport = { attempted: true, ...result, source: fetched.source }
+      // 站点后台令牌列表是密钥的权威名单：读成功了就按它清掉已经删掉的本地 Key。
+      // 掩码列表也算权威（尾号仍能匹配）；空列表不算——站点偶发返回空时不能批量删库。
+      if (siteTokens.length > 0) {
+        const reconciliation = await inv.reconcileCredentials(provider.id, siteTokens)
+        keyReconcile = { attempted: true, ...reconciliation }
+      }
     }
   } catch (error) {
     keyImport = {
@@ -2668,7 +2677,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   await inv.refreshSiteUnitPrice(provider.id).catch(() => null)
   // 导入可能刚建了新 Key：目标清单要按落库后的台账重取
   let dbNow = db
-  if (keyImport.imported > 0) dbNow = await store.readDb()
+  if (keyImport.imported > 0 || keyReconcile.deletedCredentials.length > 0) dbNow = await store.readDb()
 
   // 同步模型时把该站**所有** Key 都试一遍，取并集。
   // 只试第一个 Key 是个坑：加了一把新 Key 之后，同步用的还是那把旧的，
@@ -2805,6 +2814,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
       perKey,
       failures,
       keyImport,
+      keyReconcile,
       // 余额与分组随同步一起做，前端据此给出一句完整反馈
       balance,
       groups,

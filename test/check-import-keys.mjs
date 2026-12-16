@@ -93,6 +93,52 @@ console.log('[1] importProviderKeys 单元断言（core 台账）')
 }
 console.log('')
 
+// ---------------------------------------------------------------- 对账单元层
+console.log('[1b] reconcileCredentials 单元断言：只删后台确实没有的 Key')
+{
+  const home = await mkdtemp(join(tmpdir(), 'mapi-keyrecon-'))
+  process.env.MANAGE_API_HOME = home
+  const inv = await import(pathToFileURL(join(ROOT, 'core/model/inventory.js')).href + '?reconcile=1')
+  const store = await import(pathToFileURL(join(ROOT, 'core/store/store.js')).href + '?reconcile=1')
+
+  try {
+    const provider = await inv.createProvider({ name: '对账站', baseUrl: 'http://127.0.0.1:5199/v1' })
+    const live = await inv.createCredential({ providerId: provider.id, label: 'live', secret: 'sk-live-1234', group: '在役分组' })
+    const stale = await inv.createCredential({ providerId: provider.id, label: 'stale', secret: 'sk-stale-5678', group: '废弃分组' })
+    const pinned = await inv.createCredential({ providerId: provider.id, label: 'pinned', secret: 'sk-pin-9999', group: '手选分组' })
+    await inv.updateCredential(pinned.id, { group: '手选分组', groupSource: 'manual' })
+    await inv.syncOffers(provider.id, live.id, ['model-live'], '在役分组')
+    await inv.syncOffers(provider.id, stale.id, ['model-gone'], '废弃分组')
+    await inv.syncOffers(provider.id, pinned.id, ['model-pin'], '手选分组')
+
+    const result = await inv.reconcileCredentials(provider.id, [
+      { key: 'sk-live-1234', name: 'live', group: '在役分组' },
+    ])
+    ok(JSON.stringify(result.deletedCredentials) === JSON.stringify([stale.id]), '只删后台没有的 Key')
+    ok(result.deletedOffers === 1, '同时删掉它名下的供给（得到 ' + result.deletedOffers + '）')
+    ok(JSON.stringify(result.groups) === JSON.stringify(['废弃分组']), '返回被清掉的旧分组名')
+    ok(JSON.stringify(result.keptManual) === JSON.stringify(['pinned']), '手选分组的 Key 保留并点名')
+
+    const db = await store.readDb()
+    const left = db.credentials.filter((c) => c.providerId === provider.id).map((c) => c.label)
+    ok(JSON.stringify(left) === JSON.stringify(['live', 'pinned']), '台账只剩在役与手选两把')
+    ok(!db.offers.some((o) => o.upstreamName === 'model-gone'), '旧分组的模型行也清掉')
+    ok(db.offers.some((o) => o.upstreamName === 'model-live') && db.offers.some((o) => o.upstreamName === 'model-pin'), '其他 Key 的模型行不受影响')
+
+    const again = await inv.reconcileCredentials(provider.id, [
+      { key: 'sk-live-1234', name: 'live', group: '在役分组' },
+    ])
+    ok(again.deletedCredentials.length === 0 && again.deletedOffers === 0, '重复对账幂等')
+    const masked = await inv.reconcileCredentials(provider.id, [
+      { key: 'CJLw****1234', name: 'live', group: '在役分组' },
+    ])
+    ok(masked.deletedCredentials.length === 0, '掩码列表按尾号认出在役 Key，不误删')
+  } finally {
+    await rm(home, { recursive: true, force: true }).catch(() => {})
+  }
+}
+console.log('')
+
 // ---------------------------------------------------------------- 端到端
 console.log('[2] 端到端：点同步 → 站上密钥自动进来并参与拉模型')
 const HOME = await mkdtemp(join(tmpdir(), 'mapi-keyimp-e2e-'))
@@ -108,6 +154,7 @@ const tokens = {
   },
 }
 
+let siteKeys = tokens
 const upstream = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   const send = (status, body) => {
@@ -117,7 +164,7 @@ const upstream = createServer((req, res) => {
   if (url.pathname === '/api/v1/keys') {
     const auth = String(req.headers.authorization || '')
     if (auth !== 'Bearer admin-token-1') return send(401, { error: 'unauthorized' })
-    return send(200, tokens)
+    return send(200, siteKeys)
   }
   if (url.pathname === '/v1/models') return send(200, { data: [{ id: 'test-model-a' }, { id: 'test-model-b' }] })
   return send(404, { error: 'not found' })
@@ -163,11 +210,11 @@ try {
     .providers.find((p) => p.name === '导入站')
 
   // 站上已有一把手工加过的 Key（与令牌一相同，只是少个前缀）
-  await call('POST', '/api/credentials', {
+  const k1 = (await call('POST', '/api/credentials', {
     providerId: provider.id,
     label: 'k1',
     secret: 'tok-alpha',
-  })
+  })).credentials.find((c) => c.label === 'k1')
 
   // 还没填令牌：导入静默跳过，同步照常
   const plain = await call('POST', `/api/providers/${provider.id}/sync`, {})
@@ -197,6 +244,24 @@ try {
   const second = await call('POST', `/api/providers/${provider.id}/sync`, {})
   ok(second.sync?.keyImport?.imported === 0, `第二轮不重复导入（得到 ${second.sync?.keyImport?.imported}）`)
   ok(second.sync?.keyImport?.skipped === 2, `第二轮全部跳过（得到 ${second.sync?.keyImport?.skipped}）`)
+
+  // 站上删掉一把 Key：本地台账与分组要跟着清，未同步的旧 Key 不再残留
+  siteKeys = { data: { items: [{ key: 'sk-tok-beta', name: '站上令牌二', group: 'vip' }] } }
+  const third = await call('POST', `/api/providers/${provider.id}/sync`, {})
+  const recon = third.sync?.keyReconcile
+  ok(recon?.attempted === true, '同步结果带 keyReconcile.attempted')
+  ok(recon?.deletedCredentials?.length === 1 && recon.deletedOffers === 2, `删掉 1 把失效 Key 及其 2 行供给（得到 ${recon?.deletedCredentials?.length}/${recon?.deletedOffers}）`)
+  ok(Array.isArray(recon?.groups), '对账结果带分组清单')
+  ok(third.credentials.filter((c) => c.providerId === provider.id).length === 1, '本地只剩站上还在的那把 Key')
+  ok(!third.offers.some((o) => o.credentialId === k1.id), '手工 Key 的模型行也清掉')
+  const groupsOnCard = new Set(third.offers.filter((o) => o.providerId === provider.id).map((o) => o.group || ''))
+  ok(!groupsOnCard.has('废弃分组'), '旧分组不再出现在供给台账里')
+
+  // 空令牌列表不算权威：站点偶发返回空时不能把整站 Key 清空
+  siteKeys = { data: { items: [] } }
+  const fourth = await call('POST', `/api/providers/${provider.id}/sync`, {})
+  ok(fourth.sync?.keyReconcile?.attempted === false, '空令牌列表不触发清理（attempted:false）')
+  ok(fourth.credentials.filter((c) => c.providerId === provider.id).length === 1, '空列表没有误删 Key')
 } finally {
   app.kill()
   upstream.close()

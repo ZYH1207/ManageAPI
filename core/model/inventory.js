@@ -507,8 +507,64 @@ export async function deleteCredential(id) {
     const before = db.credentials.length
     db.credentials = db.credentials.filter((c) => c.id !== id)
     if (db.credentials.length === before) throw new Error(`凭据不存在：${id}`)
-    db.offers = db.offers.filter((o) => o.credentialId !== id)
+    const dead = new Set(db.offers.filter((o) => o.credentialId === id).map((o) => o.id))
+    db.offers = db.offers.filter((o) => !dead.has(o.id))
+    // 与 deleteProvider / deleteGroup 保持一致：删供给时把按 offerId 记的引用一起清掉，
+    // 否则 traffic / manualOrder 里留下永远命中不到供给的孤儿键
+    pruneOfferRefs(db, dead)
     return { deleted: id }
+  })
+}
+
+/**
+ * 把本地台账与站点后台令牌列表对账，清掉后台已经不存在的 Key 及其供给。
+ *
+ * 只在成功读到一份**非空**令牌列表时调用：站点返回空列表可能是接口抽风，不能据此
+ * 把整站 Key 判死刑；掩码列表不算空——尾号仍能认出是哪把 Key。
+ * 保留两类 Key：明文精确匹配到的，以及掩码下按尾号认出的。另有一类用户明确手选过
+ * 分组（groupSource=manual）的 Key：它们可能是后台列表看不到的外部授权，属于商务事实，
+ * 自动对账不删，只在返回结果里点名，让用户自己决定。
+ *
+ * 删除供给时沿用 deleteCredential 的规则，把 traffic / manualOrder 引用一起清掉；
+ * 返回被删 Key 的分组，供调用方向用户报告「旧分组已清掉」。
+ *
+ * @param {string} providerId
+ * @param {Array<{id?:string, key?:string, name?:string}>} siteTokens fetchTokenList 的 items
+ * @returns {Promise<{deletedCredentials:string[], deletedOffers:number, groups:string[], keptManual:string[]}>}
+ */
+export async function reconcileCredentials(providerId, siteTokens) {
+  const tokens = Array.isArray(siteTokens) ? siteTokens : []
+  const db = await readDb()
+  const provider = db.providers.find((p) => p.id === providerId)
+  if (!provider) throw new Error(`站点不存在：${providerId}`)
+
+  const credentials = db.credentials.filter((c) => c.providerId === providerId)
+  const protectedIds = []
+  const stale = []
+  for (const credential of credentials) {
+    const secret = await decryptSecret(credential.secret).catch(() => '')
+    const hit = (secret && providers.matchTokenBySecret(tokens, secret)) ||
+      (credential.tail && providers.matchTokenByTail(tokens, credential.tail))
+    if (hit) continue
+    if (credential.groupSource === 'manual') protectedIds.push(credential)
+    else stale.push(credential)
+  }
+  if (stale.length === 0) {
+    return { deletedCredentials: [], deletedOffers: 0, groups: [], keptManual: protectedIds.map((c) => c.label) }
+  }
+  return mutate((db) => {
+    const staleIds = new Set(stale.map((c) => c.id))
+    db.credentials = db.credentials.filter((c) => !staleIds.has(c.id))
+    const dead = new Set(db.offers.filter((o) => staleIds.has(o.credentialId)).map((o) => o.id))
+    db.offers = db.offers.filter((o) => !dead.has(o.id))
+    pruneOfferRefs(db, dead)
+    const groups = [...new Set(stale.map((c) => normalizeGroup(c.group)).filter(Boolean))]
+    return {
+      deletedCredentials: stale.map((c) => c.id),
+      deletedOffers: dead.size,
+      groups,
+      keptManual: protectedIds.map((c) => c.label),
+    }
   })
 }
 

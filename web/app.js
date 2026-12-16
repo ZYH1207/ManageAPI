@@ -13800,6 +13800,13 @@ if (chartSiteBtn) {
     if (bal?.ok === true) parts.push(`余额 ${bal.remaining ?? '已更新'}`)
     if (grp?.ok === true && grp.matched > 0) parts.push(`${grp.matched} 个分组`)
     if (keyImport?.imported > 0) parts.push(t('新导入 {count} 把密钥', { count: keyImport.imported }))
+    const reconciled = syncResult?.sync?.keyReconcile
+    if (reconciled?.deletedCredentials?.length > 0) {
+      parts.push(t('清掉 {count} 把失效密钥', { count: reconciled.deletedCredentials.length }))
+    }
+    if (reconciled?.keptManual?.length > 0) {
+      failed.push(t('{count} 把密钥分组是手选的，未自动清理', { count: reconciled.keptManual.length }))
+    }
     const doneMsg = failed.length
       ? `部分完成：${failed.join('；')}`
       : (parts.length ? `已同步：${parts.join(' · ')}` : '已同步')
