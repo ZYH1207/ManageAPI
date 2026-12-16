@@ -22,8 +22,8 @@ const MAX_PER_TICK = 10
 const CHECK_INTERVAL_MS = 60000
 const FIRST_RUN_DELAY_MS = 5000
 const RETRY_INTERVAL_FLOOR_MIN = 10
-/** 令牌续期健康检查：默认 6 小时一次（只测 refresh，不碰账号登录/验证码） */
-const TOKEN_HEALTH_INTERVAL_DEFAULT = 360
+/** 令牌续期健康检查：默认每天一次（只测临期站的 refresh，不碰账号登录/验证码） */
+const TOKEN_HEALTH_INTERVAL_DEFAULT = 1440
 
 export function startProbeScheduler({ runProbes, collectMonitor = null, checkTokenHealth = null, logger = console }) {
   let running = false
@@ -129,8 +129,9 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, checkTok
         try {
           const check = typeof checkTokenHealth === 'function' ? checkTokenHealth : inv.checkTokenRenewalHealth
           const results = await check({ logger })
-          const okCount = results.filter((r) => r.ok).length
-          logger.info?.(`[令牌健康] 本轮探测 ${okCount}/${results.length} 个站点刷新正常`)
+          const probed = results.filter((r) => !r.skipped)
+          const okCount = probed.filter((r) => r.ok).length
+          if (probed.length > 0) logger.info?.(`[令牌健康] 本轮探测 ${okCount}/${probed.length} 个站点刷新正常`)
         } catch (error) {
           logger.warn?.(`[令牌健康] 探测失败：${error.message}`)
         } finally {

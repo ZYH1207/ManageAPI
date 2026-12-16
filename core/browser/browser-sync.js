@@ -12,20 +12,19 @@
  * - 任何返回值都不含 token 原文（只有来源、到期、错误原因）。
  */
 
-import { findAllProviderTokens, browserStorageDirs } from './chrome-local-storage.js'
+import { findAllProviderTokens, browserStorageDirs, browserHomeDir, browserExtraDirs } from './chrome-local-storage.js'
 import { importProviderSession } from '../inventory.js'
 import { selectUsableSession, sortCandidates } from './browser-token-select.js'
 import { readDb, mutate } from '../store.js'
 
 /** 允许测试/开发用别的 home（不影响真实用户目录）。 */
 function browserHome() {
-  return process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || ''
+  return browserHomeDir()
 }
 
 /** 可在设置里显式指定要扫的 Local Storage 目录（开发/自定义浏览器）。 */
 function extraDirs(settings) {
-  const list = settings?.browserTokenDirs
-  return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : []
+  return browserExtraDirs(settings)
 }
 
 /**

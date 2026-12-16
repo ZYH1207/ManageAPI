@@ -16,21 +16,50 @@ import { readPs, killPid, findRunningForProfile, reapOurChrome } from './chrome-
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const DEFAULT_PATHS = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-]
+/**
+ * 各平台常见 Chromium 内核浏览器路径。
+ * 自动登录走 CDP，只能驱动 Chrome / Chromium / Edge / Brave 这类浏览器；Firefox / Safari 不支持。
+ */
+function defaultChromePaths() {
+  if (process.platform === 'win32') {
+    const pf = process.env.ProgramFiles || 'C:\Program Files'
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\Program Files (x86)'
+    const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    return [
+      join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      join(local, 'Chromium', 'Application', 'chrome.exe'),
+    ]
+  }
+  if (process.platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    ]
+  }
+  return [
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/microsoft-edge',
+    '/usr/bin/microsoft-edge-stable',
+    '/usr/bin/brave-browser',
+  ]
+}
 
-/** 找 Chrome：settings.chromePath 优先，其次环境变量，再其次常见安装位置 */
+/** 找浏览器：settings.chromePath 优先，其次环境变量，再其次常见安装位置 */
 export function findChromePath(settings = {}) {
   const explicit = String((settings && settings.chromePath) || process.env.MANAGE_API_CHROME_PATH || '').trim()
   if (explicit) return existsSync(explicit) ? explicit : ''
-  for (const candidate of DEFAULT_PATHS) if (existsSync(candidate)) return candidate
+  for (const candidate of defaultChromePaths()) if (existsSync(candidate)) return candidate
   return ''
 }
 
@@ -100,7 +129,7 @@ export function buildLaunchPlan({ chromePath, port, profile, hidden = true, extr
  */
 export async function launchChrome({ chromePath, profile, port, extraArgs = [], hidden = true, psImpl = readPs } = {}) {
   const exe = chromePath || findChromePath()
-  if (!exe) throw new Error('没找到可用的 Chrome/Chromium（可在 settings.chromePath 指定路径）')
+  if (!exe) throw new Error('没找到可用的 Chromium 内核浏览器（Chrome / Edge / Brave / Chromium）；可在 settings.chromePath 指定路径')
   // 单实例复用：这个 profile 已经有活着的实例就直接连它，别再起一个新图标
   try {
     const running = findRunningForProfile(await psImpl(), profile)

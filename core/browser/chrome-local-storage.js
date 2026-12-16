@@ -23,7 +23,7 @@
  */
 
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /** 只收这些键（小写比较）：令牌、过期时间、账号。 */
@@ -258,20 +258,67 @@ function parseWriteBatch(batch) {
   return out
 }
 
-/** 浏览器配置：名字 + Local Storage 目录（按存在与否探测）。 */
-export function browserStorageDirs(homeDir, extraDirs = []) {
-  const candidates = [
-    ['chrome', 'Google/Chrome/Default'],
-    ['chrome-profile-1', 'Google/Chrome/Profile 1'],
-    ['chromium', 'Chromium/Default'],
-    ['brave', 'BraveSoftware/Brave-Browser/Default'],
-    ['edge', 'Microsoft Edge/Default'],
-    ['arc', 'Arc/User Data/Default'],
+/** 用户主目录：Windows 上原生进程通常没有 HOME，必须回落到 os.homedir()。 */
+export function browserHomeDir() {
+  return process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || homedir() || ''
+}
+
+/** 设置里允许显式补充要扫描的 Local Storage 根目录（兼容两种历史字段名）。 */
+export function browserExtraDirs(settings) {
+  const list = settings && (settings.browserTokenDirs || settings.browserStorageDirs)
+  return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : []
+}
+
+/** 各浏览器用户数据根目录：macOS / Windows / Linux 路径各不相同。 */
+function browserDataRoots(homeDir) {
+  const home = homeDir || homedir()
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local')
+    return [
+      ['Chrome', join(local, 'Google', 'Chrome', 'User Data')],
+      ['Chromium', join(local, 'Chromium', 'User Data')],
+      ['Brave', join(local, 'BraveSoftware', 'Brave-Browser', 'User Data')],
+      ['Edge', join(local, 'Microsoft', 'Edge', 'User Data')],
+    ]
+  }
+  if (process.platform === 'darwin') {
+    const support = join(home, 'Library', 'Application Support')
+    return [
+      ['Chrome', join(support, 'Google', 'Chrome')],
+      ['Chromium', join(support, 'Chromium')],
+      ['Brave', join(support, 'BraveSoftware', 'Brave-Browser')],
+      ['Edge', join(support, 'Microsoft Edge')],
+      ['Arc', join(support, 'Arc', 'User Data')],
+    ]
+  }
+  const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
+  return [
+    ['Chrome', join(config, 'google-chrome')],
+    ['Chromium', join(config, 'chromium')],
+    ['Brave', join(config, 'BraveSoftware', 'Brave-Browser')],
+    ['Edge', join(config, 'microsoft-edge')],
   ]
+}
+
+/** 枚举一个浏览器数据根目录下的 Default / Profile N。 */
+function profileStorageDirs(root) {
+  const out = []
+  let entries = []
+  try { entries = readdirSync(root, { withFileTypes: true }) } catch { return out }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^(Default|Profile \d+)$/.test(entry.name)) continue
+    const dir = join(root, entry.name, 'Local Storage', 'leveldb')
+    try { if (statSync(dir).isDirectory()) out.push(dir) } catch { /* 没这个 profile */ }
+  }
+  return out
+}
+
+/** 浏览器配置：名字 + Local Storage 目录（按平台探测，自动枚举多 profile）。 */
+export function browserStorageDirs(homeDir, extraDirs = []) {
   const dirs = []
   for (const dir of extraDirs) if (dir) dirs.push({ browser: 'custom', dir: join(dir, 'Local Storage', 'leveldb') })
-  for (const [browser, rel] of candidates) {
-    dirs.push({ browser, dir: join(homeDir, 'Library', 'Application Support', rel, 'Local Storage', 'leveldb') })
+  for (const [browser, root] of browserDataRoots(homeDir)) {
+    for (const dir of profileStorageDirs(root)) dirs.push({ browser, dir })
   }
   return dirs.filter((item) => {
     try { return statSync(item.dir).isDirectory() } catch { return false }
@@ -368,7 +415,7 @@ export function findProviderTokens(provider, options = {}) {
   const origin = providerOrigin(provider)
   if (!origin) return { found: false, origin: '', browser: '', tokens: null }
   const dirs = Array.isArray(options.dirs) && options.dirs.length > 0 ? options.dirs : null
-  const candidates = dirs ? dirs : browserStorageDirs(options.homeDir || process.env.HOME || '').map((item) => item.dir)
+  const candidates = dirs ? dirs : browserStorageDirs(options.homeDir || browserHomeDir()).map((item) => item.dir)
   const entriesByDir = options.entriesByDir instanceof Map ? options.entriesByDir : new Map()
   for (const dir of candidates) {
     const entries = entriesByDir.get(dir) || readStorageEntries(dir)
@@ -403,7 +450,7 @@ export function findAllProviderTokens(provider, options = {}) {
     // 注入的条目（测试/离线）没有对应真实目录：直接按注入的 key 走
     : entriesByDir.size > 0
       ? [...entriesByDir.keys()]
-      : browserStorageDirs(options.homeDir || process.env.HOME || '').map((item) => item.dir)
+      : browserStorageDirs(options.homeDir || browserHomeDir()).map((item) => item.dir)
   const byOrigin = new Map()
   for (const dir of dirs) {
     const entries = entriesByDir.get(dir) || readStorageEntries(dir)
@@ -432,8 +479,14 @@ export function findAllProviderTokens(provider, options = {}) {
 }
 
 function dirNameOf(dir) {
-  const match = /Application Support\/(.+?)\//.exec(String(dir || ''))
-  return match ? match[1] : String(dir || '')
+  const s = String(dir || '')
+  if (/Brave-Browser|BraveSoftware/i.test(s)) return 'Brave'
+  if (/Microsoft Edge|microsoft-edge/i.test(s)) return 'Edge'
+  if (/Google[\\/]+Chrome|google-chrome/i.test(s)) return 'Chrome'
+  if (/Chromium|chromium/i.test(s)) return 'Chromium'
+  if (/Arc[\\/]+User Data|[\\/]Arc[\\/]/i.test(s)) return 'Arc'
+  const match = /Application Support\/(.+?)\//.exec(s)
+  return match ? match[1] : s
 }
 
 /**

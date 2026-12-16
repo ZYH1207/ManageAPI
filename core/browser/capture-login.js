@@ -18,7 +18,7 @@
 import { spawn } from 'node:child_process'
 import { readDb, mutate, decryptSecret } from '../store.js'
 import { importProviderSession, revealAdminToken, isCaptchaError, markManualVerify } from '../inventory.js'
-import { browserStorageDirs, toImportSession } from './chrome-local-storage.js'
+import { browserStorageDirs, browserHomeDir, browserExtraDirs, toImportSession } from './chrome-local-storage.js'
 import { selectUsableSession } from './browser-token-select.js'
 import { runRenewChain } from './renew-chain.js'
 
@@ -74,7 +74,7 @@ export async function precheckCaptureLogin(providerId, options = {}) {
   if (!provider) throw new Error('站点不存在')
 
   const home = browserHome()
-  const dirs = browserStorageDirs(home).map((item) => item.dir)
+  const dirs = browserStorageDirs(home, browserExtraDirs(db.settings)).map((item) => item.dir)
   const picked = await selectUsableSession(provider, {
     homeDir: home,
     dirs,
@@ -192,24 +192,24 @@ export function loginPageOf(provider) {
 }
 
 function browserHome() {
-  return process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || ''
+  return browserHomeDir()
 }
 
 /** 读本机 Chrome 里这个站的登录态；测试可注入 */
-function readTokens(provider, options = {}) {
+async function readTokens(provider, options = {}) {
   if (typeof options.readTokens === 'function') return options.readTokens(provider)
   const home = browserHome()
-  const dirs = browserStorageDirs(home).map((item) => item.dir)
+  const settings = options.settings || (await readDb()).settings
+  const dirs = browserStorageDirs(home, browserExtraDirs(settings)).map((item) => item.dir)
   // 同站可能有多份（北辰：api 子域那份过期、根域那份有效），要按「未过期最新 → 只读校验通过」挑
-  return selectUsableSession(provider, {
+  const picked = await selectUsableSession(provider, {
     homeDir: home,
     dirs,
     entriesByDir: options.entriesByDir,
     verify: options.verify,
-  }).then((picked) => {
-    if (!picked || !picked.usable) return null
-    return { tokens: picked.tokens, source: picked.source || '', origin: picked.origin || '' }
   })
+  if (!picked || !picked.usable) return null
+  return { tokens: picked.tokens, source: picked.source || '', origin: picked.origin || '' }
 }
 
 /**

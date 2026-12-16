@@ -454,12 +454,16 @@ async function realDriver(context) {
     // 静默跑：先把窗口推到屏幕外。不用 --window-position 就完事——macOS 会把它夹回 0,0（实测），
     // 结果每次自动登录都在屏幕左上角摆一个窗口。
     if (hidden) { try { await cdp.parkWindow() } catch { /* 挪不动就留在原处 */ } }
-    const site = String(provider.siteUrl || provider.baseUrl || '').trim()
+    // 登录页在「网站域名」上，不在 API 端点上：只填了 https://api.xxx.com/v1 的站，
+    // 直接拼 api.xxx.com/login 是不存在的页面（X-AI 实测：表单找不到）。
+    const site = String(provider.siteUrl || provider.apiBase || provider.baseUrl || '').trim()
     const loginUrl = (() => {
       const url = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`)
-      return `${url.origin}/login`
+      // 只在「没有显式 siteUrl」时去掉 api. 前缀，避免把用户的真实域名改坏
+      const host = provider.siteUrl ? url.host : url.host.replace(/^api\./i, '')
+      return `${url.protocol}//${host}/login`
     })()
-    options.logger?.info?.('[后台登录] navigate', { site: provider.siteUrl, at: new Date().toISOString() })
+    options.logger?.info?.('[后台登录] navigate', { site, loginUrl, at: new Date().toISOString() })
     onPhase?.('navigating')
     await raceCancel(pid, cdp.navigate(loginUrl))
     onPhase?.('waiting-form')
@@ -912,6 +916,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!provider) throw new Error('站点不存在')
     // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
     if (db.settings && db.settings.browserLoginEnabled === false) {
+      options.__phase = 'needs-manual'
       return {
         phase: 'needs-manual',
         reason: 'disabled-by-setting',
@@ -940,6 +945,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       : null
     // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器
     if (!provider.loginCred && !supplied) {
+      options.__phase = 'needs-credentials'
       return {
         phase: 'needs-credentials',
         reason: 'no-credentials',
@@ -951,14 +957,21 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     // 令牌还新鲜就先别登：这类站是**单点会话**，同一账号再登一次会把刚拿到的令牌顶掉
     // （用户实测 2026-12-07：16:53 登录成功、17:04 又点了一次，第二次直接把第一枚令牌作废）
+    //
+    // 例外：刷新令牌已经明确失效（invalid refresh token / sessionDead）时必须真登一次——
+    // 否则用户点「自动登录」只会得到一个「令牌还有效，不用登」的空结果，失败状态永远清不掉。
     {
+      const renewError = String(provider.tokenRenewError || '')
+      const refreshDead = Boolean(provider.sessionDead)
+        || /invalid.?refresh|invalid_grant|REFRESH_TOKEN_INVALID/i.test(renewError)
       const expiresAt = provider.adminTokenExpiresAt ? Date.parse(provider.adminTokenExpiresAt) : NaN
       const freshEnough = Number.isFinite(expiresAt) && expiresAt - Date.now() > 10 * 60 * 1000
-      if (provider.tokenStatus === 'ok' && freshEnough) {
+      if (!refreshDead && provider.tokenStatus === 'ok' && freshEnough) {
         const token = await revealAdminToken(providerId).catch(() => null)
         const check = token ? await verifyBrowserToken(provider, { accessToken: token }).catch(() => null) : null
         // verifyBrowserToken 返回的是字符串：'found-valid' | 'found-invalid' | 'unknown'
         if (check === 'found-valid') {
+          options.__phase = 'captured'
           return {
             phase: 'captured',
             reason: 'already-valid',
@@ -1025,6 +1038,16 @@ export async function runBrowserLogin(providerId, options = {}) {
           source: 'browser-login',
           expiresAt: (current && current.expiresAt) || p.adminTokenExpiresAt || null,
         }
+        // 后台浏览器登录实测成功：写进探测证据，档位按「账号登录实测成功」给 auto/background
+        const prev = p.longTermProbe && typeof p.longTermProbe === 'object' ? p.longTermProbe : {}
+        const prevEv = prev.evidence && typeof prev.evidence === 'object' ? prev.evidence : {}
+        p.longTermProbe = {
+          phase: 'done',
+          at: nowIso(),
+          tier: 'auto',
+          reason: '浏览器自动登录实测成功',
+          evidence: { browser: prevEv.browser || 'n/a', refresh: prevEv.refresh || 'n/a', login: 'ok' },
+        }
       })
       options.__phase = 'captured'
       // 拿到新令牌就顺手同步余额/分组：用户实测「登录完之后上面显示余额未同步」——
@@ -1079,6 +1102,7 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     // 2) 没有账号密码（库里没有、本次也没带）→ 只能让用户手动
     if (!provider.loginCred && !supplied) {
+      options.__phase = 'needs-manual'
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '这个站没存账号密码，请先在面板填一次，或点「去验证」手动登录' }
     }
     let stored = null
@@ -1090,6 +1114,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     else if (supplied && supplied.user && stored && stored.password) credential = { user: supplied.user, password: stored.password }
     else if (stored && stored.user && stored.password) credential = { user: stored.user, password: stored.password }
     if (!credential || !credential.user || !credential.password) {
+      options.__phase = 'needs-manual'
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
 
@@ -1156,6 +1181,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!submitted || !submitted.ok) {
       const why = (submitted && submitted.reason) || 'form-not-found-after-wait'
       const known = ['form-not-found-after-wait', 'login-click-missing'].includes(why) ? why : 'form-not-found-after-wait'
+      options.__phase = 'needs-manual'
       return { phase: 'needs-manual', reason: known, captchaType: captcha.type, expiresAt: null, chain: null, detail: `没找到可登录的表单：${
         known === 'login-click-missing' ? '页面上连「登录」入口都没有，站点可能改了登录页结构' : '等了 30 秒表单也没渲染出来（是不是被风控挡了）'
       }` }

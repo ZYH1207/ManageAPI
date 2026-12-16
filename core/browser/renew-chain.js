@@ -4,11 +4,10 @@
  * 用户的心智模型是「一次性配置，以后别找我」，所以不能只试一条路就放弃。
  * 链按顺序跑，**任一步拿到可用令牌就顺延并停止**，每一步的结果都如实记下来：
  *
- *   1. 账号密码登录（有 loginCred）——被验证码拦也照记，继续走下一步
- *   2. refresh_token 刷新（有 refreshTokenEnc）
- *   3. 重读 Chrome 登录态——读到与库里不同/更新就导入并顺延
- *   4. one-api/new-api 生成长期令牌（站点支持且当前权限允许）
- *   5. 用拿到的令牌做一次**只读校验**（sub2api /api/v1/user/profile、one-api /api/user/self）
+ *   1. 账号密码登录 / refresh_token 刷新（autoRelogin 内部先 refresh 再登录）
+ *   2. 重读 Chrome 登录态——读到与库里不同/更新就导入并顺延
+ *   3. one-api/new-api 生成长期令牌（站点支持且当前权限允许）
+ *   4. 用拿到的令牌做一次**只读校验**（sub2api /api/v1/user/profile、one-api /api/user/self）
  *
  * 安全边界：
  *   - 与 testTokenRenewal / autoRelogin 共用同一把锁（renewals / tokenProbes），
@@ -22,10 +21,10 @@
 
 import { readDb, mutate } from '../store.js'
 import {
-  autoRelogin, testTokenRenewal, obtainLongLivedToken, importProviderSession,
+  autoRelogin, obtainLongLivedToken, importProviderSession,
   revealAdminToken, isCaptchaError, isRenewBusy, tokenDeadlineOf, markManualVerify,
 } from '../inventory.js'
-import { findProviderTokens, browserStorageDirs, toImportSession } from './chrome-local-storage.js'
+import { findProviderTokens, browserStorageDirs, browserHomeDir, browserExtraDirs, toImportSession } from './chrome-local-storage.js'
 import { verifyBrowserToken } from './longterm-probe.js'
 
 const nowIso = () => new Date().toISOString()
@@ -37,7 +36,7 @@ const step = (name, ok, error = null) => ({ name, ok, error: error ? String(erro
 
 /** Chrome 的家目录：允许测试用 MANAGE_API_BROWSER_HOME 指到临时目录。 */
 function browserHome(db) {
-  return process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || ''
+  return browserHomeDir()
 }
 
 /**
@@ -57,7 +56,7 @@ function readBrowserSession(provider, db) {
   const home = browserHome(db)
   const found = findProviderTokens(provider, {
     homeDir: home,
-    dirs: browserStorageDirs(home, (db.settings && db.settings.browserStorageDirs) || []).map((item) => item.dir),
+    dirs: browserStorageDirs(home, browserExtraDirs(db.settings)).map((item) => item.dir),
   })
   if (!found.found) return null
   return { tokens: found.tokens, source: found.browser || '' }
@@ -92,6 +91,8 @@ async function runChain(providerId, options) {
   let method = null
   let expiresAt = null
   let lastError = null
+  // 冷却中不是失败：10 分钟内刚续过，本次先跳过，别把「稍后再试」写成红字失败。
+  let cooldown = false
 
   const done = (name, error = null) => steps.push(step(name, false, error))
 
@@ -101,11 +102,14 @@ async function runChain(providerId, options) {
       const result = await autoRelogin(providerId, { force: Boolean(options.force) })
       if (result && result.ok) {
         method = result.method === 'refresh' ? 'refresh' : 'login'
-        steps.push(step(method === 'refresh' ? 'refresh 刷新' : '账号密码登录', true))
-        if (method === 'refresh') done('账号密码登录', '未执行（refresh 已成功）')
+        steps.push(step(method === 'refresh' ? '刷新令牌' : '账号密码登录', true))
+        if (method === 'refresh') steps.push(step('账号密码登录', null, '未使用（刷新令牌已成功）'))
       } else {
         const why = (result && (result.reason || result.error)) || '未成功'
-        if (isCaptchaError(why)) {
+        if (/冷却中/.test(why)) {
+          cooldown = true
+          steps.push(step(provider.loginCred ? '账号密码登录' : '刷新令牌', null, why))
+        } else if (isCaptchaError(why)) {
           done('账号密码登录', `被验证码拦：${why}`)
           // 验证码是终点之一：记历史，避免下次又被判成「能自动重登」
           await mutate((live) => {
@@ -113,33 +117,23 @@ async function runChain(providerId, options) {
             if (p && !p.tokenCaptchaAt) p.tokenCaptchaAt = nowIso()
           })
         } else {
-          done(provider.loginCred ? '账号密码登录' : 'refresh 刷新', why)
+          done(provider.loginCred ? '账号密码登录' : '刷新令牌', why)
         }
         lastError = why
       }
     } catch (error) {
       const why = String(error && error.message ? error.message : error)
-      done(provider.loginCred ? '账号密码登录' : 'refresh 刷新', why)
+      done(provider.loginCred ? '账号密码登录' : '刷新令牌', why)
       lastError = why
     }
   } else {
     steps.push(step('账号密码登录', null, '没有账号密码，跳过'))
   }
 
-  // ── 2. 没有账号时单独试 refresh（有账号的那步已经覆盖过了）
-  if (!method && !provider.loginCred && provider.kind === 'sub2api' && provider.refreshTokenEnc) {
-    try {
-      const result = await testTokenRenewal(providerId)
-      if (result && result.ok) {
-        method = 'refresh'
-        steps.push(step('refresh 刷新', true))
-      } else done('refresh 刷新', (result && (result.reason || result.error)) || '未成功')
-    } catch (error) {
-      done('refresh 刷新', error && error.message)
-    }
-  }
+  // 第 1 步 autoRelogin 内部已经按「refresh → 账号登录」的顺序试过一轮；
+  // 这里不再重复刷新（旋转式 refresh_token 重复消费只会白打站点/撞风控）。
 
-  // ── 3. 重读 Chrome 登录态：读到与库里不同就导入顺延
+  // ── 2. 重读 Chrome 登录态：读到与库里不同就导入顺延
   // 临期（pre-expiry）时**无论前面成没成都读一次**：万一浏览器里那份更新，就是白捡的顺延。
   const readBrowser = !method || options.reason === 'pre-expiry'
   let browser = { outcome: 'skipped', detail: null }
@@ -148,7 +142,7 @@ async function runChain(providerId, options) {
       const session = readSessionWith(provider, db, options)
       if (!session) {
         browser = { outcome: 'absent', detail: '浏览器里没有这个站的登录态' }
-        done('重读浏览器登录态', browser.detail)
+        done('读取浏览器登录态', browser.detail)
       } else {
         const imported = toImportSession(session.tokens)
         const current = await revealAdminToken(providerId).catch(() => null)
@@ -156,25 +150,25 @@ async function runChain(providerId, options) {
         const nextToken = imported && (imported.access_token || imported.token)
         if (!nextToken || nextToken === current) {
           browser = { outcome: 'same', detail: '浏览器里没有更新，会话将到期' }
-          done('重读浏览器登录态', browser.detail)
+          done('读取浏览器登录态', browser.detail)
         } else if (method) {
           // 前面已经续上了：浏览器这份不覆盖刚拿到的新令牌，只如实说「浏览器里也有一份更新的」
           browser = { outcome: 'newer-ignored', detail: '浏览器里也有更新的令牌，但本次已续期，未覆盖' }
-          steps.push(step('重读浏览器登录态', null, browser.detail))
+          steps.push(step('读取浏览器登录态', null, browser.detail))
         } else {
           await importProviderSession(providerId, imported)
           method = 'browser'
           browser = { outcome: 'updated', detail: '浏览器里读到更新的令牌，已导入并顺延' }
-          steps.push(step('重读浏览器登录态', true))
+          steps.push(step('读取浏览器登录态', true))
         }
       }
     } catch (error) {
       browser = { outcome: 'error', detail: String(error && error.message ? error.message : error) }
-      done('重读浏览器登录态', browser.detail)
+      done('读取浏览器登录态', browser.detail)
     }
   }
 
-  // ── 4. one-api/new-api 生成长期令牌（只有这两系支持）
+  // ── 3. one-api/new-api 生成长期令牌（只有这两系支持）
   if (!method && ['one-api', 'new-api'].includes(provider.kind)) {
     try {
       const result = await obtainLongLivedToken(providerId)
@@ -187,26 +181,26 @@ async function runChain(providerId, options) {
     }
   }
 
-  // ── 5. 只读校验：2xx 才算「可用」
+  // ── 4. 只读校验：2xx 才算「可用」
   if (method) {
     try {
       const fresh = (await readDb()).providers.find((p) => p && p.id === providerId)
       const token = await revealAdminToken(providerId).catch(() => null)
       const verdict = token ? await verifyBrowserToken(fresh, { accessToken: token }) : 'unknown'
       if (verdict === 'found-invalid') {
-        done('只读校验', '拿到的令牌立刻被站点拒绝（401），按失败处理')
+        done('验证令牌可用', '拿到的令牌立刻被站点拒绝（401），按失败处理')
         method = null
       } else {
         const verified = verdict === 'found-valid'
-        steps.push(step('只读校验', verified ? true : null, verified ? null : '校验超时/限流，未验证'))
+        steps.push(step('验证令牌可用', verified ? true : null, verified ? null : '校验超时/限流，未验证'))
         expiresAt = fresh && fresh.adminTokenExpiresAt ? fresh.adminTokenExpiresAt : null
       }
     } catch (error) {
-      done('只读校验', error && error.message)
+      done('验证令牌可用', error && error.message)
     }
   }
 
-  const final = method ? 'renewed' : 'failed'
+  const final = method ? 'renewed' : (cooldown && !lastError ? 'skipped' : 'failed')
 
   // 卡在人机验证：临期时主动「喊用户点一下去验证」，不要静默失败。
   // 只认真的被验证码拦（isCaptchaError / BROWSER_LOGIN_REQUIRED），普通网络失败不打扰用户。
@@ -254,13 +248,16 @@ async function runChain(providerId, options) {
       else p.tokenRenewMethod = method
     } else if (lastError) {
       p.tokenRenewError = lastError
+    } else if (cooldown && /冷却中/.test(String(p.tokenRenewError || ''))) {
+      // 之前的「冷却中」不该继续挂在「上次失败」里
+      p.tokenRenewError = null
     }
     p.updatedAt = nowIso()
   })
 
-  logger?.info?.(`[续期链] ${provider.name || providerId}：${final === 'renewed' ? `已续期（${method}）` : `失败（${lastError || '见步骤'}）`}`)
+  logger?.info?.(`[续期链] ${provider.name || providerId}：${final === 'renewed' ? `已续期（${method}）` : final === 'skipped' ? '冷却中，本次跳过' : `失败（${lastError || '见步骤'}）`}`)
   return { ok: Boolean(method), method, expiresAt, steps, final, browser, error: method ? null : lastError }
 }
 
 /** 每一步的中文名，前端只用于渲染（后端已有，这里给老 daemon 兜底） */
-export const RENEW_CHAIN_STEPS = ['账号密码登录', 'refresh 刷新', '重读浏览器登录态', '生成长期令牌', '只读校验']
+export const RENEW_CHAIN_STEPS = ['账号密码登录', 'refresh 刷新', '读取浏览器登录态', '生成长期令牌', '验证令牌可用']
