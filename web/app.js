@@ -74,9 +74,10 @@ const DECISION_COLS = [
   ['quality', '质量'],
   ['effective', '有效成本'],
   ['latency', '延迟'],
-  ['score', '排序分'],
   ['status', '状态'],
 ]
+// 默认一列都不藏：分组是「这个模型接的是哪家站哪个分组」的唯一线索，延迟是排序依据，都不能藏
+const DEFAULT_HIDDEN_COLS = { decision: [] }
 const GWLOG_COLS = [
   ['key', 'Key'],
   ['model', '模型'],
@@ -87,11 +88,13 @@ const GWLOG_COLS = [
   ['outcome', '结果'],
 ]
 let hiddenCols = (() => {
+  // 没存过就用默认（明细档的「分组」默认收起）；存过就完全按用户的选择来，不覆盖
   try {
-    const raw = JSON.parse(localStorage.getItem(COLS_STORE_KEY) || '{}')
-    return typeof raw === 'object' && raw ? raw : {}
+    const raw = JSON.parse(localStorage.getItem(COLS_STORE_KEY) || 'null')
+    if (!raw || typeof raw !== 'object') return { ...DEFAULT_HIDDEN_COLS }
+    return raw
   } catch {
-    return {}
+    return { ...DEFAULT_HIDDEN_COLS }
   }
 })()
 
@@ -174,7 +177,8 @@ function fileStamp() {
 const REAL_TTFT_MIN = 5
 function ttftCell(candidate, stale) {
   if (stale) {
-    return `<span class="badge" title="${esc(t('评分已过期：超过有效期没重新探测，首字是旧证据，不作数'))}">${esc(t('评分过期'))}</span>`
+    // 只说「—」+ 悬停说明：状态列已经写了「评分过期」，这里再写一遍就是同一件事说两次
+    return `<span style="color:var(--faint)" title="${esc(t('评分已过期：很久没重新探测，首字是旧证据，不作数'))}">—</span>`
   }
   const probe = Number.isFinite(candidate?.ttftMs) ? candidate.ttftMs : null
   const real = Number.isFinite(candidate?.realTtftMs) ? candidate.realTtftMs : null
@@ -182,13 +186,13 @@ function ttftCell(candidate, stale) {
   const probeTip = probe === null ? '无探针值' : `探针 ${probe}ms（45 token 小请求口径）`
   if (real === null) {
     if (probe === null) return '—'
-    return `<span title="${esc(probeTip)}">${probe}ms<div class="sub">${esc(t('探针口径'))}</div></span>`
+    return `<span title="${esc(probeTip)}">${decMsText(probe) || `${probe}ms`}<div class="sub">${esc(t('探针口径'))}</div></span>`
   }
   const tip =
     `${t('真实流量首字（{n} 单，你真实负载下的体感）', { n: realN })} · ${probeTip}` +
     (realN < REAL_TTFT_MIN ? ` · ${t('样本较少，仅供参考')}` : '')
   const sub = realN < REAL_TTFT_MIN ? t('真实 {n} 单', { n: realN }) : t('真实')
-  return `<span title="${esc(tip)}">${real}ms<div class="sub">${esc(sub)}</div></span>`
+  return `<span title="${esc(tip)}">${decMsText(real) || `${real}ms`}<div class="sub">${esc(sub)}</div></span>`
 }
 
 /**
@@ -198,6 +202,16 @@ function ttftCell(candidate, stale) {
  * 而排序分是「(首字 + 生成耗时) × 余额 × 质量」——两者不同序是正常的，
  * 甚至很常见。不给这个数，用户就会觉得「明明它更快，为什么不选它」。
  */
+/** 排序分的纯数字写法：14900 → 14.9k（不带单位，别跟时间混）。 */
+function scoreText(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  if (n >= 1e6) return '未知'
+  if (n >= 1e4) return `${(n / 1000).toFixed(1)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}k`
+  return String(Math.round(n))
+}
+
 function scoreCell(candidate) {
   const score = Number(candidate?.routeScore)
   if (!Number.isFinite(score)) return '<span style="color:var(--faint)">—</span>'
@@ -252,6 +266,25 @@ function basisCell(candidate) {
  * 用户 2026-11-02 原话：「实测不要写那种延迟形式，要写我们人类通用的那种
  * 「每秒多少 token」的形式，大家习惯那种，要不然看不懂。」
  */
+/**
+ * 「生成」耗时：首个 token 到结束那段。数据来自真实流量；没样本就写「未测」，
+ * 不拿探针凑数（探针发几十 token 的小请求，量不出生成时长）。
+ */
+function genCell(candidate) {
+  const perToken = Number(candidate?.realMsPerToken)
+  const outTokens = Number(candidate?.realGenOutput)
+  const fmt = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`)
+  if (Number.isFinite(perToken) && perToken > 0 && Number.isFinite(outTokens) && outTokens > 0) {
+    const ms = perToken * outTokens
+    return `<span title="${esc(t('真实流量实测：每 token {ms}ms × {n} token', { ms: perToken.toFixed(1), n: Math.round(outTokens) }))}">${fmt(ms)}</span>`
+  }
+  const direct = [candidate?.genMs, candidate?.realGenMs, candidate?.avgGenMs].find(
+    (v) => Number.isFinite(Number(v)) && Number(v) > 0,
+  )
+  if (direct) return `<span>${fmt(Number(direct))}</span>`
+  return `<span style="color:var(--faint)" title="${esc(t('还没有生成耗时的实测样本'))}">${t('未测')}</span>`
+}
+
 function tpsCell(candidate) {
   if (candidate?.status === 'stale') return '—'
   const msPerToken = Number(candidate?.realMsPerToken)
@@ -656,16 +689,6 @@ function groupChipOf(providerId, groupName) {
   if (chips.size === 1) return [...chips][0]
   return ''
 }
-
-/**
- * 分组别名：只影响**显示**，内部键一律继续用原始 group。
- *
- * 站点报上来的分组名是站方起的（「国模-007 p哥 dsv4.1」这种），改不了；
- * 用户可以给它起个自己的名字。别名存 settings.groupAliases，键是 `${providerId}::${原分组名}`。
- *
- * 铁律：判档、决策打分、版本判定、expose rules、Key 分组选择**必须继续用原始 group**，
- * 别名只许出现在给人看的文案里。拿别名当 key 会在改名后把所有历史数据对不上。
- */
 function groupAliasOf(providerId, group) {
   if (!group) return ''
   const map = state.settings?.groupAliases || {}
@@ -687,19 +710,21 @@ function groupChipHtml(providerId, group, opts = {}) {
   const cls = opts.pool === 'free' ? 'vchip-free' : groupChipOf(providerId, group)
   const extra = opts.extraClass ? ` ${opts.extraClass}` : ''
   const mark = alias ? '<i class="ga-dot" title="' + esc(t('已改名（原名 {name}）', { name: group })) + '"></i>' : ''
-  return `<span class="badge ${cls}${extra}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}>${esc(label || t('默认'))}${mark}</span>`
+  // 铅笔只在 hover 出现（CSS 控制），点了就地改成输入框；不占位、不撑高行
+  const pencil = opts.editable && group
+    ? `<button type="button" class="ga-edit" data-act="rename-group" data-provider="${esc(providerId)}" data-group="${esc(group)}" title="${esc(t('改这个分组的显示名（只改显示，内部仍用原名）'))}">✎</button>`
+    : ''
+  return `<span class="badge ${cls}${extra}${opts.editable ? ' ga-editable' : ''}" title="${esc(title)}"${alias ? ' data-aliased="1"' : ''}><span class="ga-name">${esc(label || t('默认'))}</span>${mark}${pencil}</span>`
 }
 
-/** 站点卡上的分组胶囊：可点开清单，也可改名（留空 = 清除别名）。 */
-async function renameGroup(providerId, group) {
+
+/**
+ * 保存分组别名——三处入口（站点卡 / 决策页 / 分组列表）共用的唯一落库路径。
+ * group 必须是**原始分组名**；别名只进显示层（内部键一个都不许用它）。
+ */
+async function saveGroupAlias(providerId, group, aliasInput) {
   if (!providerId || !group) return
-  const current = groupAliasOf(providerId, group)
-  const input = prompt(
-    `给「${group}」起一个你自己的名字。\n\n留空 = 清除别名，回到站点原名。`,
-    current || '',
-  )
-  if (input === null) return // 取消
-  const next = String(input).trim()
+  const next = String(aliasInput == null ? '' : aliasInput).trim()
   try {
     state = await api('PUT', `/api/providers/${encodeURIComponent(providerId)}/group-alias`, {
       group,
@@ -712,6 +737,33 @@ async function renameGroup(providerId, group) {
   }
 }
 
+/** 内联改名：chip 上的名字就地换成输入框，Enter / 失焦保存，Esc 取消；不动行高。 */
+function beginInlineGroupRename(chipEl, providerId, group) {
+  if (!chipEl || !providerId || !group) return
+  if (chipEl.querySelector('.ga-input')) return
+  const label = chipEl.querySelector('.ga-name') || chipEl
+  const input = document.createElement('input')
+  input.className = 'ga-input'
+  input.value = groupAliasOf(providerId, group) || ''
+  input.placeholder = group
+  input.size = Math.max(6, (input.value || group).length)
+  let done = false
+  const finish = async (save) => {
+    if (done) return
+    done = true
+    const next = input.value
+    input.replaceWith(label)
+    if (save) await saveGroupAlias(providerId, group, next)
+  }
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void finish(true) }
+    else if (event.key === 'Escape') { event.preventDefault(); void finish(false) }
+  })
+  input.addEventListener('blur', () => { void finish(true) })
+  label.replaceWith(input)
+  input.focus()
+  input.select()
+}
 /**
  * 模型行的币种下拉 + 手选标记。
  *
@@ -1745,6 +1797,8 @@ function renderDiagnosis() {
     return
   }
   const { errorbook, offerStats, totals } = diagnosisData
+  // 出口自检那行从决策页挪到这里：一周才跑一次的对照，放在选站页纯属噪音
+  const egressLine = egressBannerHtml()
 
   // offerId → 「站点 · 模型」，给时间序列表加人话列
   const offerLabel = new Map()
@@ -1912,6 +1966,7 @@ function renderDiagnosis() {
     </div>`
 
   view.innerHTML = `
+    ${egressLine || ''}
     <div class="stats">
       <div class="stat">
         <div class="stat-main"><div class="k">自动诊断</div><div class="v">${hasFindings ? `${findings.length + driftAlerts.length} 项结论` : '一切正常'}</div></div>
@@ -2004,11 +2059,9 @@ function render() {
 
   const badges = $('#topbar-badges')
   if (badges) {
-    const healthy = Object.values(state.scores || {}).filter((s) => s.routable).length
-    const gw = state.gateway
+    // 「N 条供给可路由 / 网关运行中」不再挂在顶栏：概览页的 KPI 已经说了这两件事，
+    // 每页重复一遍只是噪音（用户实测反馈）。
     badges.innerHTML = `
-      <span class="badge ${healthy ? 'ok' : ''}">${healthy} 条供给可路由</span>
-      <span class="badge ${gw?.enabled ? 'ok' : ''}">网关${gw?.enabled ? '运行中' : '已关闭'}</span>
       <button class="badge export-btn" data-act="export-menu" title="${esc(t('导出用量 / 路由历史 / 故障 / 探针 / 供给（CSV 或 JSON）'))}">${icon('table')}${t('导出')}</button>`
   }
   renderNotifications()
@@ -2731,16 +2784,16 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       // 胶囊本身就是入口：点开弹出这个分组的模型清单。
       // 用 span + role 而不是 button，是因为里面还要嵌一个「删分组」按钮（button 不能套 button），
       // 点删除键时 closest('[data-act]') 命中的是里面的按钮，不会误开弹窗。
-      const alias = g ? groupAliasOf(p.id, g) : ''
-      return `<span class="group-chip ${st.chipClass || ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" data-rename-group="${esc(g)}" title="${esc(
+      const chipAlias = g ? groupAliasOf(p.id, g) : ''
+      return `<span class="group-chip ${st.chipClass || ''}${g ? ' ga-editable' : ''}" role="button" tabindex="0" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="${esc(
         g
-          ? alias
-            ? t('原名：{name} · 点开看这个分组里的模型；双击可改名', { name: g })
-            : t('点开看这个分组里的模型；双击可改名')
+          ? chipAlias
+            ? t('原名：{name} · 点开看这个分组里的模型；点铅笔改名', { name: g })
+            : t('点开看这个分组里的模型；点铅笔改名')
           : t('点开看这个分组里的模型'),
-      )}">${g ? esc(alias || g) : t('未指定')}${alias ? '<i class="ga-dot"></i>' : ''}${tag}${
+      )}"><span class="ga-name">${g ? esc(chipAlias || g) : t('未指定')}</span>${chipAlias ? '<i class="ga-dot"></i>' : ''}${tag}${
         g
-          ? `<button class="chip-x" data-act="del-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="删掉这个分组（Key 保留，可重新导入）">${icon('trash')}</button>`
+          ? `<button type="button" class="ga-edit" data-act="rename-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="${esc(t('改这个分组的显示名（只改显示，内部仍用原名）'))}">✎</button><button class="chip-x" data-act="del-group" data-provider="${esc(p.id)}" data-group="${esc(g)}" title="删掉这个分组（Key 保留，可重新导入）">${icon('trash')}</button>`
           : ''
       }</span>`
     }
@@ -2759,7 +2812,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
       const { uniform, mixed, siteRatio, custom } = st
       return `
         <div class="keyrow" data-group-ratio="${esc(groupName)}">
-          <span>${groupName ? esc(groupName) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
+          <span>${groupName ? groupChipHtml(p.id, groupName, { editable: true }) : '<span style="color:var(--faint)">未指定分组</span>'}</span>
           <button class="ghost tiny gs-count" data-act="open-group-models" data-provider="${esc(p.id)}" data-group="${esc(groupName)}" title="${esc(
             t('点开看这个分组里的模型'),
           )}">${st.count} 个模型</button>
@@ -5696,6 +5749,38 @@ const STATUS_TAG = {
  *   hide     —— 不画的标签。比价页那种价格表里「可用」是默认状态、「兜底」是
  *               决策页的概念（谁先派活），标在价目表上只是噪声
  */
+/**
+ * 状态格只说一句话。
+ *
+ * 用户实测：原来一格能同时挂「兜底 / 没有可信样本 / 评分过期」三个词，说的其实是同一件事；
+ * 下面还要再补一句长原因，一格里塞两行字。现在按「最具体优先」挑一条：
+ *   评分过期 > 没有可信样本 > 兜底 > 其它 > 可用
+ * 只出一个徽章 + 一句 ≤12 字的原因（全文进 title），其余全部不显示。
+ */
+const STATUS_PRIORITY = ['评分过期', '没有可信样本', '兜底', '失败转移', '冷却中', '余额告警', '可用']
+
+function pickStatusLine(candidate) {
+  const tags = Array.isArray(candidate?.tags) ? candidate.tags : []
+  const reason = String(candidate?.statusReason || '')
+  // 从 tags 里挑优先级最高的那个词；没有 tags 就看原因里出现了哪个词
+  const hit = STATUS_PRIORITY.find((word) => tags.includes(word) || reason.includes(word))
+  const raw = hit || (tags.length ? tags[0] : '可用')
+  // 站点/后端给的原始 tag（如 depleted）也要翻成人话，不能直接裸露在界面上
+  const label = STATUS_TAG[raw]?.label ? t(STATUS_TAG[raw].label) : t(raw)
+  const cls = raw === '可用' ? 'ok' : ['评分过期', '没有可信样本', '兜底'].includes(raw) ? (STATUS_TAG[raw]?.cls || '') : 'warn'
+  // 短原因：取最后一段（最具体的那个），并且**不要跟徽章文案重复**
+  const parts = reason ? reason.replace(/\s*·\s*/g, '，').split('，').map((x) => x.trim()).filter(Boolean) : []
+  const last = parts.length ? parts[parts.length - 1] : ''
+  // 最后一段如果本身就是另一个状态词（「没有可信样本」这类），那就是同一件事换个说法，
+  // 不再重复——状态格只留一个徽章（用户实测：「兜底/没有可信样本/评分过期」说同一件事）
+  const isAnotherStatusWord = STATUS_PRIORITY.some((w) => last === w || last.startsWith(w))
+  const line = last && !isAnotherStatusWord && last !== label && !label.includes(last) && !last.startsWith(label) ? last : ''
+  return {
+    badge: `<span class="badge${cls ? ` ${cls}` : ''}">${esc(label)}</span>`,
+    line: line.length > 12 ? `${line.slice(0, 12)}…` : line,
+  }
+}
+
 function statusBadges(tags, { blocked = null, hide = [] } = {}) {
   const kinds = Array.isArray(tags) ? tags : []
   const html = kinds
@@ -5755,33 +5840,95 @@ function renderRoute() {
  * 没有自检记录时**不显示**（而不是显示「未知」）：新装用户第一眼应该看到站点表，
  * 而不是一条他看不懂的灰条。
  */
+/**
+ * 「设置」抽屉：四组面板（侧重 / 失败转移 / 排序算法 / 门禁）默认收起。
+ *
+ * 用户原话：「一开始一个需求一个需求，需求越来越多，这块扩展得越来越大。」
+ * 默认只留一行「当前生效值」，要点开才看控件——功能一个没删，只是不再摊在首屏。
+ */
+let decisionSettingsOpen = false
+
+/** 当前生效值那一行：六个只读胶囊，说明全在 title 里（正文不放解释）。 */
+function decisionStatusChips(mode) {
+  const ar = state.autoRoute || {}
+  const lock = state.lockFailover || state.settings?.lockFailover || 'none'
+  const lockLabel = (state.lockFailoverModes || []).find((m) => m.key === lock)?.label || lock
+  const modeLabel = (state.decisionModes || []).find((m) => m.key === mode)?.label || mode
+  const affinity = (state.affinityModes || []).find((m) => m.id === ar.affinity) || null
+  const affinityLabel = affinity ? affinity.label : t('未设置')
+  const autoOn = Boolean(ar.enabled)
+  // 每个胶囊**本身可点**：点了直接展开对应那一组设置并滚过去（不必先找「设置」按钮）。
+  // 用户实测：「原本可选的选项，现在被你锁死了，啥也动不了了」——收起来不等于变只读。
+  const chip = (label, value, tip, cardKey, cls = '') =>
+    `<button type="button" class="dec-chip${cls}" data-act="dec-chip" data-card="${esc(cardKey)}" title="${esc(`${tip}（点一下展开这一组）`)}"><i>${esc(label)}</i>${esc(value)}</button>`
+  return [
+    chip(t('侧重'), modeLabel, t('只改「谁排前面」，不放宽准入'), 'mode'),
+    chip(t('失败转移'), lockLabel, t('锁定的那条失败后往哪找替补；不勾选的那条不受影响'), 'lock'),
+    chip(t('排序'), t('亲和优先 → 余额守卫 → 真实优先 → 兜底阶梯'), t('自动路由挑人的固定流程'), 'algorithm'),
+    chip(t('缓存'), affinityLabel, t('缓存亲和：这一屏要不要钉住上次那个站'), 'algorithm'),
+    chip(t('会话'), affinity ? affinity.label : t('未设置'), t('会话范围：整段会话 / 只在会话内 / 绝不换人 / 轮流'), 'algorithm'),
+    chip(t('自动路由'), autoOn ? t('开') : t('关'), t('自动路由：让网关按这里的排序替你改派请求'), 'gate', autoOn ? ' is-on' : ''),
+  ].join('')
+}
+
+/** 工具条右侧的「更多 ⋯」：不常用的入口全进去（功能没删，只是不占位）。 */
+function decisionMoreMenuHtml(mergeGroupCount, ignoredCount) {
+  return `
+    <details class="more-menu" data-more-menu>
+      <summary class="ghost with-icon" title="${esc(t('更多：出口自检、重新累积、模型能力、列设置、导出、同模型合并、忽略模型、重置'))}">${t('更多 ⋯')}</summary>
+      <div class="more-menu-pop">
+        <button class="ghost" data-act="egress-probe" title="${esc(t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游'))}">${t('测出口')}</button>
+        <button class="ghost" data-act="evidence-reset" title="${esc(t('把这一页所有负面标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动'))}">${t('重新累积')}</button>
+        <button class="ghost" data-act="open-model-caps" title="${esc(t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费）'))}">${t('模型能力')}</button>
+        ${colMenuHtml('decision', DECISION_COLS)}
+        <button class="ghost" data-act="decision-export" title="${esc(t('把当前显示的模型与候选导出成 CSV'))}">${t('导出 CSV')}</button>
+        <button class="ghost" data-act="merge-models" title="${esc(t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）'))}">${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}</button>
+        <button class="ghost" data-act="ignored-models" title="${esc(t('忽略后不再参与比价、智能决策、探针和网关'))}">${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}</button>
+        <button class="ghost danger" data-act="decision-reset" title="${esc(t('清空搜索、恢复默认列显示并展开全部模型（会先确认）'))}">${t('重置')}</button>
+      </div>
+    </details>`
+}
+
+/**
+ * 出口自检那一行。
+ *
+ * 用户实测反馈：原先是三句话在说同一件事（「出口正常 3/3」/「3956 分钟前 · 结论已过期」/
+ * 「出口自检是 3956 分钟前的，不能作为这批失败的对照」），而且「3956 分钟前」没人看得懂。
+ * 现在一句话说完：`出口正常 3/3 · 自检 2 天前 · 已过期，建议重测`
+ */
+function egressAgeText(minutes) {
+  const n = Number(minutes)
+  if (!Number.isFinite(n) || n < 0) return ''
+  if (n < 60) return t('{n} 分钟前', { n: Math.round(n) })
+  if (n < 24 * 60) return t('{n} 小时前', { n: Math.round(n / 60) })
+  return t('{n} 天前', { n: Math.round(n / (24 * 60)) })
+}
+
 function egressBannerHtml() {
   const info = state.egress
   const latest = info?.latest
   if (!latest) return ''
   const verdict = info.verdict || 'unknown'
   const targets = latest.targets || []
-  const reachable = targets.filter((t) => t?.ok).length
+  const reachable = targets.filter((x) => x?.ok).length
   const at = Date.parse(latest.at || '')
-  const ageMin = Number.isFinite(at) ? Math.round((Date.now() - at) / 60000) : null
-  const ageText = ageMin === null ? '' : ageMin <= 1 ? t('刚刚') : t('{n} 分钟前', { n: ageMin })
-  // 结论过期就不能再拿它当「现在」的证据：断网期间的自检说「不通」，
-  // 但网络可能早就好了；反过来更危险——两小时前的「通」不能证明刚才的失败不是出口问题。
+  const ageMin = Number.isFinite(at) ? (Date.now() - at) / 60000 : null
+  const ageText = ageMin === null ? '' : egressAgeText(ageMin)
   const stale = ageMin !== null && ageMin > 5
   const cls = verdict === 'ok' ? 'calm' : verdict === 'partial' ? 'warn' : 'danger'
   const text =
     verdict === 'ok'
-      ? t('出口正常：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
+      ? t('出口正常 {ok}/{total}', { ok: reachable, total: targets.length })
       : verdict === 'partial'
-        ? t('出口部分可用：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
-        : t('出口不通：{ok}/{total} 个对照地址通', { ok: reachable, total: targets.length })
-  const detail = info.attribution?.detail || ''
+        ? t('出口部分可用 {ok}/{total}', { ok: reachable, total: targets.length })
+        : t('出口不通 {ok}/{total}', { ok: reachable, total: targets.length })
+  const tail = [ageText ? t('自检 {when}', { when: ageText }) : '', stale ? t('已过期，建议重测') : '']
+    .filter(Boolean)
+    .join(' · ')
   return `
     <div class="notice ${cls}" style="margin-bottom:10px">
       <span class="name">${esc(text)}</span>
-      <span class="grow"></span>
-      <span class="desc">${esc(ageText)}${stale ? t(' · 结论已过期，建议重测') : ''}</span>
-      ${detail ? `<div class="desc" style="flex-basis:100%;margin-top:4px">${esc(detail)}</div>` : ''}
+      ${tail ? `<span class="grow"></span><span class="desc">${esc(tail)}</span>` : ''}
     </div>`
 }
 
@@ -5869,9 +6016,9 @@ function renderDecision() {
       // 评分过期：首字是旧证据，不作数——列里不给数字，给一个灰色「评分过期」，
       // 免得人拿一个过期值当现状（准入是放行的，真实调用本身就是刷新证据）
       const stale = candidate.status === 'stale'
-      const badges = statusBadges(candidate.tags, {
-        blocked: candidate.blocked || candidate.pendingRecovery,
-      })
+      // 状态只留一句最具体的原因：同时挂几个词等于没说（用户实测：「兜底/没有可信样本/评分过期」说同一件事）
+      const statusPick = pickStatusLine(candidate)
+      const badges = statusPick.badge
       const isChosen = candidate.offerId === decision.chosenOfferId
       // 官方参照：本行价格是原厂有效成本的几折。
       //
@@ -5927,18 +6074,17 @@ function renderDecision() {
       //   未核对  = 没有账单数据 → 无从校验，但标价仍然是网关扣费的依据
       const priceCheckBadge = (() => {
         const hasLedger = candidate.priceSource === 'ledger'
-        if (!hasLedger) {
-          return `<span class="badge" style="opacity:.55" title="${esc(t('没有该供给的账单数据，无法核对标价；价格仍以站点标价为准'))}">${t('未核对')}</span>`
-        }
+        // 「未核对」几乎每条都挂，零信息量（要核价去「数据比价」页）——不再显示
+        if (!hasLedger) return ''
         const diff = candidate.verifyDiffPct
         const thin = candidate.ledgerThin
         const tok = formatTokens(candidate.ledgerTokens || 0)
         const days = candidate.ledgerDays || 0
-        if (diff == null) {
-          return `<span class="badge" style="opacity:.55" title="${esc(t('账单样本不足以核对标价（{tok} token / {days} 天）', { tok, days }))}">${t('未核对')}</span>`
-        }
+        // 样本不足同样只是「没核对」，不再占位
+        if (diff == null) return ''
         if (Math.abs(diff) <= 5) {
-          return `<span class="badge ok" title="${esc(t('标价与站点账单一致（偏差 {d}%，{tok} token / {days} 天）', { d: diff, tok, days }))}">${t('已核对')}</span>`
+          // 「已核对」也删：用户要的是每格一个数。核对结论保留在悬停里（价格数字本身带 title）
+          return ''
         }
         // 偏差正好是汇率倍数 → 几乎必然是基准价币种标错（RUSD/CNY 混淆），
         // 这比「价格不符」更具体也更可修，所以优先报这个。
@@ -5949,6 +6095,24 @@ function renderDecision() {
       })()
       // 价格列参考版式：主行综合价，次行输入/输出单价细目（按次计费显示单次价）。
       // 细目来自比价 rank 行透传（daemon/server.js），旧后端没这些字段时次行不画
+      // 延迟不再是独立列：首字/生成压成一行小字塞进价格格，缺数据就不写
+      const ttftValue = [candidate.speedInfo?.ms, candidate.realTtftMs, candidate.ttftMs].find(
+        (v) => Number.isFinite(v) && v > 0,
+      )
+      const genMs = Number(candidate.realMsPerToken) > 0 && Number.isFinite(Number(candidate.genMs))
+        ? Number(candidate.genMs)
+        : null
+      const secText = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`)
+      const latencyBits = [
+        ttftValue ? `${t('首字')} ${secText(ttftValue)}` : '',
+        genMs ? `${t('生成')} ${secText(genMs)}` : '',
+      ].filter(Boolean)
+      const latencySub = latencyBits.join(' · ')
+      const latencyTip = latencySub || t('这条供给还没有速度数据')
+      // 排序分与依据都并进质量格：分数照旧显示，依据（实测/标定/仅探针 + 怎么算的）进 title
+      const scoreTitle = [scoreCell(candidate).replace(/<[^>]+>/g, ''), String(candidate.scoreExplain || '').trim()]
+        .filter(Boolean)
+        .join(' · ')
       const priceSub =
         candidate.perCall && candidate.callPriceCny !== null && candidate.callPriceCny !== undefined
           ? `${t('按次')} ${priceText(candidate.callPriceCny)}`
@@ -5970,7 +6134,7 @@ function renderDecision() {
               ? `<div class="cell-subline mono">${t('该站写作 {name}', { name: candidate.upstreamName })}</div>`
               : ''
           }</td>
-          <td data-col="group">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group) : '<span style="color:var(--faint)">默认</span>'}</td>
+          <td data-col="group">${candidate.group ? groupChipHtml(candidate.providerId, candidate.group, { editable: true }) : '<span style="color:var(--faint)">默认</span>'}</td>
           <td class="num" data-col="price"><span class="num${sortMark('price')}">${candidate.price === null ? '—' : priceText(candidate.price)}${baseBasisChipHtml(candidate.baseBasis)}</span>${
             priceCheckBadge ? ` ${priceCheckBadge}` : ''
           }${
@@ -5980,25 +6144,23 @@ function renderDecision() {
               ? `<div class="cell-subline" title="${esc(t('这几天的实际单 token 花费（含缓存命中），与挂牌价的差别主要来自缓存'))}">${t('实付')} ${priceText(candidate.paidPerMtok)}</div>`
               : ''
           }</td>
-          <td class="num" data-col="quality">${candidate.quality === null ? '—' : candidate.quality.toFixed(2)}${
-            candidate.confidence && candidate.confidence !== 'high'
-              ? `<div class="cell-subline">${candidate.samples} ${t('样本')}</div>`
+          <td class="num" data-col="quality"${scoreTitle ? ` title="${esc(scoreTitle)}"` : ''}>${
+            // 一个数 + 一个样本数，够了：原先「—」「0 样本」「14.9s」三种说法挤一格，还跟延迟列重复
+            candidate.quality === null
+              ? t('无样本')
+              : `${candidate.quality.toFixed(2)}${Number(candidate.samples) > 0 ? `<div class="cell-subline">${candidate.samples} ${t('样本')}</div>` : ''}`
+          }${
+            // 排序分用纯数字（14.9k），不再用 scoreCell 的「14.9s」——那看着像延迟，跟旁边的速度列打架
+            Number.isFinite(Number(candidate.routeScore))
+              ? `<div class="cell-subline" title="${esc(scoreTitle)}">${t('排序 {v}', { v: scoreText(candidate.routeScore) })}</div>`
               : ''
           }</td>
-          <td class="num" data-col="effective"><span class="num${sortMark('value')}">${candidate.effective === null ? '—' : priceText(candidate.effective)}</span>${
-            // 官方参照（比价页并进来的那套）：本行综合成本是原厂有效成本的几折。
-            // 与原比价页同口径：分子分母都是「输入25%/输出75%」加权的综合成本，
-            // 不拿质量加权后的 effective 去比——那会比出另一个意思
-            officialPct === null
-              ? ''
-              : `<div class="cell-subline" title="${esc(t('本行挂牌价为原厂输入价的 {pct}{src}', { pct: officialPctText, src: candidate.priceSource === 'ledger' ? '（账单实测口径，不含缓存）' : '（估算口径，不含缓存）' }))}">${t('原厂')} ${officialPctText}</div>`
-          }</td>
+          <td class="num" data-col="effective"><span class="num${sortMark('value')}">${candidate.effective === null ? '—' : priceText(candidate.effective)}</span></td>
           <td data-col="latency"><div class="stack-cell">
             <span class="stack-line"><span class="k">${t('首字')}</span><span class="v">${ttftCell(candidate, stale)}</span></span>
-            <span class="stack-line"><span class="k">${t('吐字')}</span><span class="v">${tpsCell(candidate)}</span></span>
+            <span class="stack-line"><span class="k">${t('生成')}</span><span class="v">${genCell(candidate)}</span></span>
           </div></td>
-          <td data-col="score">${scoreCell(candidate)}${basisCell(candidate)}</td>
-          <td data-col="status">${badges}${candidate.statusReason ? `<div class="cell-subline">${esc(candidate.statusReason)}</div>` : ''}${
+          <td data-col="status">${badges}${statusPick.line ? `<div class="cell-subline" title="${esc(candidate.statusReason || statusPick.line)}">${esc(statusPick.line)}</div>` : ''}${
             // 失败率是统计量，统计量会冤枉人（网关自己的 bug 制造过 507 次假失败）。
             // 被判「失败率过高」的行必须有一条申诉通道，否则用户只能等——而旧代码
             // 的「等」实际可能比承诺久得多。只对 error-rate 给这个入口：余额不足、
@@ -6100,10 +6262,8 @@ function renderDecision() {
         <table>
           <thead><tr>
             <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
-            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
-            <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
-            <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
-            <th data-col="score" title="${esc(t('自动路由真正用来排序的分数，越小越优先；下方小字写明它是怎么算出来的（实测 / 标定 / 仅探针）'))}">${t('排序分 / 依据')}</th>
+            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality" title="${esc(t('质量值 + 排序分（同一格），悬停看排序分与依据'))}">${t('质量')}</th><th class="num${sortMark('value')}" data-col="effective">有效成本</th>
+            <th data-col="latency" class="${sortMark('speed')}" title="${esc(t('按速度排序：这一列是首字 + 生成，速度是选谁的依据之一'))}">${t('延迟 / 速度')}</th>
             <th data-col="status">状态</th>
           </tr></thead>
           <tbody>${rows}</tbody>
@@ -6118,10 +6278,8 @@ function renderDecision() {
           <span class="model mono">${esc(shownName)}</span>${flashVersionChipHtml(decision.flashVersion, { providerId: decision.chosenProviderId, modelKey: decision.modelKey, group: decision.chosenGroup })}
           ${variants.length > 1 ? `<span class="badge" title="${t('这些站里同一个模型有 {n} 种写法，已合并成一个模型一起排序', { n: variants.length })}：${esc(variants.join(' / '))}">${t('已合并 {n} 种写法', { n: variants.length })}</span>` : ''}
           <span class="spread">${decision.chosenProviderName
-            ? `当前选 ${esc(decision.chosenProviderName)}${
-                decision.chosenGroup
-                  ? ` ${groupChipHtml(decision.chosenProviderId, decision.chosenGroup)}`
-                  : ''
+            ? `${esc(decision.chosenProviderName)}${
+                decision.chosenGroup ? ` ${groupChipHtml(decision.chosenProviderId, decision.chosenGroup)}` : ''
               }`
             : '没有可用供给'}</span>
           ${pinnedWarnChip(decision)}
@@ -6133,10 +6291,8 @@ function renderDecision() {
         <table>
           <thead><tr>
             <th style="width:30px"></th><th class="num">#</th><th data-col="site">站点</th><th data-col="group">分组</th>
-            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality">质量</th>
-            <th class="num${sortMark('value')}" data-col="effective">有效成本</th>
-            <th data-col="latency" class="${sortMark('speed')}">${t('延迟')}</th>
-            <th data-col="score" title="${esc(t('自动路由真正用来排序的分数，越小越优先；下方小字写明它是怎么算出来的（实测 / 标定 / 仅探针）'))}">${t('排序分 / 依据')}</th>
+            <th class="num${sortMark('price')}" data-col="price">价格</th><th class="num" data-col="quality" title="${esc(t('质量值 + 排序分（同一格），悬停看排序分与依据'))}">${t('质量')}</th><th class="num${sortMark('value')}" data-col="effective">有效成本</th>
+            <th data-col="latency" class="${sortMark('speed')}" title="${esc(t('按速度排序：这一列是首字 + 生成，速度是选谁的依据之一'))}">${t('延迟 / 速度')}</th>
             <th data-col="status">状态</th>
           </tr></thead>
           <tbody>${rows}</tbody>
@@ -6153,12 +6309,11 @@ function renderDecision() {
 
   view.innerHTML = `
     ${viewSwitchHtml()}
-    ${egressBannerHtml()}
     ${simple ? simpleShell(mode, visibleDecisions, decisions, hiddenCandidates, blocks, mergedHint, ignoredCount, mergeGroupCount) : `
-    ${modeCard(mode)}
-    ${lockFailoverCard()}
-    ${algorithmCard()}
-    ${gateCard()}
+    <div class="dec-statusline">
+      ${decisionStatusChips(mode)}
+    </div>
+    ${decisionSettingsOpen ? `<div class="dec-settings-drawer"><div id="dec-card-mode">${modeCard(mode)}</div><div id="dec-card-lock">${lockFailoverCard()}</div><div id="dec-card-algorithm">${algorithmCard()}</div><div id="dec-card-gate">${gateCard()}</div></div>` : ''}
     <div class="toolbar">
       <input id="decision-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.decision)}" />
       <span class="hint" style="margin:0">${
@@ -6170,25 +6325,15 @@ function renderDecision() {
             })
           : t('{shown} / {total} 个模型', { shown: visibleDecisions.length, total: decisions.length })
       }</span>
-      <label class="switch switch-inline" title="${t('打开后只显示准入通过的供给：慢速 / 结果可疑 / 不稳定 / 没有可信样本 / 冷却中（额度不足、限流）整行隐藏；评分过期、未探测的仍然显示（它们不是坏站）。只是展示筛选，不影响网关派活和手动顺序。随时可切。')}">
+      <label class="switch switch-inline" title="${t('打开后只显示准入通过的供给：慢速 / 结果可疑 / 不稳定 / 没有可信样本 / 冷却中整行隐藏；评分过期、未探测的仍然显示。只是展示筛选，不影响网关派活。')}">
         <input type="checkbox" id="decision-only-admitted" ${decisionOnlyAdmitted ? 'checked' : ''} />
         <span class="switch-track"><span class="switch-knob"></span></span>
         <span class="switch-text"><b>${t('只显示可使用')}</b></span>
       </label>
       <span class="grow"></span>
-      <button class="ghost with-icon" data-act="egress-probe" title="${t('跑一轮出口自检：拿三个和上游无关的公网地址试 DNS/TCP/TLS。几百毫秒、零 token、不打上游。用来判断「站点全红」到底是我断网还是站坏了。')}">${icon('refresh')}${t('测出口')}</button>
-      <button class="ghost with-icon" data-act="evidence-reset" title="${t('把这一页所有负面的标签重新开始累积：失败率、冷却、故障信号、临时改道一起清零。探针记录与历史账不动。会先给你看清单再落盘。')}">${icon('refresh')}${t('重新累积')}</button>
-      <button class="ghost with-icon" data-act="open-model-caps" title="${t('手动改模型的上下文 / 最大输出 / 图片 / 推理档位（只影响能力声明，不改路由与计费；留空=用官方目录）')}">${icon('columns')}${t('模型能力')}</button>
+      <button class="ghost with-icon" data-act="decision-settings" aria-pressed="${decisionSettingsOpen}" title="${esc(t('展开/收起：决策侧重、失败转移、排序算法、门禁'))}">${icon('columns')}${t('设置')}</button>
+      ${decisionMoreMenuHtml(mergeGroupCount, ignoredCount)}
       <button class="ghost with-icon" data-act="refresh-state" title="${t('重新拉取评分、状态与当前选')}">${icon('refresh')}${t('刷新')}</button>
-      <button class="ghost" data-act="decision-reset" title="${t('清空搜索、恢复默认列显示并展开全部模型')}">${t('重置')}</button>
-      ${colMenuHtml('decision', DECISION_COLS)}
-      <button class="ghost with-icon" data-act="decision-export" title="${t('把当前显示的模型与候选导出成 CSV，可用 Excel / 表格软件打开')}">${icon('download')}${t('导出 CSV')}</button>
-      <button class="with-icon" data-act="merge-models" title="${t('把同一个模型的不同写法归到一起（少个 v、点写成横线、带日期尾巴）')}">
-        ${icon('swap')}${t('同模型合并')}${mergeGroupCount ? ` ${mergeGroupCount}` : ''}
-      </button>
-      <button class="with-icon" data-act="ignored-models" title="${t('忽略后不再参与比价、智能决策、探针和网关')}">
-        ${icon('eye-off')}${t('忽略模型')}${ignoredCount ? ` ${ignoredCount}` : ''}
-      </button>
     </div>
     ${mergedHint}`}
     ${blocks ||
@@ -12982,6 +13127,27 @@ document.addEventListener('click', async (event) => {
   }
 
   // 决策页「重置」：只动展示状态（搜索、列显示、折叠），不碰任何数据
+  if (action === 'decision-settings') {
+    // 一次展开/收起全部四组设置
+    decisionSettingsOpen = !decisionSettingsOpen
+    renderDecision()
+    return
+  }
+
+  if (action === 'dec-chip') {
+    // 胶囊本身就是入口：展开抽屉并滚到对应那一组（不是只读展示）
+    const card = actionButton.dataset.card || ''
+    decisionSettingsOpen = true
+    renderDecision()
+    const target = $(`#dec-card-${card}`)
+    if (target) {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      target.classList.add('is-flash')
+      setTimeout(() => target.classList.remove('is-flash'), 1200)
+    }
+    return
+  }
+
   if (action === 'decision-reset') {
     filters.decision = ''
     hiddenCols.decision = []
@@ -13998,16 +14164,26 @@ async function persistDecisionOrder(modelKey, order) {
   }
 }
 
-// 双击站点卡上的分组胶囊 = 给它改名（留空 = 回到站点原名）。
-// 单击仍然是「点开看这个分组里的模型」，两个动作不冲突。
-document.addEventListener('dblclick', (event) => {
-  const chip = event.target.closest?.('[data-rename-group]')
-  if (!chip) return
+// 铅笔：就地改名（内联输入框，Enter / 失焦保存，Esc 取消）。三个入口共用这一条。
+document.addEventListener('click', (event) => {
+  const pencil = event.target.closest?.('[data-act="rename-group"]')
+  if (!pencil) return
   event.preventDefault()
   event.stopPropagation()
+  const chip = pencil.closest('.badge, .group-chip') || pencil.parentElement
+  beginInlineGroupRename(chip, pencil.dataset.provider || '', pencil.dataset.group || '')
+}, true)
+
+// 双击站点卡上的分组胶囊也能改名（和铅笔走同一套内联编辑）
+document.addEventListener('dblclick', (event) => {
+  const chip = event.target.closest?.('.group-chip[data-group]')
+  if (!chip) return
   const providerId = chip.dataset.provider || ''
-  const group = chip.dataset.renameGroup || ''
-  if (providerId && group) void renameGroup(providerId, group)
+  const group = chip.dataset.group || ''
+  if (!providerId || !group) return
+  event.preventDefault()
+  event.stopPropagation()
+  beginInlineGroupRename(chip, providerId, group)
 }, true)
 
 document.addEventListener('click', (event) => {

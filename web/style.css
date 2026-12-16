@@ -4861,14 +4861,16 @@ body.prov-dragging .drop-zone { display: flex; }
    判定见 core/pricing/peak-basis.js。纯展示，不参与排序/有效成本/准入。
    用 sup 而不是绝对定位：它天然贴在数字右上角，行高不变、不会把结论优先档的一行撑成两行。 */
 .base-chip {
-  font-size: 9.5px;
-  line-height: 1;
+  /* 原来是 9.5px + 上标 + 边框，缩到看不清（用户截图里只剩一个红块，像乱码）。
+     基准价口径（峰/谷）有用，但得读得出来：放到数字右侧当普通小字，不叠上标。 */
+  font-size: 11px;
+  line-height: 1.2;
   font-weight: 600;
-  margin-left: 1px;
-  padding: 0 2px;
-  border: 1px solid currentColor;
+  margin-left: 3px;
+  padding: 0 3px;
+  border: none;
   border-radius: 3px;
-  vertical-align: super;
+  vertical-align: baseline;
   white-space: nowrap;
   cursor: help;
 }
@@ -5127,3 +5129,141 @@ body.prov-dragging .drop-zone { display: flex; }
 .pb-compare-table th.num, .pb-compare-table td.num { text-align: right; }
 .pb-compare-table tr.pb-cmp-base { background: color-mix(in srgb, var(--ok, #2a7) 7%, transparent); font-weight: 600; }
 .pb-cmp-delta { color: var(--muted); font-size: 12px; }
+
+/* ── 分组改名（2026-12-07）：铅笔只在 hover 出现，不占位、不撑高行；内联输入沿用 chip 字号 ── */
+.ga-editable { position: relative; }
+.ga-edit {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  display: none;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.ga-editable:hover .ga-edit,
+.ga-edit:focus { display: inline-block; }
+.ga-input {
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.ga-dot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .55;
+  vertical-align: middle;
+}
+
+/* ── 决策页顶部收口（2026-12-07）：状态胶囊 + 设置抽屉 + 更多菜单 ──
+   这些类之前只在 app.js 里有、样式表一条没写，结果被渲染成一串裸文字（用户实测）。
+   规则：app.js 里新增的类，这里必须同步有规则，check-frontend 有断言钉着。 */
+.dec-statusline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.dec-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 9px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.dec-chip i {
+  margin-right: 6px;
+  font-style: normal;
+  color: var(--muted);
+}
+.dec-chip.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 「更多 ⋯」下拉：summary 当 ghost 按钮用，弹层右对齐 */
+.more-menu { position: relative; display: inline-block; }
+.more-menu > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.more-menu > summary::-webkit-details-marker { display: none; }
+.more-menu > summary:hover { background: var(--hover); }
+.more-menu[open] > summary { border-color: var(--accent); color: var(--accent); }
+.more-menu-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 200px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+.more-menu-pop > button,
+.more-menu-pop .colmenu { text-align: left; justify-content: flex-start; }
+.more-menu-pop > button:hover { background: var(--hover); }
+/* 工具条：一行排开，输入框固定宽，不换行错位 */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar .search { flex: 0 0 260px; max-width: 260px; }
+/* 忽略面板的多选框 + 分组别名文字槽 */
+.ig-check { flex: none; margin-right: 6px; }
+.ga-name { display: inline; }
+
+/* 设置抽屉：四组设置展开后的容器；chip 点进来时那一组会闪一下提示位置 */
+.dec-settings-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.dec-settings-drawer > div { scroll-margin-top: 80px; border-radius: var(--radius); }
+.dec-settings-drawer > div.is-flash {
+  animation: dec-flash 1.2s ease-out;
+}
+@keyframes dec-flash {
+  0% { box-shadow: 0 0 0 2px var(--accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}

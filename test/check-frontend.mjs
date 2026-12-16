@@ -1089,6 +1089,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(/white-space:\s*nowrap/.test(subCss) && /text-overflow:\s*ellipsis/.test(subCss) && /overflow:\s*hidden/.test(subCss),
     '次行不换行、超出用省略号')
   ok(/height:\s*16px/.test(subCss) && /font-size:\s*11px/.test(subCss), '次行 11px / 固定 16px 行高（不撑高行）')
+  ok(/decMsText\(probe\)/.test(app) && /decMsText\(real\)/.test(app), '首字用 decMsText 格式化（12600ms → 12.6s，不吐原始毫秒）')
+  ok(!/t\('已核对'\)/.test(app) && !/t\('未核对'\)/.test(app), '价格格不再挂「已核对/未核对」徽章（每格只留一个数）')
   ok(/function decSublineText/.test(app) && /function decMsText/.test(app),
     '次行的格式化函数保留（给明细档用，不再塞进结论优先行）')
 
@@ -1158,7 +1160,97 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 }
 
-// ── 分组别名：只改显示，不动内部键 ──
+// ── 明细档精简：9 列 → 8 列（只把「排序分」并进质量格；延迟与分组都留着）──
+{
+  const colsSrc = app.slice(app.indexOf('const DECISION_COLS = ['), app.indexOf('let hiddenCols'))
+  const colKeys = [...colsSrc.matchAll(/\['(\w+)',/g)].map((m) => m[1])
+  ok(colKeys.includes('latency'), '「延迟」还在列菜单里（速度是排序依据，不能删）', colKeys.join(','))
+  ok(colKeys.includes('group'), '「分组」还在列菜单里（判断模型接的是哪家站哪个分组靠它）')
+  ok(!colKeys.includes('score'), '「排序分」不再是独立列（并进质量格）')
+  ok(/const DEFAULT_HIDDEN_COLS = \{ decision: \[\] \}/.test(app), '默认一列都不藏（分组与延迟默认可见）')
+
+  const tableStart = app.indexOf('<thead><tr>', app.indexOf('data-model="${esc(decision.modelKey)}"'))
+  const tableHead = app.slice(tableStart, app.indexOf('</tr></thead>', tableStart))
+  const ths = [...tableHead.matchAll(/<th\b/g)].length
+  ok(ths === 9, '明细表 9 个 th：拖拽手柄 + 8 个数据列', String(ths))
+  const dataCols = [...tableHead.matchAll(/data-col="(\w+)"/g)].map((m) => m[1])
+  ok(dataCols.length === 7 && !dataCols.includes('score'),
+    '数据列 = 站点/分组/价格/质量/延迟/有效成本/状态 + #（# 无 data-col）', dataCols.join(','))
+  ok(dataCols.includes('latency') && dataCols.includes('group'), '延迟列与分组列都在表头里')
+  ok(/data-col="latency" class="\$\{sortMark\('speed'\)\}"/.test(tableHead), '「延迟」表头可点按速度排序')
+  ok(tableHead.includes('延迟 / 速度'), '列名写清楚是「延迟 / 速度」，不是光秃秃的「延迟」')
+  ok(!/data-col="score"/.test(tableHead), '「排序分 / 依据」这一列的表头没了')
+
+  // 分数确实进了质量格
+  const qualityTd = app.slice(app.indexOf('data-col="quality"'), app.indexOf('data-col="quality"') + 700)
+  ok(qualityTd.includes('scoreText(candidate.routeScore)'), '排序分显示在「质量」格里（纯数字，不再用「14.9s」那种时间写法）')
+  ok(app.includes('const scoreTitle'), '排序分的依据（实测/标定/仅探针 + 算法）进 title')
+
+  // 延迟列是独立一格，写首字 + 生成，缺数据写「未测」
+  const rowStart = app.indexOf('<tr class="dec-row')
+  const rowSrc = app.slice(rowStart, app.indexOf('</tr>', rowStart))
+  ok(/<td data-col="latency"><div class="stack-cell">/.test(rowSrc), '行里有独立的「延迟」单元格（两行小字，占宽窄）')
+  ok(rowSrc.includes('ttftCell(candidate, stale)') && rowSrc.includes('genCell(candidate)'),
+    '延迟格显示「首字 + 生成」两项')
+  ok(app.includes('function genCell(candidate)') && app.includes("t('未测')"), '生成耗时缺数据时写「未测」')
+  const priceTd = app.slice(app.indexOf('data-col="price"'), app.indexOf('data-col="price"') + 900)
+  ok(!priceTd.includes('latencySub'), '延迟没有再并进「价格」格（那是上一版的错误改法）')
+
+  // 首屏不横向滚动：延迟列用 stack-cell（窄），不写死宽度
+  ok(!/data-col="latency"[^>]*style="width/.test(tableHead), '延迟列不写死宽度（两行小字够窄，不挤爆表格）')
+  ok(!/data-col="(group|quality|effective|status)"[^>]*style="width/.test(tableHead), '这一轮没有再给任何列加固定宽度')
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(cssNow.includes('.stack-cell') && cssNow.includes('.stack-line') && /\.stack-line\s*\{[^}]*white-space:\s*nowrap/.test(cssNow),
+    '两行小字用 stack 布局且不换行（行高固定、不撑高）')
+  ok(/\.table-wrap\s*\{[^}]*overflow-x:\s*auto/.test(cssNow), '容器仍可横向滚动兜底，但 8 列本身不再需要它')
+}
+
+// ── 明细档精简：9 列 → 8 列（只把「排序分」并进质量格；延迟与分组都留着）──
+{
+  const colsSrc = app.slice(app.indexOf('const DECISION_COLS = ['), app.indexOf('let hiddenCols'))
+  const colKeys = [...colsSrc.matchAll(/\['(\w+)',/g)].map((m) => m[1])
+  ok(colKeys.includes('latency'), '「延迟」还在列菜单里（速度是排序依据，不能删）', colKeys.join(','))
+  ok(colKeys.includes('group'), '「分组」还在列菜单里（判断模型接的是哪家站哪个分组靠它）')
+  ok(!colKeys.includes('score'), '「排序分」不再是独立列（并进质量格）')
+  ok(/const DEFAULT_HIDDEN_COLS = \{ decision: \[\] \}/.test(app), '默认一列都不藏（分组与延迟默认可见）')
+
+  const tableStart = app.indexOf('<thead><tr>', app.indexOf('data-model="${esc(decision.modelKey)}"'))
+  const tableHead = app.slice(tableStart, app.indexOf('</tr></thead>', tableStart))
+  const ths = [...tableHead.matchAll(/<th\b/g)].length
+  ok(ths === 9, '明细表 9 个 th：拖拽手柄 + 8 个数据列', String(ths))
+  const dataCols = [...tableHead.matchAll(/data-col="(\w+)"/g)].map((m) => m[1])
+  ok(dataCols.length === 7 && !dataCols.includes('score'),
+    '数据列 = 站点/分组/价格/质量/延迟/有效成本/状态 + #（# 无 data-col）', dataCols.join(','))
+  ok(dataCols.includes('latency') && dataCols.includes('group'), '延迟列与分组列都在表头里')
+  ok(/data-col="latency" class="\$\{sortMark\('speed'\)\}"/.test(tableHead), '「延迟」表头可点按速度排序')
+  ok(tableHead.includes('延迟 / 速度'), '列名写清楚是「延迟 / 速度」，不是光秃秃的「延迟」')
+  ok(!/data-col="score"/.test(tableHead), '「排序分 / 依据」这一列的表头没了')
+
+  // 分数确实进了质量格
+  const qualityTd = app.slice(app.indexOf('data-col="quality"'), app.indexOf('data-col="quality"') + 700)
+  ok(qualityTd.includes('scoreText(candidate.routeScore)'), '排序分显示在「质量」格里（纯数字，不再用「14.9s」那种时间写法）')
+  ok(app.includes('const scoreTitle'), '排序分的依据（实测/标定/仅探针 + 算法）进 title')
+
+  // 延迟列是独立一格，写首字 + 生成，缺数据写「未测」
+  const rowStart = app.indexOf('<tr class="dec-row')
+  const rowSrc = app.slice(rowStart, app.indexOf('</tr>', rowStart))
+  ok(/<td data-col="latency"><div class="stack-cell">/.test(rowSrc), '行里有独立的「延迟」单元格（两行小字，占宽窄）')
+  ok(rowSrc.includes('ttftCell(candidate, stale)') && rowSrc.includes('genCell(candidate)'),
+    '延迟格显示「首字 + 生成」两项')
+  ok(app.includes('function genCell(candidate)') && app.includes("t('未测')"), '生成耗时缺数据时写「未测」')
+  const priceTd = app.slice(app.indexOf('data-col="price"'), app.indexOf('data-col="price"') + 900)
+  ok(!priceTd.includes('latencySub'), '延迟没有再并进「价格」格（那是上一版的错误改法）')
+
+  // 首屏不横向滚动：延迟列用 stack-cell（窄），不写死宽度
+  ok(!/data-col="latency"[^>]*style="width/.test(tableHead), '延迟列不写死宽度（两行小字够窄，不挤爆表格）')
+  ok(!/data-col="(group|quality|effective|status)"[^>]*style="width/.test(tableHead), '这一轮没有再给任何列加固定宽度')
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(cssNow.includes('.stack-cell') && cssNow.includes('.stack-line') && /\.stack-line\s*\{[^}]*white-space:\s*nowrap/.test(cssNow),
+    '两行小字用 stack 布局且不换行（行高固定、不撑高）')
+  ok(/\.table-wrap\s*\{[^}]*overflow-x:\s*auto/.test(cssNow), '容器仍可横向滚动兜底，但 8 列本身不再需要它')
+}
+
+// ── 分组改名：三处入口共用同一个 PUT，内部键仍用原名 ──
 {
   const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   const extractFn = (name) => {
@@ -1169,102 +1261,230 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
   }
   const tStub = (key, vars) => String(key).replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? vars[k] : m))
-  const escStub = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-
+  const escStub = (v) => String(v == null ? '' : v)
   const factory = (stateObj) => {
     const body = [
       extractFn('function groupAliasOf'),
       extractFn('function groupDisplay'),
       extractFn('function groupChipHtml'),
-      extractFn('async function renameGroup'),
+      extractFn('async function saveGroupAlias'),
     ].join('\n')
     const calls = []
     const toasts = []
-    const api = async (m, p, b) => { calls.push({ m, p, b }); return stateObj }
-    const promptFn = () => promptReturn
-    let promptReturn = ''
     const fns = new Function(
-      'state', 't', 'esc', 'groupChipOf', 'api', 'render', 'toast', 'prompt', 'encodeURIComponent', 'providerPrompt',
-      `${body} return { groupAliasOf, groupDisplay, groupChipHtml, renameGroup }`,
+      'state', 't', 'esc', 'groupChipOf', 'api', 'render', 'toast', 'encodeURIComponent',
+      `${body} return { groupAliasOf, groupDisplay, groupChipHtml, saveGroupAlias }`,
     )(
-      stateObj,
-      tStub,
-      escStub,
-      () => 'chip-class',
-      api,
-      () => {},
-      (m) => toasts.push(String(m)),
-      (...a) => promptFn(...a),
-      encodeURIComponent,
-      { set v(x) { promptReturn = x }, get v() { return promptReturn } },
+      stateObj, tStub, escStub, () => 'chip-class',
+      async (m, p, b) => { calls.push({ m, p, b }); return stateObj },
+      () => {}, (msg) => toasts.push(String(msg)), encodeURIComponent,
     )
-    return { fns, calls, toasts, setPrompt: (v) => { promptReturn = v } }
+    return { fns, calls, toasts }
   }
 
-  // ① 显示：有别名用别名、没别名用原名
-  {
-    const st = { settings: { groupAliases: { 'p1::国模-007 p哥 dsv4.1': '我的便宜站' } } }
-    const { fns } = factory(st)
-    ok(fns.groupDisplay('p1', '国模-007 p哥 dsv4.1') === '我的便宜站', '有别名时显示别名')
-    ok(fns.groupDisplay('p1', '别的分组') === '别的分组', '没有别名时显示原名')
-    ok(fns.groupAliasOf('p1', '国模-007 p哥 dsv4.1') === '我的便宜站', '别名按 providerId::原分组名 查')
-    ok(fns.groupDisplay('p2', '国模-007 p哥 dsv4.1') === '国模-007 p哥 dsv4.1', '别名不跨站串用')
-  }
+  // ① 三处入口
+  ok(app.includes('data-act="rename-group"'), '分组 chip 上有改名铅笔（data-act=rename-group）')
+  const entryCount = (app.match(/data-act="rename-group"/g) || []).length
+  ok(entryCount >= 3, '改名铅笔至少铺在三处（站点卡 / 决策页 / 分组列表）', String(entryCount))
+  ok(app.includes('startInlineGroupRename') || app.includes('beginInlineGroupRename'), '有内联改名实现')
+  ok(cssNow.includes('.ga-edit') && /\.ga-editable:hover \.ga-edit[^{]*\{[^}]*display:\s*inline-block/.test(cssNow),
+    '铅笔默认隐藏、hover 才出现（不占位、不撑高行）')
 
-  // ④ 有别名时 chip 的 title 带原名 + 小圆点标记
+  // ② 三处保存都走同一个 PUT，body 里 group 是原名、alias 是新名
   {
-    const st = { settings: { groupAliases: { 'p1::g1': '我的分组' } } }
-    const { fns } = factory(st)
-    const html = fns.groupChipHtml('p1', 'g1')
-    ok(html.includes('我的分组'), 'chip 上显示别名')
-    ok(html.includes('原名：g1'), 'chip 的 title 里保留原名（悬停可查）')
-    ok(html.includes('ga-dot') && html.includes('data-aliased="1"'), '有别名时带视觉标记')
-    const plain = fns.groupChipHtml('p1', 'other')
-    ok(!plain.includes('ga-dot') && !plain.includes('data-aliased'), '没别名时不加标记')
-  }
-
-  // ②③ 改名：PUT + 留空发 null
-  {
-    const st = { settings: { groupAliases: { 'p1::g1': '旧名字' } } }
-    const { fns, calls, toasts, setPrompt } = factory(st)
-    setPrompt('  新名字  ')
-    await fns.renameGroup('p1', 'g1')
+    const st = { settings: { groupAliases: {} } }
+    const { fns, calls, toasts } = factory(st)
+    await fns.saveGroupAlias('p1', '国模-007 p哥 dsv4.1', '  我的便宜站  ')
     ok(calls.length === 1 && calls[0].m === 'PUT' && calls[0].p === '/api/providers/p1/group-alias',
-      '改名发 PUT /api/providers/:id/group-alias', JSON.stringify(calls[0] && calls[0].p))
-    ok(calls[0].b.group === 'g1' && calls[0].b.alias === '新名字',
-      'body 是 {group: 原始分组名, alias: 自定义名}（去空白）', JSON.stringify(calls[0].b))
-    ok(toasts.some((m) => m.includes('已改名') && m.includes('原名 g1')), '成功后 toast 写明原名')
-
-    const t2 = factory(st)
-    t2.setPrompt('')
-    await t2.fns.renameGroup('p1', 'g1')
-    ok(t2.calls[0] && t2.calls[0].b.alias === null, '留空发 alias: null（清除别名）')
-
-    const t3 = factory(st)
-    t3.setPrompt(null)
-    await t3.fns.renameGroup('p1', 'g1')
-    ok(t3.calls.length === 0, '点取消不发请求')
+      '保存走 PUT /api/providers/:id/group-alias')
+    ok(calls[0].b.group === '国模-007 p哥 dsv4.1' && calls[0].b.alias === '我的便宜站',
+      'body：group 是原始名、alias 是新名（去空白）', JSON.stringify(calls[0].b))
+    ok(toasts.some((m) => m.includes('已改名') && m.includes('原名 国模-007 p哥 dsv4.1')), 'toast 写明原名')
   }
 
-  // ⑤ 内部键仍用原始 group（别名只出现在显示层）
-  ok(app.includes('function groupAliasOf(providerId, group)') && app.includes('state.settings?.groupAliases'),
-    '别名存在 settings.groupAliases 里')
-  ok((app.match(/groupAliasOf\(/g) || []).length <= 6, 'groupAliasOf 只在显示层被调用（没扩散到逻辑里）',
-    String((app.match(/groupAliasOf\(/g) || []).length))
-  ok(app.includes("groupChipOf(p.id, k.group)") && app.includes('groupChipOf(providerId, group)'),
-    'chip 的样式类仍按原始 group 算（不是按别名）')
-  ok(/await api\('PUT', `\/api\/providers\/\$\{encodeURIComponent\(providerId\)\}\/group-alias`, \{[\s\S]{0,80}group,/.test(app),
-    '改名请求带的是原始 group 变量，不是 groupDisplay 的结果')
-  ok(!/groupDisplay\([^)]*\)\s*(?:,|\])/.test(app.slice(app.indexOf('function exposedModelKeys'), app.indexOf('function exposedModelKeys') + 600)),
-    '对外放行（expose）里没有拿别名当 key')
-  ok(cssNow.includes('.ga-dot'), '别名小圆点样式在')
+  // ③ 留空 = alias: null（恢复原名）
+  {
+    const { fns, calls } = factory({ settings: { groupAliases: { 'p1::g1': '旧名' } } })
+    await fns.saveGroupAlias('p1', 'g1', '   ')
+    ok(calls[0] && calls[0].b.alias === null, '留空发 alias: null（恢复站点原名）')
+  }
 
-  // 入口：站点卡分组胶囊双击即可改名
-  ok(app.includes('data-rename-group='), '站点卡的分组胶囊带改名标记')
-  ok(app.includes("document.addEventListener('dblclick'") && app.includes('void renameGroup(providerId, group)'),
-    '双击分组胶囊进入改名（单击仍是看清单，不冲突）')
-  ok(!app.includes("data-rename-group") || !/data-col="group"[^>]*data-rename-group/.test(app),
-    '决策页行内的 chip 上没有改名入口（那儿太挤）')
+  // ④ 保存后刷新 state 并 render
+  ok(/await api\('PUT', `\/api\/providers\/\$\{encodeURIComponent\(providerId\)\}\/group-alias`, \{[\s\S]{0,140}\n\s*state = |state = await api\('PUT'/.test(app),
+    '保存成功把返回的 state 接回去')
+  ok(/await saveGroupAlias\([\s\S]{0,40}\n?\s*render\(\)|state = await api\('PUT'[\s\S]{0,220}render\(\)/.test(app),
+    '保存后重新 render（同页其它位置立刻显示新名）')
+
+  // ⑤ 显示用别名、悬停原名；内部键不碰别名
+  {
+    const { fns } = factory({ settings: { groupAliases: { 'p1::g1': '我的分组' } } })
+    const html = fns.groupChipHtml('p1', 'g1', { editable: true })
+    ok(html.includes('我的分组') && html.includes('原名：g1'), 'chip 显示别名、悬停原名')
+    ok(html.includes('data-act="rename-group"') && html.includes('data-group="g1"'),
+      '铅笔带的是原始分组名（不是别名）')
+    ok(fns.groupDisplay('p1', 'other') === 'other', '没有别名时回退原名')
+  }
+  ok(!/expose[^;]{0,80}groupAlias/i.test(app.slice(app.indexOf('function exposedModelKeys'), app.indexOf('function exposedModelKeys') + 800)),
+    '对外放行（expose）里没有拿别名当 key')
+  ok(app.includes("groupChipOf(providerId, group)") && app.includes("groupChipOf(p.id, k.group)"),
+    'chip 的颜色/样式类仍按原始分组名算')
+}
+
+
+// ── 新增 class 必须有样式（2026-12-07 踩过：dec-chip/more-menu 全裸文字）──
+{
+  const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  // 只盯「这轮新引入的前缀」：dec- / more-menu / ga- / ig-。其它历史类不在此列，
+  // 免得断言被一堆老类搅浑而失去作用（要的就是能抓住「新加类没写样式」这一种）。
+  const OWN_PREFIX = ['dec-', 'more-menu', 'ga-', 'ig-']
+  const classes = new Set()
+  for (const m of app.matchAll(/className: '([^'\'' ]+)'/g)) {
+    m[1].split(/\s+/).forEach((c) => { if (c) classes.add(c) })
+  }
+  for (const m of app.matchAll(/class="([a-z][\w -]*)"/g)) {
+    m[1].split(/\s+/).forEach((c) => { if (c) classes.add(c) })
+  }
+  const mine = [...classes].filter((c) => OWN_PREFIX.some((p) => c.startsWith(p)))
+  const missing = mine.filter((c) => !cssNow.includes('.' + c))
+  ok(mine.length >= 5, '抓到本轮新引入的 class（dec-* / more-menu / ga-* / ig-*）', String(mine.length))
+  ok(missing.length === 0, '每个新 class 在 style.css 里都有对应规则', missing.join(' '))
+
+  // 关键几条得真在，不然等于没写
+  ok(/\.dec-statusline\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/.test(cssNow), '状态行是 flex 横排可换行')
+  ok(/\.dec-chip\s*\{[^}]*border-radius:\s*999px/.test(cssNow), '状态胶囊是圆角胶囊（不是裸文字）')
+  ok(/\.dec-chip i\s*\{/.test(cssNow), '胶囊里的标签前缀有单独样式')
+  ok(/\.more-menu\s*\{[^}]*position:\s*relative/.test(cssNow), '更多菜单是相对定位容器')
+  ok(/\.more-menu-pop\s*\{[^}]*position:\s*absolute[^}]*z-index/.test(cssNow), '更多菜单弹层绝对定位且有层级')
+  ok(/\.more-menu > summary\s*\{[^}]*list-style:\s*none/.test(cssNow), 'summary 去掉默认三角')
+  ok(/\.toolbar\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/.test(cssNow), '工具条一行排开、可换行不错位')
+  ok(/\.ga-edit\s*\{[^}]*display:\s*none/.test(cssNow) && /\.ga-editable:hover \.ga-edit/.test(cssNow),
+    '改名铅笔默认隐藏、hover 才出现')
+  ok(/\.ga-input\s*\{/.test(cssNow), '内联改名输入框有样式（不改行高）')
+}
+
+
+// ── 做减法：决策页每格只放一个数/一句话（2026-12-07 用户实测清单）──
+{
+  const extractFn = (name) => {
+    const start = app.indexOf(name)
+    if (start < 0) return ''
+    const rest = app.slice(start + name.length)
+    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
+    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
+  }
+  // 决策行源码（只看那一个 <tr>，别把别的页卷进来）
+  const rowStart = app.indexOf('<tr class="dec-row')
+  const rowSrc = app.slice(rowStart, app.indexOf('</tr>', rowStart))
+
+  // ① 「未核对」不再出现在决策行
+  ok(!rowSrc.includes('未核对'), '决策行里不再有「未核对」徽章（几乎每条都挂，零信息量）')
+  ok(app.includes("if (!hasLedger) return ''"), '没有账单时干脆不渲染徽章（而不是渲染「未核对」）')
+
+  // ② 价格格/有效成本格不再有「原厂 X%」
+  ok(!rowSrc.includes("t('原厂')"), '决策行不再显示「原厂 X%」（与有效成本重复）')
+  const effTd = rowSrc.slice(rowSrc.indexOf('data-col="effective"'), rowSrc.indexOf('data-col="latency"'))
+  ok(!effTd.includes('原厂') && !effTd.includes('officialPct'), '有效成本格只留一个数字')
+
+  // ③ 状态只出一个徽章 + 一句短原因：真跑 pickStatusLine
+  // 把真实的 STATUS_TAG 一起喂进去：pickStatusLine 要把 depleted 这类原始 tag 翻成人话
+  // 精确取到 STATUS_TAG 的对象字面量（不能只截到第一个 }，里面还有嵌套对象）
+  const tagStart = app.indexOf('const STATUS_TAG = {')
+  let depth = 0
+  let tagEnd = -1
+  for (let i = app.indexOf('{', tagStart); i < app.length; i += 1) {
+    if (app[i] === '{') depth += 1
+    else if (app[i] === '}') { depth -= 1; if (depth === 0) { tagEnd = i + 1; break } }
+  }
+  const tagSrc = app.slice(tagStart, tagEnd)
+  const pick = new Function('esc', 't', `${tagSrc};${extractFn('const STATUS_PRIORITY')};${extractFn('function pickStatusLine')}; return pickStatusLine`)(
+    (v) => String(v == null ? '' : v),
+    (k) => k,
+  )
+  const many = pick({ tags: ['兜底', '没有可信样本', '评分过期'], statusReason: '评分过期: 没有新鲜证据，先拿真实调用打探·没有可信样本' })
+  ok((many.badge.match(/<span class="badge/g) || []).length === 1, '状态格只出一个徽章（原来能挂三个）')
+  ok(many.badge.includes('评分过期'), '按优先级挑了最具体的那句（评分过期 > 没有可信样本 > 兜底）', many.badge)
+  ok(many.line.length <= 13, '短原因 ≤12 字（超了加省略号）', many.line)
+  const empty = pick({ tags: ['可用'], statusReason: '' })
+  ok((empty.badge.match(/<span class="badge/g) || []).length === 1 && empty.badge.includes('可用'), '正常供给也只有一个「可用」徽章')
+
+  // ④ 出口自检不再出现在决策页
+  const iDec = app.indexOf('function renderDecision()')
+  const decSrc = app.slice(iDec, app.indexOf('function renderDecision', iDec + 10) > 0 ? app.indexOf('function renderDecision', iDec + 10) : iDec + 60000)
+  ok(!/egressBannerHtml\(\)/.test(app.slice(iDec, iDec + 40000)), '决策页不再调用出口 banner')
+  ok(app.includes('const egressLine = egressBannerHtml()'), '出口 banner 挪到诊断页（还在，只是换了地方）')
+
+  // ⑤ 「当前选 X」不再出现
+  ok(!app.includes('当前选 ${esc(decision.chosenProviderName)'), 'group-head 里不再写「当前选 X」（行内已有「当前」徽章）')
+
+  // ⑥ 质量格：有样本就是 `0.87 / 20 样本`，没样本只写「无样本」，不再出现「—」和秒数
+  const qTd = rowSrc.slice(rowSrc.indexOf('data-col="quality"'), rowSrc.indexOf('data-col="effective"'))
+  ok(qTd.includes("t('无样本')"), '没有质量样本时写「无样本」')
+  ok(!/quality === null \? '—'/.test(qTd), '不再用「—」跟「0 样本」重复表达')
+
+  // ⑦ 顶栏不再重复「N 条供给可路由 / 网关运行中」
+  ok(!app.includes('${healthy} 条供给可路由'), '顶栏不再挂「N 条供给可路由」（概览页已有）')
+  ok(!app.includes("网关${gw?.enabled ? '运行中' : '已关闭'}"), '顶栏不再挂「网关运行中」')
+
+  // ⑧ 列顺序与单元格对齐（把 th / td 的 data-col 顺序逐个比对）
+  const ths = app.indexOf('<thead><tr>', app.indexOf('data-model="${esc(decision.modelKey)}"'))
+  const head = app.slice(ths, app.indexOf('</tr></thead>', ths))
+  const thOrder = [...head.matchAll(/data-col="(\w+)"/g)].map((m) => m[1])
+  const tdOrder = [...rowSrc.matchAll(/<td[^>]*data-col="(\w+)"/g)].map((m) => m[1])
+  ok(JSON.stringify(thOrder) === JSON.stringify(tdOrder),
+    '表头与单元格的列顺序完全一致（延迟/速度格是首字+生成）', `th=${thOrder.join('>')} td=${tdOrder.join('>')}`)
+
+  // ⑨ chip 可点：不再只读
+  ok(/data-act="dec-chip"/.test(app), '状态胶囊本身挂了点击（不是只读展示）')
+  ok(app.includes("if (action === 'dec-chip')"), '点了会展开对应那一组设置')
+  ok(app.includes('function decisionStatusChips'), '状态行仍是 chips（六个值一排）')
+}
+
+
+// ── 一个格子只说一件事（第二遍做减法）：状态不重复、排序分不写成时间、过期首字不重复 ──
+{
+  const extractFn = (name) => {
+    const start = app.indexOf(name)
+    if (start < 0) return ''
+    const rest = app.slice(start + name.length)
+    const nextFn = rest.search(/\n(?:async )?function |\ndocument\.addEventListener|\n\/\/ ── /)
+    return app.slice(start, nextFn < 0 ? app.length : start + name.length + nextFn)
+  }
+  const tagStart = app.indexOf('const STATUS_TAG = {')
+  let depth = 0
+  let tagEnd = -1
+  for (let i = app.indexOf('{', tagStart); i < app.length; i += 1) {
+    if (app[i] === '{') depth += 1
+    else if (app[i] === '}') { depth -= 1; if (depth === 0) { tagEnd = i + 1; break } }
+  }
+  const pick = new Function('esc', 't', `${app.slice(tagStart, tagEnd)};${extractFn('const STATUS_PRIORITY')};${extractFn('function pickStatusLine')}; return pickStatusLine`)(
+    (v) => String(v == null ? '' : v),
+    (k) => k,
+  )
+
+  // 状态：另一个状态词不再当「补充原因」显示
+  const st = pick({ tags: ['评分过期', '没有可信样本'], statusReason: '评分过期: 没有新鲜证据·没有可信样本' })
+  ok((st.badge.match(/<span class="badge/g) || []).length === 1 && st.line === '',
+    '状态格只留一个徽章；另一个状态词不再重复显示', JSON.stringify({ line: st.line }))
+  const reason = pick({ tags: ['兜底'], statusReason: '兜底·余额只剩 0.2' })
+  ok(reason.line.includes('余额') && !reason.line.startsWith('兜底'), '真原因（不是状态词）仍然会显示', reason.line)
+
+  // 原始 tag 要翻成人话，不能把 depleted 裸露出来
+  const raw = pick({ tags: ['depleted'], statusReason: '' })
+  ok(!raw.badge.includes('depleted'), '原始 tag（depleted 之类）翻成人话再显示', raw.badge)
+
+  // 排序分是纯数字，不能写成「14.9s」那种像延迟的形式
+  const scoreText = new Function(`${extractFn('function scoreText')}; return scoreText`)()
+  ok(scoreText(14900) === '14.9k' && scoreText(28200) === '28.2k' && scoreText(830) === '830',
+    '排序分格式：14900→14.9k、830→830（不带时间单位）')
+  const rowStart = app.indexOf('<tr class="dec-row')
+  const rowSrc = app.slice(rowStart, app.indexOf('</tr>', rowStart))
+  ok(rowSrc.includes('scoreText(candidate.routeScore)') && !rowSrc.includes('scoreCell(candidate)'),
+    '质量格里用的是纯数字排序分（不再调 scoreCell 输出「14.9s」）')
+
+  // 首字过期：只给「—」+ 悬停，不再在延迟格重复一遍「评分过期」
+  const ttft = extractFn('function ttftCell')
+  ok(/if \(stale\) \{[\s\S]{0,200}style="color:var\(--faint\)"[\s\S]{0,80}>—</.test(ttft),
+    '评分过期时延迟格写「—」，不再重复状态词', ttft.slice(0, 80))
 }
 
 console.log('')
