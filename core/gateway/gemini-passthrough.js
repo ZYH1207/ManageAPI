@@ -195,6 +195,8 @@ function scanLastUsageMetadata(text) {
 export function createGeminiUsageCollector() {
   let usage = null
   let searched = false
+  let thinkingUsed = false
+  let toolsUsed = false
   const TAIL_MAX = 256 * 1024
   let tail = ''
   let lineBuf = ''
@@ -204,6 +206,11 @@ export function createGeminiUsageCollector() {
       usage = obj.usageMetadata
     }
     if (geminiPayloadSearched(obj)) searched = true
+    const parts = obj?.candidates?.[0]?.content?.parts
+    if (Array.isArray(parts)) {
+      if (parts.some((p) => p && (p.thought === true || p.thoughtSignature))) thinkingUsed = true
+      if (parts.some((p) => p && (p.functionCall || p.function_call))) toolsUsed = true
+    }
   }
   const consumeLine = (line) => {
     const trimmed = line.trim()
@@ -239,7 +246,15 @@ export function createGeminiUsageCollector() {
         if (meta) usage = meta
       }
       if (!searched && tail.includes('"groundingMetadata"')) searched = true
+      if (!thinkingUsed && (tail.includes('"thought":true') || tail.includes('"thought": true'))) thinkingUsed = true
+      if (!toolsUsed && (tail.includes('"functionCall"') || tail.includes('"function_call"'))) toolsUsed = true
       return usage
+    },
+    thinkingUsed() {
+      return thinkingUsed
+    },
+    toolsUsed() {
+      return toolsUsed
     },
     /** 响应里有没有 google_search 的 groundingMetadata 执行证据 */
     searchUsed() {

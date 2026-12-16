@@ -36,6 +36,18 @@ function escLocal(value) {
   return esc(value)
 }
 
+/** 记录行上的关键能力结论：哪几项缺失（由服务端 summary.keyCapabilities 汇总） */
+function recordKeyCapsBadge(record) {
+  const kc = record.summary?.keyCapabilities
+  if (!kc || !Array.isArray(kc.items)) return ''
+  const missing = kc.items.filter((item) => item.status === 'fail' || item.status === 'partial').map((item) => item.name)
+  if (missing.length > 0) {
+    return `<span class="badge danger" title="${esc(t('缺失/部分缺失的关键能力：{n}', { n: missing.join('、') }))}">${esc(t('缺：{n}', { n: missing.join('、') }))}</span>`
+  }
+  if (kc.complete) return `<span class="badge ok">${esc(t('关键能力完整'))}</span>`
+  return ''
+}
+
 function skeletonHtml() {
   return `
     <section class="card pp-records-page">
@@ -252,6 +264,7 @@ function renderList() {
           <div class="pp-record-main">
             <span class="pp-record-dots">${recordSummaryDots(record)}</span>
             <span class="pp-record-label">${esc(record.label)}</span>
+            ${recordKeyCapsBadge(record)}
             ${(record.statusTags || []).length && record.badStatus ? `<span class="badge warn">${esc(t('测时状况不佳'))}</span>` : ''}
             <span class="pp-record-meta">${esc(new Date(record.ts).toLocaleString())}</span>
           </div>

@@ -4930,6 +4930,12 @@ body.prov-dragging .drop-zone { display: flex; }
 .hide-col-model [data-col='model'] { display: none; }
 .hide-col-site [data-col='site'] { display: none; }
 .hide-col-tokens [data-col='tokens'] { display: none; }
+.hide-col-toolCalls [data-col='toolCalls'] { display: none; }
+.hide-col-vision [data-col='vision'] { display: none; }
+.hide-col-thinking [data-col='thinking'] { display: none; }
+.hide-col-webSearch [data-col='webSearch'] { display: none; }
+.hide-col-streamed [data-col='streamed'] { display: none; }
+.hide-col-longContext [data-col='longContext'] { display: none; }
 .hide-col-cachehit [data-col='cachehit'] { display: none; }
 .hide-col-outcome [data-col='outcome'] { display: none; }
 
