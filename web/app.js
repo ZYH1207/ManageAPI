@@ -8536,15 +8536,15 @@ function pauseToast(pause) {
  * 要探别的，打开筛选器选站点/分组/模型即可。
  */
 function probeFilteredOffers() {
-  const hasFilter = probeFilters.providerId || probeFilters.group || probeFilters.model
+  const hasFilter = probeFilterActive()
   const exposed = exposedModelKeys()
   const exposedSet = exposed ? new Set(exposed.map(identityOf)) : null
   return state.offers.filter((o) => {
     if (!hasFilter && exposedSet && !exposedSet.has(identityOf(o.upstreamName || o.modelKey))) return false
     return (
-      (!probeFilters.providerId || o.providerId === probeFilters.providerId) &&
-      (!probeFilters.group || (o.group || '') === probeFilters.group) &&
-      (!probeFilters.model || o.upstreamName === probeFilters.model)
+      (probeFilters.providerIds.size === 0 || probeFilters.providerIds.has(o.providerId)) &&
+      (probeFilters.groups.size === 0 || probeFilters.groups.has(o.group || '')) &&
+      (probeFilters.models.size === 0 || probeFilters.models.has(o.upstreamName))
     )
   })
 }
@@ -9043,28 +9043,39 @@ function renderProbes() {
     )
     .join('')
 
-  // 筛选下拉的选项做级联：选了站点，分组/模型只列该站点下的；选了分组，模型只列该分组下的。
-  // 三个条件互不排斥，可以只用一个，也可以叠到「某站 × 某分组 × 某模型」= 单个供给。
-  const groupOpts = [...new Set(state.offers.filter((o) => !probeFilters.providerId || o.providerId === probeFilters.providerId).map((o) => o.group || ''))].filter(Boolean).sort()
-  const modelOpts = [...new Set(state.offers.filter((o) => !probeFilters.providerId || o.providerId === probeFilters.providerId).filter((o) => !probeFilters.group || (o.group || '') === probeFilters.group).map((o) => o.upstreamName))].sort()
+  // 筛选选项做级联：勾了站点，分组/模型只列这些站点下的；勾了分组，模型只列这些分组下的。
+  // 三类之间取交集，可以只勾一类，也可以叠到「某站 × 某分组 × 模型」= 精确瞄准。
+  const groupOpts = [...new Set(state.offers
+    .filter((o) => probeFilters.providerIds.size === 0 || probeFilters.providerIds.has(o.providerId))
+    .map((o) => o.group || ''))].filter(Boolean).sort()
+  const modelOpts = [...new Set(state.offers
+    .filter((o) => probeFilters.providerIds.size === 0 || probeFilters.providerIds.has(o.providerId))
+    .filter((o) => probeFilters.groups.size === 0 || probeFilters.groups.has(o.group || ''))
+    .map((o) => o.upstreamName))].sort()
   const probeTargets = probeFilteredOffers()
-  const probeFiltered = probeFilters.providerId || probeFilters.group || probeFilters.model
-  const probeBtn = probeFiltered ? t('探测所选（{n} 个）', { n: probeTargets.length }) : t('探测全部（{n} 个）', { n: probeTargets.length })
-  const filterSummary = probeFiltered
-    ? [probeFilters.providerId && providersWithOffers.find((p) => p.id === probeFilters.providerId)?.name, probeFilters.group, probeFilters.model]
-        .filter(Boolean)
-        .join(' · ')
-    : ''
-  const filterSelect = (field, allLabel, options, current) => `
-    <select data-probe-filter="${field}" aria-label="${esc(t('探针筛选：{field}', { field }))}">
-      <option value="">${esc(allLabel)}</option>
-      ${options
-        .map(
-          ({ v, label }) =>
-            `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(label)}</option>`,
-        )
-        .join('')}
-    </select>`
+  const probeFiltered = probeFilterActive()
+  const filterSummary = [
+    probeFilters.providerIds.size ? t('{n} 个站点', { n: probeFilters.providerIds.size }) : '',
+    probeFilters.groups.size ? t('{n} 个分组', { n: probeFilters.groups.size }) : '',
+    probeFilters.models.size ? t('{n} 个模型', { n: probeFilters.models.size }) : '',
+  ].filter(Boolean).join(' · ')
+  // 多选：每组是一列可勾的复选项（站点 / 分组 / 模型各自可多选，一条不用逐个探）
+  const filterChecks = (field, label, picked, options) => `
+    <div class="probe-filter-group">
+      <div class="probe-filter-head">${esc(label)}${picked.size ? `<span class="hint"> · ${esc(t('已选 {n}', { n: picked.size }))}</span>` : ''}</div>
+      <div class="probe-filter-opts">
+        ${
+          options.length
+            ? options
+                .map(
+                  ({ v, label: text }) =>
+                    `<label class="probe-filter-opt" title="${esc(text)}"><input type="checkbox" data-probe-filter="${field}" value="${esc(v)}" ${picked.has(v) ? 'checked' : ''} /><span>${esc(text)}</span></label>`,
+                )
+                .join('')
+            : `<span class="hint">${t('无可选项')}</span>`
+        }
+      </div>
+    </div>`
 
   // 版面：上面几行是标题，下面左右两栏——左栏从上到下是筛选/设置与开关，
   // 右栏原先整块空着，探针花费卡就落在那儿（底部对齐，贴住卡片右下角）
@@ -9083,26 +9094,20 @@ function renderProbes() {
         <div class="probe-top-main">
           <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
             <div style="font-weight:500">${t('主动探测')}</div>
-            <div class="probe-run-col">
-          <button class="primary" data-act="probe-all" ${probeTargets.length === 0 ? 'disabled' : ''}
-            title="${esc(t('先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。'))}">${esc(probeBtn)}${probeModeOpen ? '' : ' ▾'}</button>
-          ${probeModeOpen
-            ? `<div class="probe-run-modes">
-                <button class="primary" data-act="probe-all-lite" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(liteTip)}">${esc(t('Lite 探测（{n} 个）', { n: probeTargets.length }))}</button>
-                <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
-              </div>`
-            : ''}
+            <div class="probe-run-modes">
+              <button class="primary" data-act="probe-all-lite" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(liteTip)}">${esc(t('Lite 探测（{n} 个）', { n: probeTargets.length }))}</button>
+              <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
             </div>
           </div>
           <div class="probe-body-main">
           <div class="probe-filter-row">
             <span class="colmenu probe-filter-menu">
-              <button class="ghost" data-act="colmenu" title="${esc(t('筛选探测范围：站点 / 分组 / 模型，可叠加'))}">${t('筛选')}${filterSummary ? `：${esc(filterSummary)}` : ''} ▾</button>
-              <span class="colmenu-pop" hidden>
+              <button class="ghost" data-act="colmenu" data-probe-filter-menu title="${esc(t('筛选探测范围：站点 / 分组 / 模型，均可多选'))}">${t('筛选')}${filterSummary ? `：${esc(filterSummary)}` : ''} ▾</button>
+              <span class="colmenu-pop"${probeFilterOpen ? '' : ' hidden'}>
                 <div class="probe-filter-pop">
-                  ${filterSelect('providerId', t('全部站点'), providersWithOffers.map((p) => ({ v: p.id, label: p.name })), probeFilters.providerId)}
-                  ${filterSelect('group', t('全部分组'), groupOpts.map((g) => ({ v: g, label: g })), probeFilters.group)}
-                  ${filterSelect('model', t('全部模型'), modelOpts.map((m) => ({ v: m, label: m })), probeFilters.model)}
+                  ${filterChecks('providerId', t('站点（可多选）'), probeFilters.providerIds, providersWithOffers.map((p) => ({ v: p.id, label: p.name })))}
+                  ${filterChecks('group', t('分组（可多选）'), probeFilters.groups, groupOpts.map((g) => ({ v: g, label: g })))}
+                  ${filterChecks('model', t('模型（可多选）'), probeFilters.models, modelOpts.map((m) => ({ v: m, label: m })))}
                   ${probeFiltered ? `<button class="ghost tiny" data-act="clear-probe-filter">${t('清除筛选')}</button>` : ''}
                 </div>
               </span>
@@ -12531,14 +12536,17 @@ const collapsedPanels = new Set()
 /** 与 route-view 的 expandedGroups 同步的本地镜像（判断用） */
 const expandedGroupsLocal = new Set()
 
-/** 探针页「探测」的筛选条件：站点 / 分组 / 模型，三个取交集，可单独用也可叠加。
+/** 探针页的筛选条件：站点 / 分组 / 模型都能多选，类内取并集、三类取交集。
+ *  空集合 = 该类不限制；选中的都是 multi-select 里勾过的值。
  *  存模块级变量：探测完 re-render 不丢，切页回来也还在。 */
-const probeFilters = { providerId: '', group: '', model: '' }
+const probeFilters = { providerIds: new Set(), groups: new Set(), models: new Set() }
+/** 筛选弹层开合：多选时每勾一项都会 render()，弹层不能跟着被重建关掉 */
+let probeFilterOpen = false
 
-/** 「探测全部」展开成 Lite / 全量两个按钮：默认收起，点一下露出选择。
- *  不直接开跑是因为两种方案的钱差一倍，不能让用户不知道自己在花哪份钱。
- *  选过一次后保持展开（本页会话内），下次进来还是两道选项。 */
-let probeModeOpen = false
+/** 当前有没有生效的探针筛选（任一维度选了东西） */
+function probeFilterActive() {
+  return probeFilters.providerIds.size > 0 || probeFilters.groups.size > 0 || probeFilters.models.size > 0
+}
 
 /** 站点卡的搜索与分页（站点多了以后一屏放不下） */
 let siteQuery = ''
@@ -13300,7 +13308,10 @@ if (chartSiteBtn) {
   // 列设置下拉点别处收起：点到别的弹层/按钮上也要收，但点在本组内不动
   //（「列设置」按钮自己的开合由 data-act="colmenu" 分支处理）
   for (const pop of document.querySelectorAll('.colmenu-pop:not([hidden])')) {
-    if (!pop.parentElement.contains(event.target)) pop.hidden = true
+    if (!pop.parentElement.contains(event.target)) {
+      pop.hidden = true
+      if (pop.parentElement?.querySelector('[data-probe-filter-menu]')) probeFilterOpen = false
+    }
   }
 
   const actionButton = event.target.closest('[data-act]')
@@ -15397,6 +15408,7 @@ if (chartSiteBtn) {
   if (action === 'colmenu' || action === 'moremenu') {
     const pop = actionButton.parentElement?.querySelector('.colmenu-pop')
     if (pop) pop.hidden = !pop.hidden
+    if (actionButton.hasAttribute('data-probe-filter-menu') && pop) probeFilterOpen = !pop.hidden
     return
   }
 
@@ -15731,19 +15743,10 @@ if (chartSiteBtn) {
   }
 
   if (action === 'clear-probe-filter') {
-    probeFilters.providerId = ''
-    probeFilters.group = ''
-    probeFilters.model = ''
+    probeFilters.providerIds.clear()
+    probeFilters.groups.clear()
+    probeFilters.models.clear()
     render()
-    return
-  }
-
-  if (action === 'probe-all') {
-    // 不直接开跑：先把 Lite / 全量 两个方案摊开让人选。
-    // 两种方案的钱差一倍，默默按其中一种跑等于替用户决定花多少钱。
-    probeModeOpen = !probeModeOpen
-    renderProbes()
-    translateDom($('#view-probes') || document.body)
     return
   }
 
@@ -16975,15 +16978,20 @@ document.addEventListener('change', async (event) => {
     return
   }
 
-  // 探针页的筛选下拉：只改本地状态重渲染，不写库。
-  // 级联：上游条件变了，下游选中的值可能已不在选项里，还在就保留，不在就重置。
+  // 探针页的筛选复选项：只改本地状态重渲染，不写库。三类各自可多选。
+  // 级联：上游勾选变了，下游已选的值如果不在可选范围里就移掉（还在的保留）。
   if (input.dataset.probeFilter) {
-    probeFilters[input.dataset.probeFilter] = input.value
-    const pool = state.offers.filter((o) => !probeFilters.providerId || o.providerId === probeFilters.providerId)
-    if (!pool.some((o) => (o.group || '') === probeFilters.group)) probeFilters.group = ''
-    if (!pool.some((o) => (!probeFilters.group || (o.group || '') === probeFilters.group) && o.upstreamName === probeFilters.model)) {
-      probeFilters.model = ''
-    }
+    const field = input.dataset.probeFilter
+    const set = field === 'providerId' ? probeFilters.providerIds : field === 'group' ? probeFilters.groups : probeFilters.models
+    if (input.checked) set.add(input.value)
+    else set.delete(input.value)
+    const sitePool = state.offers.filter((o) => probeFilters.providerIds.size === 0 || probeFilters.providerIds.has(o.providerId))
+    const groupPool = new Set(sitePool.map((o) => o.group || ''))
+    for (const g of [...probeFilters.groups]) if (!groupPool.has(g)) probeFilters.groups.delete(g)
+    const modelPool = new Set(sitePool
+      .filter((o) => probeFilters.groups.size === 0 || probeFilters.groups.has(o.group || ''))
+      .map((o) => o.upstreamName))
+    for (const m of [...probeFilters.models]) if (!modelPool.has(m)) probeFilters.models.delete(m)
     render()
     return
   }

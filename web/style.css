@@ -1259,9 +1259,17 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 .probe-filter-menu { position: relative; }
 /* 筛选按钮在行首：弹层左对齐，不再往左伸出卡片把设置盖住 */
 .probe-filter-menu .colmenu-pop { right: auto; left: 0; }
-.probe-filter-pop { display: flex; flex-direction: column; gap: 6px; min-width: 240px; padding: 8px; }
+.probe-filter-pop { display: flex; flex-direction: column; gap: 8px; min-width: 280px; padding: 8px; }
 .probe-filter-pop select { width: 100%; max-width: none; }
 .probe-filter-menu .colmenu-pop { padding: 4px; }
+/* 多选筛选：站点 / 分组 / 模型各一组可勾列表，列表长了在自己框里滚动 */
+.probe-filter-group { display: flex; flex-direction: column; gap: 4px; }
+.probe-filter-head { font-size: 12px; font-weight: 600; color: var(--text); }
+.probe-filter-opts { display: flex; flex-direction: column; max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; background: var(--surface); }
+.probe-filter-opt { display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: 12px; cursor: pointer; border-radius: 6px; white-space: nowrap; }
+.probe-filter-opt:hover { background: var(--hover); }
+.probe-filter-opt span { overflow: hidden; text-overflow: ellipsis; }
+.probe-filter-opt input { margin: 0; }
 
 /* ------------------------------------------------ 定时关闭检测（探针页）
    和「自动探测 / 评分有效期」同一行：一行一段窗口，+ 加段、× 删段。

@@ -820,6 +820,13 @@ Object.assign(EN, {
   '全部站点': 'All sites',
   '全部分组': 'All groups',
   '全部模型': 'All models',
+  '站点（可多选）': 'Sites (multi-select)',
+  '分组（可多选）': 'Groups (multi-select)',
+  '模型（可多选）': 'Models (multi-select)',
+  '{n} 个站点': '{n} sites',
+  '{n} 个分组': '{n} groups',
+  '已选 {n}': '{n} selected',
+  '无可选项': 'No options',
   '指纹 100% 表示每次都精确返回了要求的内容，低于这个值说明上游可能把请求转给了别的模型。 截断一栏是「没被截断」的比例，计费一栏是「用量正常」的比例。':
     'Fingerprint 100% means the exact requested output came back every time; lower means the upstream may be rerouting. Truncation is the share not truncated; Billing is the share with normal usage.',
 
