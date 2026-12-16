@@ -281,7 +281,7 @@ function applyOverride(meta, override) {
 export function modelMetaFor(modelKey, ctx) {
   const meta = {}
   // name 一定要有：DS Bot「发现模型」用它回填显示名，缺了就只剩 id。
-  // 没有上游原名时直接等于 id（客户端不会因此报错，但界面上看得出没别名）。
+  // 这里只改人读的显示名，不写进 id / 请求参数，模型能力识别继续按 modelKey 走。
   meta.name = ctx?.displayNames?.get(modelKey) || modelKey
   const vision = ctx?.visionModels
   const visionHit = Boolean(
@@ -368,5 +368,7 @@ export function shapeModelEntry(model, { ownedBy, prefix = '', metaCtx, now = Da
     healthy: model.healthy,
     ...sites,
     ...modelMetaFor(model.id, metaCtx),
+    // 网关按「站点 · 型号」生成的人读名，只覆盖 name；id / 上游请求名仍取 model.id。
+    ...(model.displayName ? { name: model.displayName } : {}),
   }
 }

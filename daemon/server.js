@@ -23,6 +23,7 @@ import { runBrowserLogin, cancelBrowserLogin, isBrowserLoginActive } from '../co
 import { clearBrowserProfile } from '../core/browser/chrome-cdp.js'
 import { reapOurChrome } from '../core/browser/chrome-reaper.js'
 import * as pricing from '../core/pricing/pricing.js'
+import { withGroupRateFallbacks, guessGroupRate } from '../core/pricing/group-ratio.js'
 import * as bench from '../core/probe/benchmark.js'
 import { ensureFx } from '../core/pricing/fx.js'
 import { syncReferenceBenchmarks } from '../core/pricing/reference-sync.js'
@@ -30,7 +31,7 @@ import { buildCalibration } from '../core/pricing/price-calibrate.js'
 import { baseBasisOf } from '../core/pricing/peak-basis.js'
 import { slotAt } from '../core/pricing/peak-slot.js'
 import { upstreamDigest, digestSuffix } from '../core/fault/upstream-digest.js'
-import { resolveFlashVersion, summarizeFlashVersion } from '../core/pricing/flash-version.js'
+import { resolveFlashVersion, summarizeFlashVersion, normalizeFlashVersion } from '../core/pricing/flash-version.js'
 import * as providers from '../core/model/providers.js'
 import { scoreOffers, isRoutable, longTermScores } from '../core/model/score.js'
 import { displayNamesOf, collectVisionModels, collectModelFacts, shapeModelEntry, sanitizeModelOverrides, modelMetaFor } from '../core/model/models-meta.js'
@@ -473,6 +474,10 @@ async function buildState({ light = false } = {}) {
       const entry = {
         name,
         ratio: offer.ratio === null || offer.ratio === undefined ? null : Number(offer.ratio),
+        // 站点公布倍率与来源一并带出来：分组被整组忽略时外层胶囊也得靠台账显示倍率，
+        // 不能只看 routeableOffers（那条链路里已经没有被忽略的供给了）。
+        siteRatio: offer.siteRatio === null || offer.siteRatio === undefined ? null : Number(offer.siteRatio),
+        ratioSource: offer.ratioSource || null,
         free: isFreeOffer(offer, benchmarks),
         // 作用域：这一条供给自己的站 + 分组。不传就等于只问全局例外，
         // 「只开这一行」会被读成「整类都开」
@@ -730,7 +735,7 @@ async function buildState({ light = false } = {}) {
       // 基准价口径（峰价 / 谷价 / 自定 / 无）：只在价格角标上标出来，
       // 证明「倍率看着低一半」可能只是拿谷价当基准。纯展示，不参与任何计算。
       const baseBasis = offerRecord ? baseBasisOf(db, offerRecord, benchmarks) : null
-      // V4.1 Flash 版本（1017 / 0910 / 未标注）：人工覆盖优先，其次看名字。
+      // V4.1 Flash 版本（1214 / 1017 / 0910 / 人工任意版本 / 未标注）：人工覆盖优先，其次看名字。
       // 两代能力不同，逐供给判完再往上合（见 decision.flashVersion）。
       const flashVersion = resolveFlashVersion(db, {
         providerId: c.providerId,
@@ -1231,6 +1236,8 @@ async function buildState({ light = false } = {}) {
           key: k.key,
           enabled: k.enabled,
           monthlyTokenLimit: k.monthlyTokenLimit ?? null,
+          // 输出模型选择模式：manual = 人工勾选，其它（含旧数据）= 智能决策。
+          modelAccessMode: inv.gatewayKeyModelMode(k),
           modelAccess: access,
           // 概要：插件那条 provider 会被这把 Key 的模型范围限制成什么样
           modelAccessSummary: access && access.enabled
@@ -2585,7 +2592,7 @@ route('PUT', /^\/api\/providers\/([\w-]+)\/group-alias$/, async (ctx) => {
   const alias = ctx.body?.alias === undefined ? null : ctx.body.alias
   try {
     const result = await inv.setGroupAlias(ctx.params[0], group, alias)
-    return { ...result, state: buildState() }
+    return { ...result, state: await buildState() }
   } catch (error) {
     throw new HttpError(400, error && error.message ? error.message : String(error))
   }
@@ -2959,6 +2966,11 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
     }
   }
 
+  const benchmarks = await bench.readBenchmarks()
+  // 站点没给分组倍率时，按「分组名里的疑似倍率 → 输入输出价对比官方基准价」补上。
+  // 放在 pricing 入口统一补，apply-group / detect-groups / 站点定价页读到的都是同一份。
+  pricing = withGroupRateFallbacks(pricing, benchmarks)
+
   const byModel = new Map()
   for (const model of pricing.models) {
     const key = inv.normalizeModelKey(model.name)
@@ -2995,7 +3007,7 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
     byModel,
     byGroupModel,
     match,
-    benchTable: await bench.readBenchmarks(),
+    benchTable: benchmarks,
   }
 }
 
@@ -3322,7 +3334,15 @@ route('POST', /^\/api\/providers\/([\w-]+)\/apply-group$/, async (ctx) => {
   const uniformRate = rates.length > 0 && rates.every((r) => r === rates[0]) ? rates[0] : null
   // 站点分组表里还有没有这个名字。站方改过分组名之后就没有了，而「查不到倍率」
   // 在那种情况下不是「站点没公布倍率」——不能按原价 × 1 落价（会贵一个倍率）
-  const rate = group && rateOfGroup.has(normGroup(group)) ? rateOfGroup.get(normGroup(group)) : uniformRate
+  let rate = group && rateOfGroup.has(normGroup(group)) ? rateOfGroup.get(normGroup(group)) : uniformRate
+  // 站点没给这个分组的倍率时，再按分组名 / 输入输出价对官方价补一次；
+  // loadProviderPricing 已经为站点分组表里的名字补过，这里兜住只在 Key 上见过的分组名
+  if (group && rate === null) {
+    const groupKey = normGroup(group)
+    const groupRows = (pricing.byGroup || []).filter((m) => normGroup(m?.group) === groupKey)
+    const guessed = guessGroupRate(group, groupRows, benchTable)
+    if (guessed) rate = guessed.rate
+  }
   // 分组过期 = 分组表里没这个名字，而且令牌列表也没给倍率。两者同时落空才是真的没法算。
   // 反过来，站点没在「可用渠道」里公开某些专属分组（实测 [CC2] 只在令牌列表里有，
   // 倍率 0.55 也是那边给的），那种情况价格能算对，不能当成过期去跳过
@@ -3514,8 +3534,14 @@ async function detectGroupsFor(providerId) {
     // 后台令牌列表的线索不能覆盖它（识别结果仍会显示在结果里）
     const manualPinned = credential.groupSource === 'manual'
     if (!manualPinned) await inv.updateCredential(credential.id, { group, groupSource: 'auto' })
-    // 令牌里直接带了倍率就用它（Sub2API），否则查价格表
-    const rate = typeof hit.rate === 'number' ? hit.rate : (rateOfGroup.get(normGroupName(group)) ?? null)
+    // 令牌里直接带了倍率就用它（Sub2API），否则查价格表，再不行走名称 / 官方价兜底
+    let rate = typeof hit.rate === 'number' ? hit.rate : (rateOfGroup.get(normGroupName(group)) ?? null)
+    if (rate === null) {
+      const groupKey = normGroupName(group)
+      const groupRows = (pricing.byGroup || []).filter((m) => normGroupName(m?.group) === groupKey)
+      const guessed = guessGroupRate(group, groupRows, benchTable)
+      if (guessed) rate = guessed.rate
+    }
     // 这把 Key 名下一条供给都没有（新加的 Key、或分组被删后重加）：光把分组名
     // 记下来，界面上它永远是「0 个模型」，用户看到的就是「GM1 里的 Deepseek
     // 读不出来」。这里按它自己的 Key 把模型导进来（与「选分组」同一份实现）。
@@ -4138,17 +4164,17 @@ route('PUT', /^\/api\/decisions\/([^/]+)\/order$/, async (ctx) => {
   return buildState()
 })
 
-// 决策页人工指定 V4.1 Flash 版本：站点没标日期、又知道它实际是 1017/0910 时用。
-// 键是「站 × 模型」：同一个模型在不同站可以是不同版本。传 version=null 清除回自动判定。
+// 决策页人工指定 V4.1 Flash 版本：站点没标日期、又知道实际是哪一代时用。
+// 支持任意 4 位月日版本（1214 / 1017 / 0910 / 未来新版本），传 version=null 清除回自动判定。
 route('PUT', /^\/api\/flash-version$/, async (ctx) => {
   const providerId = String(ctx.body?.providerId || '').trim()
   const modelKey = String(ctx.body?.modelKey || '').trim()
   const group = String(ctx.body?.group || '')
   const raw = ctx.body?.version
   if (!providerId || !modelKey) return { error: 'providerId 与 modelKey 必填' }
-  const value = raw === null || raw === undefined || raw === '' ? null : String(raw).trim().toLowerCase()
-  if (value !== null && value !== '1017' && value !== '0910') {
-    return { error: 'version 只能是 1017 / 0910 / null（清除）' }
+  const value = raw === null || raw === undefined || raw === '' ? null : String(raw).trim()
+  if (value !== null && !normalizeFlashVersion(value)) {
+    return { error: 'version 只能是 4 位月日（如 1214 / 1017 / 0910）或 null（清除）' }
   }
   await store.mutate((db) => {
     const table = db.settings.flashVersionOverrides && typeof db.settings.flashVersionOverrides === 'object'
@@ -8043,7 +8069,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // 默认两边互不回落（免费用不了就明确报错，别偷偷扣钱），
   // 只有 settings.allowPaidFallback 显式打开时才允许「免费不够用 → 付费顶上」。
   const split = splitOffers(inv.routeableOffers(db), benchmarks)
-  if (keyRecord?.modelAccess?.enabled) {
+  if (inv.gatewayKeyManualActive(keyRecord)) {
     const allowedOffers = isFree
       ? []
       : inv.gatewayOffersForKey(
@@ -9159,7 +9185,7 @@ async function handleProxy(req, res, url) {
     const shape = (m, ownedBy, prefix = '') => shapeModelEntry(m, { ownedBy, prefix, metaCtx })
 
     if (isFreeEntry) {
-      const models = auth.keyRecord.modelAccess?.enabled
+      const models = inv.gatewayKeyManualActive(auth.keyRecord)
         ? []
         : listPublicModels({
             offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, {
@@ -9190,13 +9216,57 @@ async function handleProxy(req, res, url) {
     // 2026-10-30 起 AutoThink 暂时从清单里拿掉（AUTO_ROUTE_CLIENT_SWITCH）：
     // 接管会在模型间反复切，模型的 KV 缓存绑在模型+分组上，每切一次上下文就要
     // 重算一遍，缓存命中率暴跌。开关与判定一行未删，改那个常量就能回来。
+    // 智能决策模式下，name 带「当前站名 · 型号」：先按和决策页同一套口径找当前供给，
+    // 只传给 listPublicModels 决定 name。id / providerIds / 上游请求名都不受影响。
+    let smartDisplayOfferIds = null
+    try {
+      const rankedForNames = pricing.rankByModel(split.paid, db.settings, benchmarks).ranked
+      const routeCtxForNames = buildRoutingContext(db)
+      const decisionModeForNames = normalizeDecisionMode(
+        routingTargetOf(db.settings.routeGroups, normalizeAutoRoute(db.settings.autoRoute), db.settings)?.decisionMode
+          || db.settings.decisionMode,
+      )
+      ensureDetours(db)
+      const detoursForNames = activeDetours(db)
+      const faultedForNames = faultMatcher(db.failover)
+      const safeIds = new Set(split.paid.map((offer) => offer.id))
+      smartDisplayOfferIds = new Set()
+      for (const group of rankedForNames) {
+        const model = group.rows[0]?.upstreamName || group.modelKey
+        const candidates = selectCandidates({
+          offers: split.paid.filter((offer) => safeIds.has(offer.id)),
+          providers: db.providers,
+          credentials: db.credentials,
+          scores,
+          benchmarks,
+          settings: db.settings,
+          model,
+          order: inv.manualOrderOf(db, model) || inv.manualOrderOf(db, group.modelKey),
+          isFaulted: faultedForNames,
+          detours: detoursForNames,
+        })
+        const decision = decideRoute(candidates, routeCtxForNames, {
+          tried: new Set(),
+          maxPerTier: 4,
+          decisionMode: decisionModeForNames,
+          pinnedOfferId: inv.pinnedOfferIdOf(db, model),
+        })
+        const winnerId = decision?.chain?.[0]?.offer?.id
+        if (winnerId && safeIds.has(winnerId)) smartDisplayOfferIds.add(winnerId)
+      }
+    } catch {
+      // 显示名是锦上添花：算不出来就退回不带站名，绝不影响 /v1/models 可用性。
+      smartDisplayOfferIds = null
+    }
     const decisionModelIds = pricing.rankByModel(split.paid, db.settings, benchmarks).ranked.map((group) => group.modelKey)
-    const paidOffers = inv.gatewayOffersForKey(
-      split.paid,
-      auth.keyRecord.modelAccess,
-      decisionModelIds,
-      db.settings.modelAliases,
-    )
+    const paidOffers = inv.gatewayKeyManualActive(auth.keyRecord)
+      ? inv.gatewayOffersForKey(
+          split.paid,
+          auth.keyRecord.modelAccess,
+          decisionModelIds,
+          db.settings.modelAliases,
+        )
+      : split.paid
     // 全局「对外输出」范围：只过滤 /v1/models 展示，不改路由/鉴权/计费/上游。
     // mode:'all' 时 filterOffersByExpose 原样返回，行为与改动前逐字节一致。
     const exposeCtx = {
@@ -9207,8 +9277,14 @@ async function handleProxy(req, res, url) {
       knownModelKeys: (db.offers || []).map((o) => inv.modelIdentityKey(o.modelKey || o.upstreamName, db.settings.modelAliases)),
     }
     const exposePaidOffers = inv.filterOffersByExpose(paidOffers, db.settings.gateway?.expose, exposeCtx)
-    const paidModels = listPublicModels({ offers: exposePaidOffers, scores, settings: db.settings, providers: db.providers })
-    const freeModels = auth.keyRecord.modelAccess?.enabled
+    const paidModels = listPublicModels({
+      offers: exposePaidOffers,
+      scores,
+      settings: db.settings,
+      providers: db.providers,
+      selectedOfferIds: inv.gatewayKeyManualActive(auth.keyRecord) ? null : smartDisplayOfferIds,
+    })
+    const freeModels = inv.gatewayKeyManualActive(auth.keyRecord)
       ? []
       : listPublicModels({
           offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, exposeCtx),
@@ -9224,7 +9300,7 @@ async function handleProxy(req, res, url) {
       : null
     const providers = current ? current.providers : paidModels.reduce((n, m) => n + m.providers, 0)
     const healthy = current ? current.healthy : paidModels.reduce((n, m) => n + m.healthy, 0)
-    const virtualSwitch = AUTO_ROUTE_CLIENT_SWITCH && !auth.keyRecord.modelAccess?.enabled
+    const virtualSwitch = AUTO_ROUTE_CLIENT_SWITCH && !inv.gatewayKeyManualActive(auth.keyRecord)
       ? [
           {
             id: AUTO_THINK_MODEL,

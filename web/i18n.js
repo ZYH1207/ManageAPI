@@ -2390,3 +2390,20 @@ Object.assign(EN, {
   '这个分组已经有 {n} 把 Key': 'This group already has {n} keys',
   '这个分组已有 Key，或后台分组表里找不到对应 id': 'This group already has a key, or has no matching site group id',
 })
+
+// ---- 网关 Key：手动选择 / 智能决策两种输出模式
+Object.assign(EN, {
+  '选择模型': 'Select models',
+  '编辑所选': 'Edit selection',
+  '已改为智能决策模型': 'Switched to smart-decision models',
+  '自己勾选站点、分组和模型；只有这里选中的才会输出': 'Pick sites, groups and models yourself; only the selected ones are exposed',
+  '按智能决策选模型；同一模型换站时，客户端重新拉取模型列表后会看到新的站点名': 'Follow smart decisions; when a model changes site, clients see the new site name after refreshing their model list',
+  '设置此 Key 手动选择的模型': 'Set manually selected models for this key',
+  '从智能决策切到手动选择：请勾选要固定输出的模型；取消可回到智能决策。': 'Switching from smart decisions: select the models to pin. Cancel to stay on smart decisions.',
+  '已保持智能决策模型': 'Stayed on smart-decision models',
+  '当前已经是智能决策模式': 'Already on smart-decision models',
+  '已改为手动选择模型': 'Switched to manual model selection',
+  '修改全站共用的分组显示名': 'Edit the group display name used across the whole site',
+  '改名': 'Rename',
+  '点进框里直接改名；点框外自动保存，Esc 取消': 'Click into the box to rename; click outside to save, Esc cancels',
+})

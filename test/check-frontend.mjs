@@ -1078,6 +1078,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
       extractFn('function groupDisplay'),
       extractFn('function groupChipHtml'),
       extractFn('async function renameGroup'),
+      extractFn('function mergeStatePatch'),
+      extractFn('async function saveGroupAlias'),
     ].join('\n')
     const calls = []
     const toasts = []
@@ -1086,7 +1088,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     let promptReturn = ''
     const fns = new Function(
       'state', 't', 'esc', 'groupChipOf', 'api', 'render', 'toast', 'prompt', 'encodeURIComponent', 'providerPrompt',
-      `${body} return { groupAliasOf, groupDisplay, groupChipHtml, renameGroup }`,
+      `${body} return { groupAliasOf, groupDisplay, groupChipHtml, renameGroup, saveGroupAlias }`,
     )(
       stateObj,
       tStub,
@@ -1166,6 +1168,64 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     '双击分组胶囊进入改名（单击仍是看清单，不冲突）')
   ok(!app.includes("data-rename-group") || !/data-col="group"[^>]*data-rename-group/.test(app),
     '决策页行内的 chip 上没有改名入口（那儿太挤）')
+  ok(/focusout[\s\S]{0,1100}?saveGroupAlias\(providerId, group, next, \{ allowClear: false \}\)/.test(app),
+    '分组标题失焦直接保存别名（不弹 prompt）')
+  ok(/scope: \{ providerId, group: group \|\| '' \},[\s\S]{0,180}?title: group \? groupDisplay\(providerId, group\) : t\('未指定分组'\)/.test(app),
+    '分组弹窗标题显示别名，内部 scope 仍用原始 group')
+  ok(!app.includes('stripGroupRatioText') && !app.includes('groupRatioTagOf'),
+    '分组名不再自动剥离尾部倍率')
+  ok(/function groupTitleEl\(target\) \{\s*return target\?\.closest\?\.\('#group-models-title\[data-rename-group\]'\) \|\| null/.test(app),
+    '编辑态关闭时失焦事件也不会读 undefined.length')
+  {
+    const mergeSrc = /function mergeStatePatch\(patch\) \{[\s\S]*?\n\}/.exec(app)?.[0]
+    ok(Boolean(mergeSrc), '有统一的状态补丁合并函数')
+    if (mergeSrc) {
+      const merge = new Function('state', `${mergeSrc}; return mergeStatePatch`)({ providers: ['a'], settings: { x: 1 } })
+      const merged = merge({ providers: undefined, settings: { x: 2 } })
+      ok(Array.isArray(merged.providers) && merged.providers.length === 1, '部分状态里 providers 缺失不会抹掉原值')
+      ok(merged.settings.x === 2, '部分状态里明确返回的键仍会更新')
+    }
+    ok(/async function saveGroupAlias[\s\S]{0,900}?state = mergeStatePatch\(result\.state \|\| result\)/.test(app),
+      '分组别名保存解包接口返回的完整状态再合并（不刷新立即生效）')
+    const serverSrc = await readFile(new URL('../daemon/server.js', import.meta.url), 'utf8')
+    const aliasRoute = serverSrc.slice(serverSrc.indexOf("route('PUT', /^\\/api\\/providers"), serverSrc.indexOf("route('PATCH', /^\\/api\\/providers"))
+    ok(aliasRoute.includes('state: await buildState()'),
+      '别名接口等新状态组装完成后才返回，避免前端立刻拿到旧别名')
+    ok(/state = light && state \? mergeStatePatch\(next\) : next/.test(app),
+      '自动刷新的轻量状态也走同一个安全合并')
+  }
+  {
+    const renameBlock = app.slice(app.indexOf('let groupTitleOriginal'), app.indexOf("document.addEventListener('click'", app.indexOf('let groupTitleOriginal')))
+    ok(!/\.innerText\b/.test(renameBlock), '标题回退统一用 textContent，不读 detached 节点的 innerText')
+    ok(/focusout[\s\S]*?next === groupTitleOriginal[\s\S]*?return/.test(renameBlock),
+      '删空标题时不发 PUT，直接显示原名')
+    ok(/\{\s*allowClear: false\s*\}/.test(renameBlock), '标题改名禁止把别名保存成空串')
+    const inlineBody = [
+      extractFn('function mergeStatePatch'),
+      extractFn('async function saveGroupAlias'),
+    ].join('\n')
+    const localState = { settings: { groupAliases: {} } }
+    let putBody = null
+    const src = new Function('state', 'api', 'render', 'toast', 'encodeURIComponent',
+      `${inlineBody} return { mergeStatePatch, saveGroupAlias }`)(
+      localState,
+      async (m, p, b) => { putBody = { m, p, b }; return {} },
+      () => {}, () => {}, encodeURIComponent,
+    )
+    ok(await src.saveGroupAlias('p1', '国模-005 特殊渠道 ×0.05', '我的分组', { allowClear: false }) === true,
+      '标题改名可直接复用别名保存 helper')
+    ok(putBody && putBody.b.group === '国模-005 特殊渠道 ×0.05' && putBody.b.alias === '我的分组',
+      '保存别名时 group 仍是原始名，不带显示层清理结果')
+    const unboxSrc = new Function('state', 'api', 'render', 'toast', 'encodeURIComponent',
+      `${inlineBody} return { mergeStatePatch, saveGroupAlias, getState: () => state }`)(
+      { settings: { groupAliases: {} } },
+      async () => ({ state: { settings: { groupAliases: { 'p1::g1': '新名字' } } } }),
+      () => {}, () => {}, encodeURIComponent,
+    )
+    await unboxSrc.saveGroupAlias('p1', 'g1', '新名字')
+    ok(unboxSrc.getState().settings.groupAliases['p1::g1'] === '新名字',
+      '接口把完整状态放在 state 字段时也要解包合并')
+  }
 }
 
 console.log('')

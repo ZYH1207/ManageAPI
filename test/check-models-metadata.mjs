@@ -90,6 +90,11 @@ console.log('\n[C] 条目形状：老字段齐全、新字段有依据才出现'
   ok(plain.created === Math.floor(1700000000000 / 1000), 'created 是秒级时间戳')
   ok(plain.providers === 3 && plain.healthy === 2, 'providers/healthy 原样透传')
   ok(typeof plain.name === 'string' && plain.name.length > 0, 'name 永远存在', JSON.stringify(plain))
+  const siteDisplay = shapeModelEntry(
+    { ...base, displayName: '秋站 · m1' },
+    { ownedBy: 'manage-api', metaCtx: { displayNames: new Map([['m1', 'm1']]), visionModels: new Set() } },
+  )
+  ok(siteDisplay.id === 'm1' && siteDisplay.name === '秋站 · m1', '站点显示名只改 name，不改 id', JSON.stringify(siteDisplay))
   ok(!('input_modalities' in plain), '没有 vision 证据时不写 input_modalities（不默认成不支持）', JSON.stringify(plain))
   ok(!('context_window' in plain) && !('max_tokens' in plain), '上下文/最大输出没有来源就不写（不编数字）')
 

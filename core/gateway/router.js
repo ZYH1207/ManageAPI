@@ -728,8 +728,13 @@ export function selectCandidates({
  * 是同一个模型，在 /v1/models 里应该是**一项**（providers 计 2）。
  * 两串都出现在下拉里，用户会以为有两个模型可选，选错了还以为换了个模型。
  */
-export function listPublicModels({ offers, scores, settings, providers = null }) {
+export function listPublicModels({ offers, scores, settings, providers = null, selectedOfferIds = null }) {
   const aliases = settings?.modelAliases || null
+  // 智能决策模式下，只按智能决策当前供给的名字展示；同一型号换站，客户端重拉清单就会变。
+  // selectedOfferIds 只影响展示名，不参与 id / 请求参数 / 能力识别。
+  const displayOffers = selectedOfferIds instanceof Set && selectedOfferIds.size
+    ? (offers || []).filter((offer) => selectedOfferIds.has(offer.id))
+    : offers
   // 站名不是请求参数，只能从 provider 上取；不传就退回 id（调用方不想暴露名字时也不至于崩）。
   const nameOf = Array.isArray(providers)
     ? new Map(providers.filter(Boolean).map((p) => [p.id, p.name]))
@@ -740,9 +745,21 @@ export function listPublicModels({ offers, scores, settings, providers = null })
     ? new Map(providers.filter(Boolean).map((p) => [p.id, String(p.slug || '')]))
     : null
   const seen = new Map()
-  for (const offer of offers) {
+  const displayNames = new Map()
+  const displaySites = new Map()
+  for (const offer of displayOffers || []) {
     const id = modelIdentityKey(offer.upstreamName, aliases) || offer.modelKey || normalizeModelKey(offer.upstreamName)
     if (!id) continue
+    const site = nameOf?.get(offer.providerId) || (offer.providerId ? String(offer.providerId) : '')
+    if (site && !displaySites.has(id)) displaySites.set(id, site)
+  }
+  for (const offer of offers || []) {
+    const id = modelIdentityKey(offer.upstreamName, aliases) || offer.modelKey || normalizeModelKey(offer.upstreamName)
+    if (!id) continue
+    if (!displayNames.has(id)) {
+      const name = String(offer.upstreamName || offer.modelKey || id).trim()
+      if (name) displayNames.set(id, name)
+    }
     let entry = seen.get(id)
     const score = getScore(scores, offer.id)
     const healthy = isRoutable(score)
@@ -763,6 +780,13 @@ export function listPublicModels({ offers, scores, settings, providers = null })
       // 与 providerIds 同序：拿不到 slug 时给空串（插件侧会回退 slice(-8)），不放别的东西
       entry.providerSlugs.push(String(slugOf?.get(pid) || ''))
     }
+  }
+  for (const entry of seen.values()) {
+    const id = entry.id
+    const modelName = displayNames.get(id) || id
+    const sites = displaySites.get(id)
+    // name 只是给人看的显示名；id / providerIds / 上游请求名都不动，能力识别继续按模型型号走。
+    entry.displayName = sites ? `${sites} · ${modelName}` : modelName
   }
   return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id))
 }

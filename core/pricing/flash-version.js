@@ -1,41 +1,46 @@
 /**
- * DeepSeek V4.1 Flash 的**版本判定**（1017 / 0910 / 未标注）+ 人工覆盖。
+ * DeepSeek V4.1 Flash 的**版本判定**（1214 / 1017 / 0910 / 任意人工版本 / 未标注）。
  *
  * ## 为什么必须分清
  *
  * 官方更新日志（api-docs.deepseek.com/updates）：
  *   - 2026-09-10 发布 DeepSeek-V4.1-Flash（API 名 `deepseek-flash`）
- *   - 2026-10-17 升级为 **DeepSeek-V4.1-Flash-1017**，API 名与定价不变
+ *   - 2026-10-17 升级为 DeepSeek-V4.1-Flash-1017，API 名与定价不变
+ *   - 2026-12-14 升级为 DeepSeek-V4.1-Flash-1214，API 名与定价仍不变
  *
- * 两代能力完全不同。用户明确要求：1017 与 0910 绝对不能混；分不出来的标「未标注」。
+ * 不同代能力不同。用户要求：能确认版本时按版本分组；分不出来标「未标注」；
+ * 人工标注后，同一版本自动合并到一起，不同版本才报警。
  *
- * ## 规则（用户第三版，之前「裸名=1017」已作废）
+ * ## 规则
  *
- * 1. 名字含 `1017` → `v1017`（唯一确定的来源）
- * 2. 名字含 `0910`（含 `-expires-on-0910`）→ `v0910`
- * 3. **其它一律 `unknown`**——包括裸名（`deepseek-v4.1-flash` / `deepseek-4.1-flash` /
- *    `deepseek-flash`）和 `-hc` 这类站点自造命名。
- *    为什么裸名不能默认成 1017：同一个站（rapid）同时列着裸名 + `-0910` + `-1017`，
- *    说明**裸名是站点自己的独立条目**，不是「指向最新的别名」。用户说得对：
- *    有的站什么都不写，它其实就是旧的。
- * 4. `unknown` 是独立一类，**绝不并入** 1017 / 0910。
+ * 1. 名字含已知日期串（1214 / 1017 / 0910）→ `v1214` / `v1017` / `v0910`
+ * 2. 人工标注任意版本：如 `1214` / `v1214` / `0101` → `v1214` / `v0101`
+ * 3. **裸名一律 `unknown`**——包括裸名和 `-hc` 这类站点自造命名。
+ *    为什么裸名不能默认成最新版：同一个站同时列着裸名 + `-0910` + `-1017`，
+ *    说明裸名是站点自己的独立条目，不是「指向最新的别名」。
+ * 4. `unknown` 独立一类，只有多个已知版本并存才报 conflict。
  *
  * ## 人工覆盖
  *
- * 判不出来时用户能自己指定：`settings.flashVersionOverrides['<providerId>::<modelKey>']`
- * = `'1017'` / `'0910'`。覆盖优先于自动判定，徽章上加 `*` 表示人工指定；清掉就回落自动。
- *
- * 判定只看模型名与覆盖表，不看站名——新接入的站自动具备能力。
+ * 判不出来时用户能自己指定：`settings.flashVersionOverrides['<providerId>::<modelKey>::<group>']`
+ * = 任意版本号（推荐 4 位月日，如 `1214`）。覆盖优先于自动判定，徽章上加 `*` 表示人工指定；
+ * 清掉就回落自动。同一版本的标注会在智能决策页自动合并成一组。
  */
 
 import { canonicalModelKey } from '../model/model-name.js'
 
 export const FLASH_VERSION = Object.freeze({
+  v1214: 'v1214',
   v1017: 'v1017',
   v0910: 'v0910',
   unknown: 'unknown',
   conflict: 'conflict',
 })
+
+/** 官方已知的 V4.1 Flash 版本；新版本只加这里，不再改散落各处的判断。 */
+export const KNOWN_FLASH_VERSIONS = Object.freeze(['1214', '1017', '0910'])
+/** 官方最新版（仅用于提示文案，不把裸名自动判成它）。 */
+export const LATEST_FLASH_VERSION = '1214'
 
 /** 归一后的名字是否属于 V4.1 Flash 家族（`v4-flash` 不算，它是另一档模型） */
 function inFlashFamily(canonical) {
@@ -48,21 +53,26 @@ function inFlashFamily(canonical) {
 }
 
 /**
- * 从一段文本里认版本：只认**独立的数字串** `1017` / `0910`。
+ * 从一段文本里认版本：只认独立的 4 位月日串，如 1214 / 1017 / 0910。
  *
  * 为什么必须卡边界：站点描述里常有「2026-10-17 更新」这类日期，宽松匹配会把
- * 各种数字误当成版本。`(?<!\d)1017(?!\d)` 只认前后不是数字的 1017，
- * 「2026-10-17」里的 10-17 带横线、也过不了这个正则，不会被误判。
+ * 各种数字误当成版本。这里只认前后不是数字的 4 位串；小数、年份里的数字不算。
  */
-const VERSION_1017 = /(?<![\d.])1017(?!\d)/
-const VERSION_0910 = /(?<![\d.])0910(?!\d)/
+const VERSION_IN_TEXT = /(?<![\d.])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/
+
+export function normalizeFlashVersion(raw) {
+  const text = String(raw || '').trim().toLowerCase().replace(/^v/, '')
+  if (!text) return null
+  if (KNOWN_FLASH_VERSIONS.includes(text)) return `v${text}`
+  if (/^(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(text)) return `v${text}`
+  return null
+}
 
 export function flashVersionFromText(text) {
   const raw = String(text || '')
   if (!raw) return null
-  if (VERSION_1017.test(raw)) return FLASH_VERSION.v1017
-  if (VERSION_0910.test(raw)) return FLASH_VERSION.v0910
-  return null
+  const match = raw.match(VERSION_IN_TEXT)
+  return match ? normalizeFlashVersion(match[0]) : null
 }
 
 /**
@@ -74,8 +84,8 @@ export function flashVersionOf(modelKey) {
   if (!raw) return null
   const canonical = canonicalModelKey(raw)
   if (!inFlashFamily(canonical)) return null
-  if (raw.includes('1017') || canonical.includes('1017')) return FLASH_VERSION.v1017
-  if (raw.includes('0910') || canonical.includes('0910')) return FLASH_VERSION.v0910
+  const fromName = flashVersionFromText(raw) || flashVersionFromText(canonical)
+  if (fromName) return fromName
   // 裸名 / -hc / 其它无日期写法：站点没声明版本，判不出来就是不猜
   return FLASH_VERSION.unknown
 }
@@ -88,15 +98,13 @@ export function flashOverrideKey(providerId, modelKey, group = '') {
   return `${String(providerId)}::${String(modelKey)}::${String(group || '')}`
 }
 
-const OVERRIDE_TO_KIND = { '1017': FLASH_VERSION.v1017, 'v1017': FLASH_VERSION.v1017, '0910': FLASH_VERSION.v0910, 'v0910': FLASH_VERSION.v0910 }
-
-/** 读一条覆盖（没有就 null） */
+/** 读一条覆盖（没有就 null）；人工标注接受任意合法 4 位月日版本。 */
 export function flashOverrideOf(db, providerId, modelKey, group = '') {
   const table = db?.settings?.flashVersionOverrides
   if (!table || typeof table !== 'object') return null
   const raw = table[flashOverrideKey(providerId, modelKey, group)]
   if (raw === null || raw === undefined || raw === '') return null
-  return OVERRIDE_TO_KIND[String(raw).trim().toLowerCase()] || OVERRIDE_TO_KIND[String(raw).trim()] || null
+  return normalizeFlashVersion(raw)
 }
 
 /**
@@ -147,9 +155,9 @@ export function summarizeFlashVersion(items = []) {
     if (label && !parts[x.version].includes(label)) parts[x.version].push(label)
   }
   if (kinds.size === 1) return { version: [...kinds][0], manual, parts: {} }
-  // 只有 1017 和 0910 同时出现才是「混了」（用户红线）。已知版本 + 未标注只是
-  // 「部分没写版本」，标成红色警报会把日常噪音当事故——所以降一档，单独报。
-  const dated = new Set([...kinds].filter((k) => k === FLASH_VERSION.v1017 || k === FLASH_VERSION.v0910))
+  // 多个已知版本并存才叫「混了」；同一版本（哪怕来源不同/人工标注）会走上面的单版本分支自动合并。
+  // 已知版本 + 未标注只是「部分没写版本」，降一档标 partial，不把日常噪音当事故。
+  const dated = new Set([...kinds].filter((k) => k !== FLASH_VERSION.unknown && k !== FLASH_VERSION.conflict))
   if (dated.size > 1) return { version: FLASH_VERSION.conflict, manual, parts }
   return {
     version: [...dated][0],
