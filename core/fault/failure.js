@@ -117,7 +117,35 @@ export function failureScope(kind) {
 /**
  * 各类「暂时不可用」的等待时长：多久之后值得再试一次。
  * 能拿到上游自己说的时长时以它为准（见 retryAfterFromText），这张表只是兜底。
- */export const UNAVAILABLE_COOLDOWN_MS = {
+ */
+
+/**
+ * 网关「先重试、再换站」的分类策略。
+ *
+ * 只有三种处置，其余（限流等待、欠费可续费、网关自己的缺陷、请求本身不成立）
+ * 都不重试也不换站：慢速永远不在这里——慢了就守住缓存，不能用换站“优化”。
+ * 分类唯一入口仍是 classifyFailure()，这里不另写关键词规则。
+ */
+export const GATEWAY_FAILURE_POLICY = {
+  'retry-then-switch': 'retry-then-switch',
+  'switch-now': 'switch-now',
+  keep: 'keep',
+}
+
+export function gatewayFailureAction(failure, { committed = false, firstTokenSent = false } = {}) {
+  // 首字/任何正文已经交给客户端：不能重发、不能偷偷切下一站，只能如实结束流。
+  if (committed || firstTokenSent) return GATEWAY_FAILURE_POLICY.keep
+  const kind = failure?.kind
+  if (kind === 'credential' || kind === 'model-missing') return GATEWAY_FAILURE_POLICY['switch-now']
+  if (kind === 'quota' || kind === 'rate-limit' || kind === 'budget' || kind === 'local') {
+    return GATEWAY_FAILURE_POLICY.keep
+  }
+  // protocol-unsupported 本版先保持原行为；未知 kind 是真正的上游故障。
+  if (failure?.countsAsOutage) return GATEWAY_FAILURE_POLICY['retry-then-switch']
+  return GATEWAY_FAILURE_POLICY.keep
+}
+
+export const UNAVAILABLE_COOLDOWN_MS = {
   // 余额不足：充值就解，1 分钟只为避免同一秒里把同一个 403 撞十几遍。
   // 以前是 30 分钟——「充了钱还要罚站半小时」，而且冷却到期还要一次成功证据
   // 才解除；定时探测关着的时候没人去探，供给就被永久锁死（真实踩过：

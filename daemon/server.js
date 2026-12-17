@@ -41,6 +41,7 @@ import {
   trafficDelta,
   isLocalDefect,
   looksLikeLocalNetworkOutage,
+  gatewayFailureAction,
 } from '../core/fault/failure.js'
 import { checkRealResponse, estimateRequestTokens } from '../core/fault/quality-signals.js'
 import {
@@ -628,6 +629,8 @@ async function buildState({ light = false } = {}) {
       // 比价页「只显示允许放行」按它过滤：门禁结论只有 admissionOf 一份，
       // 前端不拿标签自己再拼一遍「什么算不合格」
       admission: admissionOf(gateRow),
+      // 仅探针页展示用；没有匹配渠道状态就是 null，不显示任何渠道标记
+      channelFallback: channelFallbackFor(db, offerId, score),
     }
   }
 
@@ -1296,7 +1299,8 @@ async function buildState({ light = false } = {}) {
           key: k.key,
           enabled: k.enabled,
           monthlyTokenLimit: k.monthlyTokenLimit ?? null,
-          // 输出模型选择模式：manual = 人工勾选，其它（含旧数据）= 智能决策。
+          // 输出模型选择模式：manual = 人工勾选，optionalSmart = 智能决策里勾子集，
+          // smart（含旧数据）= 智能决策全量。
           modelAccessMode: inv.gatewayKeyModelMode(k),
           modelAccess: access,
           // 概要：插件那条 provider 会被这把 Key 的模型范围限制成什么样
@@ -4424,6 +4428,35 @@ export function __testResolveDecisionMetrics(args = {}) {
 export function __testLookupChannelMetric(providerId, group, names = []) {
   return findChannelMetricForOffer(channelMetricsStore, providerId, group, names)
 }
+// 探针页缺探针结论时的「显示兜底」：渠道状态只填独立的 channelFallback 字段，
+// 不写回 score.status / tags / admission / routable。网关准入和路由口径绝不被它接管；
+// 它只是把后台已有的渠道状态摆在探针页，省得用户看见一片「未探测」什么线索都没有。
+// 只在探针状态确实没有结论时挂：unknown（一次都没探到可靠性证据）、
+// inconclusive（失败样本不够）、stale（证据过期）都算「没有当前可用的探针结论」。
+// healthy / degraded / unstable 是真结论，渠道状态永不覆盖。
+function channelFallbackFor(db, offerId, score) {
+  if (!['unknown', 'inconclusive', 'stale'].includes(score.status)) return null
+  const offer = (db.offers || []).find((item) => item.id === offerId)
+  if (!offer) return null
+  const metric = findChannelMetricForOffer(
+    channelMetricsStore,
+    offer.providerId,
+    offer.group,
+    [offer.upstreamName, offer.modelKey],
+  )
+  if (!metric || !metric.status || metric.status === 'unknown') return null
+  return {
+    status: metric.status,
+    availability: Number.isFinite(Number(metric.availability)) ? Number(metric.availability) : null,
+    group: metric.group || metric.name || '',
+    updatedAt: metric.updatedAt || null,
+    source: 'channel',
+  }
+}
+/** 单测专用：复算一条供给的展示兜底，不经过整份 state。 */
+export function __testChannelFallbackFor(db, offer, score) {
+  return channelFallbackFor(db, offer?.id, score)
+}
 
 route('GET', /^\/api\/channels\/status$/, async (ctx) => {
   const days = Math.min(Math.max(channelNum(ctx.query.get('days')) || 7, 1), 90)
@@ -5150,24 +5183,107 @@ route('DELETE', /^\/api\/protocol\/records$/, async () => {
   return { ok: true, removed }
 })
 
+// 探测进度按 job 推给前端：一次手动探测可能跑几十秒到几分钟，
+// 让按钮转两下就停等于没告诉用户发生了什么。job 只活在内存里，
+// 前端在发 POST 前先接上 SSE，完成时拿 done 事件里的 state 重画页面。
+const probeJobs = new Map()
+let probeJobSeq = 0
+
+route('GET', /^\/api\/probes\/stream\/([\w-]+)$/, async (ctx) => {
+  const { req, res } = ctx
+  const id = ctx.params[0]
+  const job = probeJobs.get(id)
+  if (!job) throw new HttpError(404, '探测任务不存在或已结束')
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  res.write('retry: 2000\n\n')
+  const send = (event) => {
+    // 同时写具名事件和无名 data 帧：具名便于前端按 type 绑定，
+    // 无名让 EventSource.onmessage 也能接到，少一条就可能永远等不到结果。
+    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    res.write(`data: ${JSON.stringify(event)}\n\n`)
+  }
+  for (const event of job.events) send(event)
+  job.subscribers.add(send)
+  const heartbeat = setInterval(() => {
+    try { res.write(': ping\n\n') } catch { /* 连接已断 */ }
+  }, 15_000)
+  heartbeat.unref?.()
+  const cleanup = () => {
+    clearInterval(heartbeat)
+    job.subscribers.delete(send)
+  }
+  req.on('close', cleanup)
+  res.on('close', cleanup)
+  return undefined
+})
+
 route('POST', /^\/api\/probes\/run$/, async (ctx) => {
   const limit = Math.min(Number(ctx.body.limit) || 5, 20)
   // lite / cache 由界面显式指定，后端不再自己猜：
   //   批量探测（探测全部）由用户在 Lite / 全量 之间选——Lite 只发 2 发，省一半钱；
   //   单条探测（行内的「探测」）不传 lite，走默认全量 4 发（用户点名要的就是完整证据）；
   //   cache 默认 'always'（手动=每次都测缓存），只有界面要按保质期补测时才传 'auto'。
-  const results = await runProbes({
-    providerId: ctx.body.providerId,
-    offerId: ctx.body.offerId,
-    offerIds: ctx.body.offerIds,
-    limit,
-    lite: Boolean(ctx.body.lite),
-    cache: ctx.body.cache === 'auto' ? 'auto' : 'always',
-  })
-  if (results.length === 0) {
-    throw new HttpError(400, '没有可探测的目标：需要该站至少一个 Key，并已同步模型列表')
+  if (!ctx.body.asyncJob) {
+    const results = await runProbes({
+      providerId: ctx.body.providerId,
+      offerId: ctx.body.offerId,
+      offerIds: ctx.body.offerIds,
+      limit,
+      lite: Boolean(ctx.body.lite),
+      cache: ctx.body.cache === 'auto' ? 'auto' : 'always',
+    })
+    if (results.length === 0) {
+      throw new HttpError(400, '没有可探测的目标：需要该站至少一个 Key，并已同步模型列表')
+    }
+    return { ...(await buildState()), probeResults: results }
   }
-  return { ...(await buildState()), probeResults: results }
+  const id = `probe-${Date.now().toString(36)}-${++probeJobSeq}`
+  const job = { events: [], subscribers: new Set(), done: false }
+  probeJobs.set(id, job)
+  const emit = (event) => {
+    job.events.push(event)
+    for (const send of job.subscribers) send(event)
+  }
+  emit({ type: 'start', jobId: id, lite: Boolean(ctx.body.lite), at: new Date().toISOString() })
+  // 不 await：立即把 jobId 交给前端，探测在后台继续；进度和结果都走 SSE。
+  void (async () => {
+    try {
+      const results = await runProbes({
+        providerId: ctx.body.providerId,
+        offerId: ctx.body.offerId,
+        offerIds: ctx.body.offerIds,
+        limit,
+        lite: Boolean(ctx.body.lite),
+        cache: ctx.body.cache === 'auto' ? 'auto' : 'always',
+        onProgress: emit,
+      })
+      const stateNow = await buildState()
+      emit({
+        type: 'done',
+        jobId: id,
+        ok: true,
+        total: results?.length || 0,
+        results: results || [],
+        state: stateNow,
+        at: new Date().toISOString(),
+      })
+    } catch (error) {
+      emit({ type: 'done', jobId: id, ok: false, error: error?.message || String(error), at: new Date().toISOString() })
+    } finally {
+      job.done = true
+      // 保留 10 分钟：晚到的 SSE 连接还能拿到结果；之后清掉防内存泄漏
+      setTimeout(() => probeJobs.delete(id), 10 * 60_000).unref?.()
+      for (const send of job.subscribers) {
+        try { send({ type: 'close' }) } catch { /* 连接已断 */ }
+      }
+    }
+  })()
+  return { jobId: id }
 })
 
 // ── 价格校准探针（2026-11-12）────────────────────────────────────
@@ -8002,6 +8118,7 @@ async function streamAttempt({
     const net = phase.finish()
     return {
       committed,
+      firstTokenSent: sawFirstContent,
       usage: usage || null,
       ttftMs,
       net,
@@ -8039,6 +8156,7 @@ async function streamAttempt({
     const net = phase.finish()
     return {
       committed,
+      firstTokenSent: sawFirstContent,
       usage: usage || null,
       ttftMs,
       net,
@@ -8091,6 +8209,12 @@ async function speedFor(candidate) {
  *   5. 每次空回合都落一条记录，界面上能看到「发生过、怎么处置的」
  *
  * 所有判断都收在 core/gateway/empty-guard.js，这里只负责按计划执行。
+ *
+ * retryPolicy 是新加的整单预算：暂态错误先在同一条供给上重试两次，再交回
+ * 上层换站；确定修不好的错误（Key 无效 / 分组没这个模型）直接换站。
+ * 它和空回合守卫的补问完全分开——空回合可能是「模型没说错但没答」，且已经
+ * 有按耗时分档的计划；这里只管明确的 error。首字/正文一旦提交，本函数只
+ * 收尾，绝不重发或切站。
  */
 async function forwardToUpstream({
   candidate,
@@ -8109,11 +8233,15 @@ async function forwardToUpstream({
   // 网关 settings：上游协议判定要读 settings.upstreamProtocols（学习表）。
   // 显式传入而不是从模块作用域偷：这个函数是模块级的，拿不到 handleChatCompletions 的局部 db。
   settings = null,
+  // 整单重试预算，由 handleChatCompletions 持有；每站重试都从这里扣。
+  retryPolicy = null,
 }) {
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0
   let current = candidate
   let resume = false
   let tries = 0
+  let retriedSameOffer = false
+  let retriesUsed = 0
 
   // 保底：不论走哪条分支，最后都要把收尾块发出去（否则客户端会一直等）
   const finish = (outcome) => {
@@ -8174,8 +8302,28 @@ async function forwardToUpstream({
       error: outcome.error ? String(outcome.error).slice(0, 160) : null,
     })
 
-    // 连接层/HTTP 层失败：不 commit 的照旧让上层换站；已 commit 的只能收尾
+    // 连接层/HTTP 层失败：不 commit 的先按失败类型决定同站重试还是换站；
+    // 已 commit 的只能收尾（首字/正文已给客户端，重发会输出两段）。
     if (outcome.error) {
+      const action = gatewayFailureAction(classifyFailure(outcome.error), {
+        committed: outcome.committed,
+        firstTokenSent: outcome.firstTokenSent === true,
+      })
+      if (action !== 'keep' && !res.writableEnded) {
+        const retryable = action === 'retry-then-switch'
+        // 每条供给最多额外 2 次；整单共享预算（默认 5 次），不能每站都吃满。
+        if (retryable && retriesUsed < 2 && retryPolicy && retryPolicy.consume() > 0) {
+          retriesUsed += 1
+          retriedSameOffer = true
+          await new Promise((resolve) => setTimeout(resolve, 250))
+          continue
+        }
+        // 确定失败（Key 无效 / 分组没模型）直接交回；暂态达到上限后也交给上层
+        // 换下一家同模型候选，所有重试都在错误交回客户端之前完成。
+        return { ...outcome, retriedSameOffer }
+      }
+      // 不发客户端、不记上层失败：本地补充重试（reasoning 字段剥除、协议学习）
+      // 仍按原来的流程处理。
       // 自动学习：Anthropic 系模型走 chat 打不通时，记下「这条路该换原生 /messages」，
       // 下次同一供给直接走对的路。只在失败形态确实像「站不认这条路」时记——
       // 429 限流 / 401 鉴权换协议也没用，记下来反而会把正常站带偏（见 shouldLearnNativeAnthropic）。
@@ -8199,8 +8347,8 @@ async function forwardToUpstream({
           })
         } catch { /* 学习失败不影响本次请求的失败结论 */ }
       }
-      if (outcome.committed) return finish(outcome)
-      return outcome
+      // 上面「先重试再切」分支处理过的错误已经 return，不会被重复记账。
+      return finish(outcome)
     }
 
     // 非流式：内容已经完整拿到，直接落盘（重试只在流式里做——非流式一次就
@@ -9384,12 +9532,12 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   // 默认两边互不回落（免费用不了就明确报错，别偷偷扣钱），
   // 只有 settings.allowPaidFallback 显式打开时才允许「免费不够用 → 付费顶上」。
   const split = splitOffers(inv.routeableOffers(db), benchmarks)
-  if (inv.gatewayKeyManualActive(keyRecord)) {
+  if (inv.gatewayKeyManualActive(keyRecord) || inv.gatewayKeyOptionalSmartActive(keyRecord)) {
     const allowedOffers = isFree
       ? []
-      : inv.gatewayOffersForKey(
+      : inv.gatewayOffersForSmartKey(
           split.paid,
-          keyRecord.modelAccess,
+          keyRecord,
           pricing.rankByModel(split.paid, db.settings, benchmarks).ranked.map((group) => group.modelKey),
           db.settings.modelAliases,
         )
@@ -9807,17 +9955,49 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
   const skippedProviders = new Set()
   const skippedCredentials = new Set()
   let requestScopedError = null
+  // 整单重试预算：暂态错误同站最多额外 2 次，全单最多 5 次尝试。
+  // 单位不是「每站 5 次」——那会让客户端在 Claude Code / Codex 自己重试前等太久。
+  let retryBudget = 2
+  const retryPolicy = {
+    consume() {
+      if (retryBudget <= 0) return 0
+      retryBudget -= 1
+      return retryBudget + 1
+    },
+  }
 
   /**
    * 一次失败之后，下一跳要不要跳过什么。
    * 口径只有一份（core/fault/failure.js#failureScope），这里只负责执行。
    */
-  const noteFailureScope = (message, candidate) => {
-    const target = skipTargetOf(classifyFailure(message).scope, candidate)
+  const noteFailureScope = (message, candidate, { retriedSameOffer = false } = {}) => {
+    const failure = classifyFailure(message)
+    // Key 无效 / 没权限、分组没这个模型：这两类当场修不好，直接换下一站。
+    // 同凭证的其它供给也跳过（同一把坏 Key 换分组仍无效）；不同 Key 的供给照试。
+    // 欠费（用户可能立刻充值）与限流（等冷却）保持原处理，不做网关重试也不切站。
+    if (failure.kind === 'credential' || failure.kind === 'model-missing') {
+      if (candidate?.offer?.credentialId) skippedCredentials.add(candidate.offer.credentialId)
+      if (candidate?.provider?.id) skippedProviders.add(candidate.provider.id)
+      return
+    }
+    // 同一条供给的暂态重试已经用完才跳过这家；首次失败仍给同模型下一站机会。
+    if (retriedSameOffer && failure.countsAsOutage && candidate?.provider?.id) {
+      skippedProviders.add(candidate.provider.id)
+      return
+    }
+    const target = skipTargetOf(failure.scope, candidate)
     if (!target) return
     if (target.request) { requestScopedError = message; return }
     if (target.credentialId) skippedCredentials.add(target.credentialId)
     else if (target.providerId) skippedProviders.add(target.providerId)
+  }
+
+  // 空回合守卫踩过的站，也要当成「这一单已经试过」带到后面，不能被普通候选链再试一遍。
+  const markGuardFallback = (from, to) => {
+    if (!to) return
+    if (from?.provider?.id) skippedProviders.add(from.provider.id)
+    const at = candidates.indexOf(to)
+    if (at > cursor) cursor = at
   }
 
   // 候选推进改成显式游标：守卫换站补问也要往前走同一根游标，
@@ -9851,6 +10031,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
         protocol,
         routeTarget,
         settings: db.settings,
+        retryPolicy,
         hooks: {
           // 估算这次补问要多久 → 查档位 → 越贵补得越少（RETRY_TIERS）
           plan: async ({ facts, candidate: current }) => {
@@ -9886,8 +10067,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
               ttftMs: current.ttftMs,
             })
             if (!closest) return null
-            const at = candidates.indexOf(closest)
-            if (at > cursor) cursor = at
+            markGuardFallback(current, closest)
             return closest
           },
           // 每次空回合都落一条：不管救回来没有，用户都要能回头看
@@ -10283,7 +10463,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       bufferTraffic(candidate.offer.id, false, result.error, null, candidate.provider.id, { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted })
       // 熔断计数：只有「这家自己的问题」才算（request / transient / model 不拉黑整站）
       circuit.recordFailure(candidate.provider.id, { scope: classifyFailure(result.error).scope })
-      noteFailureScope(result.error, candidate)
+      noteFailureScope(result.error, candidate, { retriedSameOffer: result.retriedSameOffer === true })
       if (requestScopedError) break
     } catch (error) {
       if (clientAbort.signal.aborted) return
@@ -10295,7 +10475,7 @@ async function handleChatCompletions(req, res, db, keyRecord, isFreeEntry = fals
       })
       bufferTraffic(candidate.offer.id, false, error.message || String(error), null, candidate.provider.id, { modelKey: candidate.offer.modelKey, latencyMs: Date.now() - attemptStarted })
       circuit.recordFailure(candidate.provider.id, { scope: classifyFailure(error.message || String(error)).scope })
-      noteFailureScope(error.message || String(error), candidate)
+      noteFailureScope(error.message || String(error), candidate, { retriedSameOffer: false })
       if (requestScopedError) break
     }
     // 游标手动推进：补问可能已经把 cursor 推到后面那家（pickFallback），
@@ -10627,14 +10807,8 @@ async function handleProxy(req, res, url) {
       smartDisplayOfferIds = null
     }
     const decisionModelIds = pricing.rankByModel(split.paid, db.settings, benchmarks).ranked.map((group) => group.modelKey)
-    const paidOffers = inv.gatewayKeyManualActive(auth.keyRecord)
-      ? inv.gatewayOffersForKey(
-          split.paid,
-          auth.keyRecord.modelAccess,
-          decisionModelIds,
-          db.settings.modelAliases,
-        )
-      : split.paid
+    const keyRestricted = inv.gatewayKeyManualActive(auth.keyRecord) || inv.gatewayKeyOptionalSmartActive(auth.keyRecord)
+    const paidOffers = inv.gatewayOffersForSmartKey(split.paid, auth.keyRecord, decisionModelIds, db.settings.modelAliases)
     // 全局「对外输出」范围：只过滤 /v1/models 展示，不改路由/鉴权/计费/上游。
     // mode:'all' 时 filterOffersByExpose 原样返回，行为与改动前逐字节一致。
     const exposeCtx = {
@@ -10650,9 +10824,9 @@ async function handleProxy(req, res, url) {
       scores,
       settings: db.settings,
       providers: db.providers,
-      selectedOfferIds: inv.gatewayKeyManualActive(auth.keyRecord) ? null : smartDisplayOfferIds,
+      selectedOfferIds: keyRestricted ? null : smartDisplayOfferIds,
     })
-    const freeModels = inv.gatewayKeyManualActive(auth.keyRecord)
+    const freeModels = keyRestricted
       ? []
       : listPublicModels({
           offers: inv.filterOffersByExpose(split.free, db.settings.gateway?.expose, exposeCtx),
@@ -10668,7 +10842,7 @@ async function handleProxy(req, res, url) {
       : null
     const providers = current ? current.providers : paidModels.reduce((n, m) => n + m.providers, 0)
     const healthy = current ? current.healthy : paidModels.reduce((n, m) => n + m.healthy, 0)
-    const virtualSwitch = AUTO_ROUTE_CLIENT_SWITCH && !inv.gatewayKeyManualActive(auth.keyRecord)
+    const virtualSwitch = AUTO_ROUTE_CLIENT_SWITCH && !keyRestricted
       ? [
           {
             id: AUTO_THINK_MODEL,

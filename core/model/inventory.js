@@ -1294,8 +1294,10 @@ function normalizeTokenLimit(value) {
 export function normalizeGatewayKeyModelMode(value) {
   if (value === null || value === undefined || value === '') return null
   const mode = String(value).trim().toLowerCase()
-  if (mode === 'manual' || mode === 'smart') return mode
-  throw new Error('模型模式只能是 manual 或 smart')
+  if (mode === 'manual' || mode === 'smart' || mode === 'optionalsmart') {
+    return mode === 'optionalsmart' ? 'optionalSmart' : mode
+  }
+  throw new Error('模型模式只能是 manual、smart 或 optionalSmart')
 }
 
 /**
@@ -1304,13 +1306,33 @@ export function normalizeGatewayKeyModelMode(value) {
  * 旧数据没有 modelAccessMode，才回退到 enabled 判断。
  */
 export function gatewayKeyModelMode(record) {
-  if (record?.modelAccessMode === 'manual' || record?.modelAccessMode === 'smart') return record.modelAccessMode
+  if (record?.modelAccessMode === 'manual' || record?.modelAccessMode === 'smart' || record?.modelAccessMode === 'optionalSmart') {
+    return record.modelAccessMode
+  }
   return record?.modelAccess?.enabled ? 'manual' : 'smart'
 }
 
 /** 手动模式是否真的勾了模型（空名单不算生效，按钮上不显示绿色计数）。 */
 export function gatewayKeyManualActive(record) {
   return gatewayKeyModelMode(record) === 'manual' && Boolean(record?.modelAccess?.enabled)
+}
+
+/**
+ * 可选智能：名单为空时按智能决策放全部模型；一旦勾了模型，就只输出勾选的模型。
+ * 选中模型内部的排序、准入、切站全部沿用智能决策，不另写一套路由。
+ */
+export function gatewayKeyOptionalSmartActive(record) {
+  if (gatewayKeyModelMode(record) !== 'optionalSmart' || !record?.modelAccess?.enabled) return false
+  // 空名单 = 智能决策全量。否则一个都不选时 /v1/models 会变成空列表，
+  // 和「不勾就是全量」的承诺相反。
+  return (record.modelAccess.models || []).length > 0 || (record.modelAccess.scopes || []).length > 0
+}
+
+export function gatewayOffersForSmartKey(offers, record, decisionModelIds, aliases = null) {
+  if (gatewayKeyOptionalSmartActive(record)) {
+    return gatewayOffersForKey(offers, record.modelAccess, decisionModelIds, aliases)
+  }
+  return offers || []
 }
 
 export async function createGatewayKey({ name, monthlyTokenLimit = null, note = '' }) {

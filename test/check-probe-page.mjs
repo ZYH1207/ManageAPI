@@ -5,6 +5,7 @@
  *   1. 进页面直接就是 Lite 探测 / 全量探测 两个按钮，不再有「探测全部」先展开一步
  *   2. 两个按钮各自悬停（title）讲清发几个请求、测什么
  *   3. 筛选器支持多选（站点 / 分组 / 模型都是复选列表），多选后一键探测
+ *   4. Lite / 全量方案悬停卡；站点 / 模型切换；筛选弹层每行不挤压
  *
  * 用法：node test/check-probe-page.mjs
  */
@@ -29,11 +30,12 @@ console.log('— 1. 直接两个按钮，不再先展开 —')
 {
   ok(!app.includes('data-act="probe-all"'), '不再有「探测全部」展开按钮（data-act="probe-all"）')
   ok(!app.includes('probeModeOpen'), '不再有 probeModeOpen 展开状态')
-  ok(app.includes('data-act="probe-all-lite"') && app.includes('data-act="probe-all-full"'), 'Lite 探测与全量探测两个按钮都在')
-  const seg = app.slice(app.indexOf('data-act="probe-all-lite"') - 400, app.indexOf('data-act="probe-all-full"') + 200)
+  ok(/probeRunMode\('probe-all-lite',/.test(app) && /probeRunMode\('probe-all-full',/.test(app), 'Lite 探测与全量探测两个按钮都在')
+  const seg = app.slice(app.indexOf("probeRunMode('probe-all-lite'"), app.indexOf("probeRunMode('probe-all-full'") + 200)
   ok(!/probeModeOpen\s*\?/.test(seg), '两个按钮无条件渲染（进页面就显示）')
-  ok(/data-act="probe-all-lite"[^>]*title="\$\{esc\(liteTip\)\}"/.test(app), 'Lite 按钮悬停用 liteTip（发出请求与判定项说明）')
-  ok(/data-act="probe-all-full"[^>]*title="\$\{esc\(fullTip\)\}"/.test(app), '全量按钮悬停用 fullTip')
+  ok(/data-act="\$\{action\}"[^>]*title="\$\{esc\(tip\)\}"/.test(app) && /probeRunMode\('probe-all-lite',[\s\S]{0,300}?liteTip\)/.test(app),
+    'Lite 按钮悬停用 liteTip（发出请求与判定项说明）')
+  ok(/probeRunMode\('probe-all-full',[\s\S]{0,300}?fullTip\)/.test(app), '全量按钮悬停用 fullTip')
   ok(app.includes('每个模型只发 2 个请求') && app.includes('每个模型发 4 个请求'), '两条说明写明 Lite 2 发 / 全量 4 发')
 }
 
@@ -57,6 +59,97 @@ console.log('— 2. 筛选多选（站点 / 分组 / 模型）—')
     '多选时弹层跨重绘保持展开（每勾一项不会把弹层关掉）')
   ok(css.includes('.probe-filter-opt') && /\.probe-filter-opts\s*\{[^}]*max-height/.test(css),
     '多选列表有自己的样式与滚动高度')
+}
+
+console.log('— 3. 方案悬停卡 / 展示切换 / 弹层排版 —')
+{
+  ok(/probeRunMode\('probe-all-lite',[\s\S]{0,300}?liteTip\)/.test(app) && app.includes('class="probe-scheme-card" role="tooltip">${esc(tip)}'),
+    'Lite 按钮旁有悬停方案卡，文案复用 liteTip')
+  ok(/probeRunMode\('probe-all-full',[\s\S]{0,300}?fullTip\)/.test(app),
+    '全量按钮旁有悬停方案卡，文案复用 fullTip')
+  ok(css.includes('.probe-run-mode:hover > .probe-scheme-card') && css.includes('.probe-run-mode:focus-within > .probe-scheme-card'),
+    '悬停与键盘聚焦都能展开方案卡')
+  ok(app.includes('PROBE_VIEW_MODE_KEY') && app.includes('probeViewMode'),
+    '展示口径记在本地，切换后刷新仍在')
+  ok(app.includes('data-act="set-probe-view" data-mode="site"') && app.includes('data-act="set-probe-view" data-mode="model"'),
+    '站点模式 / 模型模式两个切换按钮都在')
+  ok(app.includes("if (action === 'set-probe-view')") && /localStorage\.setItem\(PROBE_VIEW_MODE_KEY/.test(app),
+    '切换按钮有处理逻辑并写回本地')
+  ok(/if \(siteModeActive\) \{[\s\S]{0,600}for \(const provider of providersWithOffers\)/.test(app),
+    '站点模式按站点分组')
+  ok(/identityOf\(offer\.modelKey \|\| offer\.upstreamName\)/.test(app) && /displayModel\(id\)/.test(app),
+    '模型模式复用身份键 / 展示名，不另写归一化')
+  ok(/\.probe-filter-opt input \{[^}]*flex: 0 0 16px/.test(css),
+    '复选项 checkbox 固定 16px 靠左，不再被挤到行中间')
+  ok(/\.probe-filter-opt span \{[^}]*min-width: 0;[^}]*text-overflow: ellipsis/.test(css),
+    '复选项文字在剩余宽度内省略，不撑破弹层')
+  ok(/\.probe-filter-menu \.colmenu-pop \{[^}]*min-width: 340px/.test(css),
+    '筛选弹层加宽，站名 / 模型名能显示完整')
+  ok(app.includes("esc(siteModeActive ? t('模型') : t('站点 / 模型'))"),
+    '模型模式下表格说明是站点 / 模型，不把跨站供给误叫模型')
+  ok(/probe-site-line[^\n]{0,200}providerName\(offer\.providerId\)/.test(app) && /groupChipHtml\(offer\.providerId, offer\.group\)/.test(app),
+    '模型行的第一列保留分组胶囊，并在分组上方写站点')
+  ok(app.includes('<span class="probe-no-group">${esc(t(\'默认分组\'))}</span>'),
+    '供给没填分组时在同一位置标默认分组')
+  ok(/\.probe-site-group \{[^}]*flex-direction: column; align-items: flex-end/.test(css) && /\.probe-site-line \{[^}]*font-size: 10\.5px/.test(css),
+    '站点小字贴右并压在分组胶囊上方')
+}
+
+console.log('— 4. 探测进度按真实任务走到结束 —')
+{
+  const server = await readFile(join(ROOT, 'daemon/server.js'), 'utf8')
+  const runner = await readFile(join(ROOT, 'daemon/probe-runner.js'), 'utf8')
+  ok(app.includes("asyncJob: true") && app.includes('/api/probes/stream/'),
+    '手动探测走异步任务 + 进度流，不再用固定 toast')
+  ok(server.includes('probeJobs') && server.includes('/api\\/probes\\/stream\\/'),
+    '服务端提供探测任务进度流')
+  ok(runner.includes('onProgress = null') && runner.includes("stage: 'requests'") && runner.includes("stage: 'done'"),
+    'runner 按预检 / 发请求 / 完成推真实阶段')
+  ok(app.includes('class="probe-progress') && /\.probe-progress-bar i/.test(css),
+    '页面有持续显示到结束的进度条')
+  ok(/addEventListener\(type, handle\)/.test(app) && /data\.type === 'done'/.test(app),
+    'done 事件会结束等待并展示最终成功数')
+}
+
+console.log('— 5. 无探针结论才用渠道状态做显示兜底 —')
+{
+  const server = await readFile(join(ROOT, 'daemon/server.js'), 'utf8')
+  const i18n = await readFile(join(ROOT, 'web/i18n.js'), 'utf8')
+  ok(/channelFallback: channelFallbackFor\(db, offerId, score\)/.test(server),
+    '状态接口把渠道兜底挂在独立字段，不改 score.status / tags / admission')
+  ok(/\['unknown', 'inconclusive', 'stale'\]\.includes\(score\.status\)/.test(server),
+    '只有无当前探针结论（unknown / inconclusive / stale）才考虑兜底')
+  ok(/if \(!metric \|\| !metric\.status \|\| metric\.status === 'unknown'\) return null/.test(server),
+    '渠道状态不存在（含 unknown）就不标，不编造结论')
+  ok(server.includes('findChannelMetricForOffer(') && server.includes('source: \'channel\''),
+    '渠道匹配复用现有 helper，并标出来源')
+  ok(app.includes('score?.channelFallback') && app.includes('channelStatusOf(channel.status)'),
+    '探针页使用渠道兜底并复用渠道状态配色文案')
+  ok(app.includes('来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'),
+    '徽章提示明确只是显示兜底，不碰路由与准入')
+  ok(/\.probe-channel-src \{/.test(css), '徽章上有独立的「渠道」来源小标')
+  ok(app.includes("if (name === 'decision' || name === 'probes')") && app.includes('ensureDecisionChannelMetrics()'),
+    '进探针页预热渠道状态后台缓存，再刷 state 才看得到兜底')
+  ok(i18n.includes("'来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'"),
+    '新增兜底说明有中英词典')
+  ok(!/scores\[offerId\] = \{[^}]*status: channel/.test(server),
+    '没有把渠道状态写回探针评分状态字段')
+}
+
+console.log('— 6. 网关 key 三态：选择模型 / 智能决策 / 可选智能 —')
+{
+  ok(app.includes('data-act="gwkey-manual-mode"') && app.includes('data-act="gwkey-smart-mode"')
+    && app.includes('data-act="gwkey-optional-smart-mode"'),
+    '三种 Key 模型模式按钮都在')
+  ok(app.includes("['manual', 'smart', 'optionalSmart'].includes(record?.modelAccessMode)"),
+    '前端识别 optionalSmart 模式，不当成旧数据回落')
+  ok(app.includes('data-optional-smart-mode='), '模型选择弹层区分可选智能')
+  const server = await readFile(join(ROOT, 'daemon/server.js'), 'utf8')
+  ok(server.includes('inv.gatewayKeyOptionalSmartActive(keyRecord)') && server.includes('inv.gatewayKeyOptionalSmartActive(auth.keyRecord)'),
+    '服务端鉴权与 /v1/models 都按可选智能范围输出')
+  const inv = await readFile(join(ROOT, 'core/model/inventory.js'), 'utf8')
+  ok(inv.includes('normalizeGatewayKeyModelMode') && inv.includes('gatewayOffersForSmartKey'),
+    '模式归一化与供给过滤共用一套口径')
 }
 
 console.log(failed === 0 ? '\n全部通过 ✓' : `\n${failed} 项失败`)
