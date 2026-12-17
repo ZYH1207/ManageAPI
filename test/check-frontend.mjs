@@ -81,8 +81,8 @@ console.log('[D] 长期验证（令牌续期）与插件版对齐')
   ok(app.includes('function tokenHealthSummary') && app.includes('后台静默') && app.includes('需人工辅助'), '站点区总览按四档计数')
   ok(app.includes('function testRenewMessage') && app.includes('no-refresh-token'), '续期探测结果翻译（含 no-refresh-token）')
   ok(html.includes('id="token-renew-result"'), '弹窗里有续期结果容器')
-  ok(html.includes('data-act="test-renew"'), '弹窗「测试续期」按钮存在')
-  ok(app.includes('data-act="test-renew" data-provider='), '站点卡也有「测试续期」按钮')
+  ok(app.includes('function renewalGuide') && app.includes("act: 'renew-chain'"), '续期弹窗由 renewalGuide 给出结论与「立即续期」按钮')
+  ok(app.includes('${renewalTile(p)}'), '站点卡续期格复用 renewalTile（与续期弹窗同口径）')
   ok(app.includes("action === 'test-renew'"), 'test-renew 有处理器（点了不会没反应）')
   ok(app.includes('/test-renew'), '请求打到后端 test-renew 端点')
 }
@@ -276,8 +276,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     const c = sandbox.longTermBadge({ longTerm: { tier: 'conditional', reason: '只存了 refresh_token，失效后需手动' } })
     ok(c.cls === 'warn', 'conditional → 黄「需人工辅助」', c.label)
     const man = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录' } })
-    ok(man.cls === 'manual' && man.label === '需手动', 'manual → 橙「需手动」（红留给「已失效」，不混用）', man.label)
-    ok(sandbox.longTermBadge({}).label === '需手动', '老 daemon 没字段时按需手动（保守）')
+    ok(man.cls === 'manual' && man.label === '未开启自动续期', 'manual → 橙「未开启自动续期」（红留给「已失效」，不混用）', man.label)
+    ok(sandbox.longTermBadge({}).label === '未开启自动续期', '老 daemon 没字段时按未开启自动续期（保守）')
     // 半自动/需手动必须带根因；长期自动不带
     const manRc = sandbox.longTermBadge({ longTerm: { tier: 'manual', reason: '无凭据，需重新登录', rootCause: { code: 'no-credentials', text: '没有任何免人工凭据（账号密码 / refresh_token / Chrome 登录态），只能人工登录一次' } } })
     ok(manRc.rootCause && manRc.rootCause.code === 'no-credentials', '需手动带出根因（为什么不能全自动）')
@@ -311,8 +311,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
   // 2026-12 改版：卡片只留一行摘要，根因全文收进「详情」弹窗（openLongTermModal），
   // 不再在窄列里和 tokenDeadline、续期链、错误原文挤成一堵墙。
-  ok(/根因（卡在哪一环）<\/div><div class="hint" style="color:var\(--manual\)">\$\{esc\(rootCause\)\}/.test(app),
-    '详情弹窗渲染「根因」一区（卡片不再刷屏）')
+  ok(app.includes('lt-status lt-status--${guide.tone}') && app.includes('class="lt-timeline"'),
+    '详情弹窗按「状态灯 → 事实 → 时间线」渲染（根因收进「为什么」一行）')
   ok(app.includes('function openLongTermModal') && app.includes('function closeLongTermModal'), '「详情」弹窗有开/关函数')
   ok(html.includes('id="longterm-modal"') && html.includes('id="longterm-modal-body"'), 'index.html 里有详情弹窗容器')
   ok(app.includes("'longterm-modal'"), 'Esc 能收起详情弹窗')
@@ -323,7 +323,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 长期能力探测 UI（原版 web）──────────────────────────────────────
 {
   ok(app.includes('function longTermEvidenceText'), 'web 有探测依据函数')
-  ok(app.includes('data-act="probe-longterm"') && app.includes("'重新检测'") === false, '站点卡有「重新检测」按钮')
+  ok(app.includes("action === 'probe-longterm'") && app.includes('/probe-longterm`'), '重新检测走 probe-longterm 处理器')
   ok(/probe-longterm`, \{ full: true \}/.test(app), '按钮走 full=true 深探')
 
   const vm = await import('node:vm')
@@ -346,7 +346,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 
 // ── 续期链 UI（原版 web）──────────────────────────────────────────
 {
-  ok(app.includes('data-act="renew-chain"') && app.includes('重新尝试全链'), '站点卡有「重新尝试全链」按钮')
+  ok(app.includes("act: 'renew-chain'") && app.includes('立即续期'), '续期操作按钮统一为「立即续期」')
   ok(/\/renew-chain`/.test(app), '按钮打 POST /api/providers/:id/renew-chain')
   ok(app.includes('function renewChainSummary') && app.includes('function renewChainStepsLines'), 'web 有续期链结果渲染函数')
   const vm = await import('node:vm')
@@ -357,7 +357,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     vm.createContext(sandbox)
     vm.runInContext(src, sandbox)
     const renewed = sandbox.renewChainSummary({ final: 'renewed', method: 'login', expiresAt: '2026-12-09T00:00:00Z' })
-    ok(renewed.includes('已自动续期到') && renewed.includes('账号登录'), '成功：写「已自动续期到 X（账号登录）」', renewed)
+    ok(renewed.includes('已自动续期到') && renewed.includes('账号密码登录'), '成功：写「已自动续期到 X（账号密码登录）」', renewed)
     const failedChain = sandbox.renewChainSummary({ final: 'failed', steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦：ALTCHA' }] })
     ok(failedChain === '全链失败，卡在：被验证码拦：ALTCHA', '失败：写「全链失败，卡在：<原文>」', failedChain)
     const lines = sandbox.renewChainStepsLines({ steps: [{ name: '账号密码登录', ok: false, error: '被验证码拦' }, { name: 'refresh 刷新', ok: true, error: null }, { name: '生成长期令牌', ok: null, error: '跳过' }] })
@@ -366,19 +366,19 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(sandbox.renewChainSummary(null) === '', '没跑过链就不写这一行')
   }
   // 同样收进详情弹窗：卡片只留「详情」按钮
-  ok(/怎么变绿<\/div><div class="hint" style="color:var\(--accent\)">\$\{esc\(provider\.longTerm\.action\)\}/.test(app),
-    '详情弹窗渲染「怎么变绿」一区（绿站没有 action 就不出这区）')
+  ok(app.includes('lt-tl-k">为什么') && app.includes('lt-tl-k">下一步'),
+    '详情弹窗把「为什么 / 下一步」写进时间线（不再堆诊断区）')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(/\.badge\.ok\s*\{/.test(css) && /\.badge\.warn\s*\{/.test(css) && /\.badge\.manual\s*\{/.test(css), '三档颜色都在：绿(ok)/黄(warn)/橙(manual)')
 }
 
 // ── 站点卡收敛成一行 + 登录按钮不再卡死（2026-12）────────────────────
 {
-  ok(app.includes('class="lt-summary"'), '站点卡长期验证是一行摘要')
+  ok(app.includes('${renewalTile(p)}'), '站点卡用 renewalTile 一行显示自动续期状态')
   ok(app.includes('data-act="open-longterm"'), '摘要行有「详情」按钮（点开看全文）')
   ok(app.includes('function shortText'), '短原因有截断函数（卡片上不换行）')
-  ok(/data-focus="session"/.test(app) && /data-focus="long-token"/.test(app),
-    '详情弹窗五个入口分开给：账号登录 / 导入登录响应 / 长期令牌')
+  ok(html.includes('data-act="toggle-token-import"') && html.includes('id="form-import-session"'),
+    '粘贴令牌导入有独立入口（折叠区默认收起）')
   const cssNow = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(/\.lt-summary \.lt-reason[^{]*\{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/.test(cssNow),
     '短原因溢出用省略号、不换行')
@@ -396,7 +396,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
 
   // 登录按钮：20 秒硬超时（AbortController）+ finally 恢复，失败原因写进 #token-login-error
-  ok(app.includes('LOGIN_REQUEST_TIMEOUT_MS = 20000'), '登录请求有 20 秒硬超时')
+  ok(app.includes('LOGIN_REQUEST_TIMEOUT_MS = 45000'), '登录请求有 45 秒硬超时')
   ok(/timeoutMs: LOGIN_REQUEST_TIMEOUT_MS/.test(app), '登录请求把超时传给 api()')
   ok(app.includes('const controller = timeoutMs > 0 ? new AbortController() : null'), 'api() 用 AbortController 实现超时')
   ok(/submitBtn\.textContent = '登录中…'/.test(app), '提交期间按钮文案换成「登录中…」')
@@ -431,8 +431,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   {
     const start = app.indexOf('function openLongTermModal')
     const modalSrc = app.slice(start, start + 6000)
-    ok(modalSrc.includes('data-act="sync-browser"'), '详情弹窗里有独立「立即同步」入口')
-    ok(modalSrc.includes('立即同步'), '入口文案是「立即同步」')
+    ok(modalSrc.includes('lt-primary-actions') && modalSrc.includes('data-act="${esc(spec.act)}"'), '详情弹窗按 guide 渲染主/次操作按钮')
+    ok(modalSrc.includes('cancel-browser-login'), '主操作是自动登录时附「取消后台登录」')
     ok(app.includes("if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)"), '同步完就地刷新详情弹窗')
     ok(app.includes('/sync-from-browser'), '立即同步直调 sync-from-browser（不等新登录）')
   }
@@ -447,19 +447,20 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(detailsTag && !/\sopen[\s>=]/.test(detailsTag), '令牌导入默认收起（<details> 无 open）')
   ok(app.includes("advanced.open = false"), '每次打开弹窗都把折叠区收回')
   ok(app.includes("advanced.open = true"), '从详情跳「导入/长期令牌」时先展开折叠区（否则跳不过去）')
-  ok(html.includes('已经拿到令牌？'), '折叠区标题说明「需要时再展开」')
+  ok(html.includes('<summary>导入令牌</summary>') && html.includes('粘贴令牌导入'), '折叠区标题是「导入令牌」，另有「粘贴令牌导入」一键按钮')
   // 优先方式里紧跟一个轻量入口，不再占一大块
   const capBlock = html.slice(iLogin, iAdv)
   ok(!/padding:10px 12px;border:1px dashed/.test(capBlock), '验证入口不再是大边框块（一行小字+按钮）')
   // 输入框：2 行、不撑满
   const ta = (/<textarea name="session"[^>]*>/.exec(html) || [''])[0]
   ok(/rows="2"/.test(ta), '令牌输入框 3 行减到 2 行')
-  ok(/max-width:420px/.test(ta), '令牌输入框宽度不撑满（max-width 420）')
+  const cssLogin = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  ok(/\.login-advanced-body textarea \{ width: 100%;/.test(cssLogin), '令牌输入框撑满分区宽度（样式统一管，不再写死 max-width）')
   // 冗长说明收敛
   ok(!html.includes('如何取得登录响应'), '「如何取得登录响应」整段删掉')
   // 底部四个按钮仍在
-  for (const label of ['取消', '测试续期', '登录并启用续期']) {
-    ok(capBlock.includes(label), `底部按钮还在：${label}`)
+  for (const label of ['登录并保存', '自动登录', '取消后台登录', '用浏览器手动登录', '粘贴令牌导入']) {
+    ok(capBlock.includes(label), `新面板按钮还在：${label}`)
   }
   ok(app.includes("if (providerId) await runCaptureLogin(providerId, actionButton)") || app.includes('runCaptureLogin('), '验证入口仍走 capture-login')
 }
@@ -496,7 +497,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 // ── 自动登录（后台浏览器）按钮（2026-12）────────────────────────────────
 {
   ok(html.includes('data-act="browser-login"'), '令牌弹窗有「自动登录（后台浏览器）」按钮')
-  ok(html.includes('自动登录（后台浏览器）'), '按钮文案就是用户看到的名字')
+  ok(html.includes('>自动登录</button>'), '按钮文案就是用户看到的名字（自动登录）')
   ok(app.includes("action === 'browser-login'"), '按钮有处理器')
   ok(app.includes('/browser-login`'), 'POST 打到 /api/providers/:id/browser-login')
   ok(app.includes('BROWSER_LOGIN_TIMEOUT_MS = 120000'), '请求超时给 120 秒（Turnstile 实测 13.7s 起）')
@@ -738,7 +739,7 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 
   // ② 所有结束路径都收尾：finally 里 endLongRun + 恢复按钮，且余额等待在 try 内
   ok(/\} finally \{[\s\S]{0,160}endLongRun\('browser-login', run\)/.test(fnSrc), 'finally 里一定 endLongRun（异常/超时也跑到）')
-  ok(/\} finally \{[\s\S]{0,400}button\.disabled = false[\s\S]{0,200}button\.textContent = originalLabel/.test(fnSrc),
+  ok(/\} finally \{[\s\S]{0,400}button\.disabled = false[\s\S]{0,200}button\.(?:textContent|innerHTML) = originalLabel/.test(fnSrc),
     'finally 里恢复按钮文字与可用状态（不会永远停在「登录中」）')
   const iFinally = fnSrc.indexOf('} finally {')
   ok(iWait > 0 && iFinally > iWait, '余额同步在 try 里，所以它的超时/报错同样会走到 finally 收尾')
@@ -800,9 +801,9 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // ① 收工是单一函数，两条成功路径都调它（轮询那条曾漏掉关框）
   ok(app.includes('function finishLoginSuccess(providerId, expiresText) {'), '有统一收工函数 finishLoginSuccess')
   const finSrc = app.slice(app.indexOf('function finishLoginSuccess('), app.indexOf('function finishLoginSuccess(') + 400)
-  ok(finSrc.includes('render()') && finSrc.includes('closeLoginModalOnSuccess()') && finSrc.includes('登录成功，令牌已更新'),
-    '收工函数内含 render → 关框 → toast 三件事')
-  const iFinRender = finSrc.indexOf('render()')
+  ok(finSrc.includes('renderKeepScroll()') && finSrc.includes('closeLoginModalOnSuccess()') && finSrc.includes('登录成功，令牌已更新'),
+    '收工函数内含 重绘(保滚动) → 关框 → toast 三件事')
+  const iFinRender = finSrc.indexOf('renderKeepScroll()')
   const iFinClose = finSrc.indexOf('closeLoginModalOnSuccess()')
   const iFinToast = finSrc.indexOf('登录成功，令牌已更新')
   ok(iFinRender >= 0 && iFinRender < iFinClose && iFinClose < iFinToast, '收工顺序：先 render 再关框再提示')
@@ -1244,6 +1245,18 @@ console.log('\n[批量建 Key] 站点定价页按分组多选，只创建所选�
   ok(!/catalog-pick-chip[^`]*disabled/.test(app), '分组胶囊保留浏览能力，不输出 disabled')
   const cssBulk = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(cssBulk.includes('.catalog-pick-chip.is-key-picked'), '勾选态有独立样式')
+}
+
+console.log('\n[自动登录回归] 手动选验证码 + 已有登录态入口都要在新面板上可用')
+{
+  ok(html.includes('id="captcha-kind-select"'), '验证码类型下拉仍在登录弹窗里（标一次就不再探测）')
+  ok(html.includes('id="captcha-kind-hint"'), '验证码类型有可见反馈节点（保存成功/失败能看到）')
+  ok(app.includes("if (hint) hint.textContent = info.note || ''"), '刷新提示时回填当前验证码类型说明')
+  ok(app.includes("api('PATCH', `/api/providers/${providerId}`, { captchaKind: next || null })"), '下拉变更会持久化 captchaKind（空值恢复自动探测）')
+  ok(app.includes('后台登录不再探测'), '保存成功提示明确「后台登录不再探测」')
+  ok(html.includes('data-act="capture-login"') && html.includes('data-act="cancel-capture-login"'), '手动完成验证并自动取令牌的入口与取消按钮都在')
+  ok(app.includes("if (action === 'capture-login')"), '手动验证入口有处理器（复用已有登录态/等新令牌）')
+  ok(app.includes('reason === \'already-valid\'') && app.includes('浏览器登录态已是最新'), '已有有效登录态直接提示「已是最新」，不再重复登录')
 }
 
 if (failed) {

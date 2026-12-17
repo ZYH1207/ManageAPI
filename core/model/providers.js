@@ -1544,6 +1544,7 @@ export function jwtExpiresAt(token) {
 export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
   if (!refreshToken) throw new Error('没有可用的刷新令牌')
   const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
+  if (!origin) throw new Error('站点地址未填写或格式不正确，无法自动续期')
   const payload = await requestJson(`${origin}/api/v1/auth/refresh`, {
     method: 'POST', timeoutMs,
     headers: browserLikeHeaders(origin, browserHeaders),
@@ -1598,6 +1599,7 @@ export async function loginProvider({ baseUrl, kind, user, password, timeoutMs =
     try {
       if (flavor === 'sub2api') {
         const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
+        if (!origin) throw new Error('站点地址未填写或格式不正确，无法登录')
         const payload = await requestJson(`${origin}/api/v1/auth/login`, {
           method: 'POST',
           timeoutMs,

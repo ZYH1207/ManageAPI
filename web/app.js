@@ -523,14 +523,48 @@ function tokenExpiryInfo(p) {
 }
 
 /** 上次续期：时间 + 方式 + 成功/失败；失败时错误原文整行显示 */
+function renewMethodText(method) {
+  if (method === 'refresh') return '自动刷新'
+  if (method === 'login') return '账号登录'
+  if (method === 'session-import') return '导入登录信息'
+  if (method === 'official') return '长期令牌'
+  if (method === 'browser-sync') return '浏览器登录状态'
+  return method || '续期'
+}
+
 function tokenLastRenewText(p) {
-  const bits = []
-  if (p?.tokenRenewedAt) {
-    const method = p.tokenRenewMethod === 'refresh' ? '刷新' : p.tokenRenewMethod === 'login' ? '账号重登' : p.tokenRenewMethod === 'session-import' ? '导入会话' : p.tokenRenewMethod === 'official' ? '官方长期令牌' : (p.tokenRenewMethod || '续期')
-    bits.push(`上次续期 ${fmtDateTime(p.tokenRenewedAt)} · ${method} · 成功`)
-  }
-  if (p?.tokenRenewError) bits.push(`最近失败：${p.tokenRenewError}`)
-  return bits.join('；')
+  if (!p?.tokenRenewedAt) return ''
+  return `上次续期 ${fmtDateTime(p.tokenRenewedAt)} · ${renewMethodText(p.tokenRenewMethod)} · 成功`
+}
+
+/**
+ * 本线暂未接入出站代理设置：连接层错误原样显示，不提示不存在的代理栏。
+ */
+function withProxyHint(message) {
+  return String(message || '')
+}
+
+/** 把站点返回的技术错误翻成一句人话；认不出的错误只截断显示。 */
+function friendlyRenewError(message) {
+  const text = String(message || '').trim()
+  if (!text) return ''
+  if (/冷却中/.test(text)) return ''
+  if (/REFRESH_TOKEN_INVALID|invalid.?refresh|invalid_grant/i.test(text)) return '刷新令牌已失效，需要重新登录一次。'
+  if (/ERR_INVALID_URL|站点地址未填写/i.test(text)) return '站点地址没填好，无法连接站点。'
+  if (/HTTP 40[13]/.test(text)) return '站点拒绝了登录令牌（HTTP 401/403），需要重新登录。'
+  if (/captcha|turnstile|人机验证|验证码/i.test(text)) return '站点登录需要人机验证。'
+  return withProxyHint(text.length > 120 ? `${text.slice(0, 120)}…` : text)
+}
+
+/** 距离到期还有多久：让「12-17 11:27」这种绝对时间一眼能判断急不急。 */
+function timeLeftText(iso) {
+  const ms = Date.parse(iso) - Date.now()
+  if (!Number.isFinite(ms)) return ''
+  if (ms <= 0) return '已过期'
+  // 不足 1 小时按分钟，1 天内按小时，超过 1 天按天
+  if (ms < 3600_000) return `${Math.max(1, Math.ceil(ms / 60_000))} 分钟后`
+  if (ms < 86_400_000) return `${Math.max(1, Math.floor(ms / 3_600_000))} 小时后`
+  return `${Math.max(1, Math.round(ms / 86_400_000))} 天后`
 }
 
 /**
@@ -561,11 +595,10 @@ function longTermBadge(p) {
   const rootCause = lt.rootCause || null
   const note = lt.note || ''
   // 颜色即结论：绿=完全自动、蓝=后台静默登录、黄=需人工辅助、橙=需手动（红留给「已失效」，不混用）
-  if (tier === 'silent') return { label: hasTier4 ? '完全自动' : '长期自动', cls: 'ok', tier, reason, rootCause: null, note }
-  // 后台自动重登同样不需要人工：统一标「完全自动」，具体靠 refresh 还是重登在详情里说明
-  if (tier === 'background') return { label: '完全自动', cls: 'ok', tier, reason, rootCause, note }
-  if (tier === 'assisted') return { label: hasTier4 ? '需人工辅助' : '半自动', cls: 'warn', tier, reason, rootCause, note }
-  return { label: '需手动', cls: 'manual', tier, reason, rootCause, note }
+  if (tier === 'silent') return { label: hasTier4 ? '已开启自动续期' : '长期自动', cls: 'ok', tier, reason, rootCause: null, note }
+  if (tier === 'background') return { label: '已开启自动续期', cls: 'ok', tier, reason, rootCause, note }
+  if (tier === 'assisted') return { label: hasTier4 ? '自动续期（可能要验证码）' : '半自动', cls: 'warn', tier, reason, rootCause, note }
+  return { label: '未开启自动续期', cls: 'manual', tier, reason, rootCause, note }
 }
 
 /**
@@ -601,8 +634,8 @@ function longTermEvidenceText(probe) {
  * 成功就说「已自动续期到 X」，失败就说「卡在哪一步、原文是什么」——不写「失败了」。
  */
 function renewMethodLabel(method) {
-  if (method === 'login') return '账号登录'
-  if (method === 'refresh') return 'refresh 刷新'
+  if (method === 'login') return '账号密码登录'
+  if (method === 'refresh') return '刷新令牌'
   if (method === 'browser') return '浏览器登录态'
   if (method === 'long-lived') return '长期令牌'
   return method || '续期'
@@ -614,16 +647,23 @@ function renewChainSummary(chain) {
     return chain.expiresAt ? `已自动续期到 ${fmtDateTime(chain.expiresAt)}（${renewMethodLabel(chain.method)}）` : `已续期（${renewMethodLabel(chain.method)}）`
   }
   const failed = (chain.steps || []).filter((s) => s.ok === false && s.error)
-  const blocker = failed.length ? failed[failed.length - 1].error : (chain.error || '没有拿到新令牌')
+  const blocker = chain.error || (failed.length ? failed[failed.length - 1].error : '没有拿到新令牌')
+  if (/冷却中/.test(String(blocker))) return '续期冷却中（10 分钟内已试过），稍后再试'
   return `全链失败，卡在：${blocker}`
 }
 
 /** 每步一行：✓/✗ + 步骤名 + 失败原文（没跑的步骤不显示，免得太长） */
 function renewChainStepsLines(chain) {
   if (!chain || !Array.isArray(chain.steps)) return []
+  const rename = { 'refresh 刷新': '刷新令牌', '重读浏览器登录态': '读取浏览器登录态', '只读校验': '验证令牌可用' }
   return chain.steps
     .filter((s) => s && (s.ok !== null || s.error))
-    .map((s) => `${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.name}${s.error ? `：${s.error}` : ''}`)
+    .map((s) => {
+      const skipped = s.ok === false && /未执行|未使用/.test(s.error || '')
+      const mark = s.ok === true ? '✓' : skipped || s.ok === null ? '·' : '✗'
+      const error = String(s.error || '').replace('未执行（refresh 已成功）', '未使用（刷新令牌已成功）')
+      return `${mark} ${rename[s.name] || s.name}${error ? `：${error}` : ''}`
+    })
 }
 
 /**
@@ -676,18 +716,46 @@ function hmText(iso) {
 }
 
 /** 站点登录态状态灯（卡片上站点名左边的小圆点）：
- *  绿=账号密码登录有效；黄=有令牌但不是可用登录态（手填的 / 登录令牌已失效）；
- *  红=什么都没有——余额、公告、分组识别这些登录态功能全是哑的 */
+ *  与续期弹窗同一套结论（renewalGuide）：绿=可持久、黄=待持久/不能持久、红=续期失败或没登录 */
 function loginLightDot(p) {
-  const dot = (cls, title) => `<span class="dot login-dot ${cls}" title="${esc(title)}"></span>`
-  if (!p.hasAdminToken) return dot('red', t('未填站点令牌：余额、公告、分组识别、用量核对都不可用'))
-  if (p.adminTokenSource === 'login' && p.tokenStatus !== 'invalid') {
-    return dot('green', t('登录态有效：账号密码登录的令牌，过期会自动续期'))
+  const guide = renewalGuide(p)
+  const cls = guide.tone === 'ok' ? 'green' : guide.tone === 'warn' ? 'yellow' : guide.tone === 'bad' ? 'red' : ''
+  const tip = guide.why ? `${guide.title}：${guide.why}` : guide.title
+  return `<span class="dot login-dot ${cls}" title="${esc(tip)}"></span>`
+}
+
+/** 卡片上的续期格：与续期弹窗同一套状态口径，只留结论、剩余时间和一个按钮。 */
+function renewalTile(p) {
+  const guide = renewalGuide(p)
+  const title = guide.why ? `${guide.title}：${guide.why}` : guide.title
+  if (!p.hasAdminToken) {
+    return `<span class="k" title="${esc(title)}">${t('自动续期')}</span>
+            <b style="flex-wrap:wrap;gap:4px">
+              <span class="badge">${t('未登录')}</span>
+            </b>
+            <span style="display:flex;gap:4px;flex-wrap:wrap">
+              <button class="ghost tiny" data-act="open-login" data-provider="${esc(p.id)}" title="${esc(t('登录站点账号'))}">${t('登录')}</button>
+            </span>`
   }
-  if (p.tokenStatus === 'invalid') {
-    return dot('yellow', t('令牌已失效：余额、公告、分组识别暂时不可用，请重新登录或填入新令牌'))
-  }
-  return dot('yellow', t('已填站点令牌（非登录态）：功能可用，但不会自动续期'))
+  const cls = guide.tone === 'ok' ? 'ok' : guide.tone === 'warn' ? 'warn' : guide.tone === 'bad' ? 'danger' : ''
+  // 与续期弹窗同一个结论，只是缩短到卡片放得下
+  const label = guide.title === '可持久续期' ? t('可持久')
+    : guide.title === '待持久' ? t('待持久')
+      : guide.title === '不能持久续期' ? t('不能持久')
+        : guide.title === '续期已失败' ? t('续期失败')
+          : guide.title === '还没开启自动续期' ? t('未开启')
+            : guide.title
+  const left = p.tokenStatus === 'invalid' ? '' : timeLeftText(p.adminTokenExpiresAt)
+  const leftText = left === '已过期' ? t('已过期') : left ? `${left}${t('到期')}` : ''
+  const exactTip = p.adminTokenExpiresAt ? `${fmtDateTime(p.adminTokenExpiresAt)} ${t('到期')}${left ? `（${left}）` : ''}` : ''
+  return `<span class="k" title="${esc(title)}">${t('自动续期')}</span>
+            <b style="flex-wrap:wrap;gap:4px">
+              <span class="badge ${cls}" title="${esc(title)}">${esc(label)}</span>
+              ${leftText ? `<span class="of" title="${esc(exactTip)}">${esc(leftText)}</span>` : ''}
+            </b>
+            <span style="display:flex;gap:4px;flex-wrap:wrap">
+              <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="${esc(t('自动续期状态、到期时间与续期操作'))}">${t('续期')}</button>
+            </span>`
 }
 
 /** 余额状态徽章：档位全站统一——探底（≤0.01）红「余额不足」且整站离场、
@@ -880,7 +948,7 @@ function currencyCell(offer, width = 96) {
 let toastTimer = null
 function toast(message, isError = false) {
   const el = $('#toast')
-  el.textContent = message
+  el.textContent = isError ? withProxyHint(message) : message
   el.className = `toast${isError ? ' error' : ''}`
   el.hidden = false
   translateDom(el)
@@ -990,13 +1058,13 @@ async function copyWithFeedback(text, okMessage, boxTitle = '手动复制') {
   return false
 }
 
-/** 账号登录的硬超时：站点挂住时按钮不能永远转圈，20 秒就放弃并说明原因 */
-const LOGIN_REQUEST_TIMEOUT_MS = 20000
+/** 账号登录的硬超时：站点挂住时按钮不能永远转圈，45 秒就放弃并说明原因 */
+const LOGIN_REQUEST_TIMEOUT_MS = 45000
 /** 「打开站点完成验证并自动导入」：每 2 秒读一次是否已经抓到新令牌，最多等 3 分钟 */
 const CAPTURE_POLL_MS = 2000
 const CAPTURE_MAX_WAIT_MS = 180000
 /** 触发这一次捕获的超时：后端只是「开浏览器 + 开始盯」，不该慢；慢了也照样继续轮询 */
-const CAPTURE_START_TIMEOUT_MS = 15000
+const CAPTURE_START_TIMEOUT_MS = 30000
 /** 后台浏览器登录：真实 Chrome 要起来 + 等 Turnstile 出 token（实测 13.7s 起），给足 2 分钟 */
 const BROWSER_LOGIN_TIMEOUT_MS = 120000
 
@@ -1024,7 +1092,7 @@ async function api(method, path, body, extraHeaders = null, options = null) {
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
-      const error = new Error(data.error || `请求失败（${res.status}）`)
+      const error = new Error(withProxyHint(data.error || `请求失败（${res.status}）`))
       // 把响应体挂上去：调用方要判断 needConfirm 之类的结构化错误
       error.status = res.status
       error.data = data
@@ -2152,6 +2220,14 @@ function render() {
   translateDom(document.body)
 }
 
+/** 只刷新数据时用：保住页面滚动位置，避免看起来像整页重新加载 */
+function renderKeepScroll() {
+  const scroller = $('.content')
+  const top = scroller ? scroller.scrollTop : 0
+  render()
+  if (scroller) scroller.scrollTop = top
+}
+
 // --------------------------------------------------------------- 概览视图
 
 /** 看板结论句里的模型下拉是否展开。放模块级：15 秒轮询会重绘看板，状态得活过重绘 */
@@ -2663,7 +2739,7 @@ function overviewCaptureRow() {
       <span class="name">采集失败</span>
       <span class="desc">${names.length} 个站点 · ${agoText(failed[0].at)}</span>
       <span class="grow"></span>
-      <span class="desc">${esc(who)}${names.length > 3 ? ` 等 ${names.length} 个` : ''}：${esc(failed[0].error || '读不到余额/账单')}</span>
+      <span class="desc">${esc(who)}${names.length > 3 ? ` 等 ${names.length} 个` : ''}：${esc(withProxyHint(failed[0].error || '读不到余额/账单'))}</span>
     </div>`
 }
 
@@ -3748,35 +3824,14 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         </div>
 
         ${(() => {
-          const expiry = tokenExpiryInfo(p)
-          const badge = longTermBadge(p)
-          // 卡片只放一行结论：根因全文、怎么变绿、续期链每步、错误原文全收进详情弹窗
-          // 已人工标注验证码类型的站，把标注并进 title（卡片仍只有一行摘要，不新增行）
+          // 卡片只放结论：自动续期这一格与续期弹窗同一套状态口径，细节点「续期」弹窗
+          // 已人工标注验证码类型的站，把标注并进 title
           const captchaMark = p.captchaKind ? `已标注验证码类型：${captchaKindInfo(p.captchaKind).label}` : ''
-          const reasonFull = [badge.reason, longTermRootCauseText(p), p.longTerm?.action, badge.note, captchaMark].filter(Boolean).join(' / ')
+          const guide = renewalGuide(p)
+          const tileTitle = [guide.title, guide.why, captchaMark].filter(Boolean).join(' / ')
           return `<div class="prov-tiles">
-          <div class="lt-wide" title="${esc(t('「令牌」是站点后台的登录凭证，一次填好整站通用，用来读余额、公告和分组；长期验证这一行是结论，细节点「详情」'))}">
-            <span class="k lt-head">${t('长期验证')}${
-              expiry.when
-                ? `<span class="lt-when-inline" title="${esc(t('站点后台令牌到期时间'))}">${esc(expiry.when)}${expiry.state === 'expiring' || expiry.state === 'expired' ? ` · ${esc(expiry.label)}` : ''}</span>`
-                : `<span class="lt-when-inline">${esc(expiry.label)}</span>`
-            }</span>
-            <b class="lt-summary">
-              <span class="badge ${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? 'danger' : 'ok') : ''}" title="${esc(p.hasAdminToken ? (p.tokenStatus === 'invalid' ? t('令牌已失效：在「详情」里重新登录或更换令牌') : t('令牌已填写')) : t('还没填站点令牌'))}">${p.hasAdminToken ? (p.tokenStatus === 'invalid' ? '已失效' : '已填') : '未填'}</span>
-              <span class="badge ${badge.cls}" title="${esc(
-                badge.tier === 'silent'
-                  ? t('完全自动：有可用的 refresh 令牌，到期后台自动续期，无需操作')
-                  : badge.tier === 'background'
-                    ? t('完全自动：没有可用 refresh，但到期后台会用保存的账号密码自动重登一次，同样无需你操作')
-                    : badge.tier === 'assisted'
-                      ? t('需人工辅助：部分续期步骤要人工确认')
-                      : t('需手动：登录需要人过验证码，到期后手动重登一次'),
-              )}">${esc(badge.label)}</span>
-              <button class="ghost tiny" data-act="set-admin-token" data-provider="${esc(p.id)}" title="${esc(p.adminTokenTail ? `${t('令牌尾号')} …${p.adminTokenTail}` : t('未填站点令牌'))}">${p.hasAdminToken ? '更换' : '填写'}</button>
-              <button class="ghost tiny" data-act="test-renew" data-provider="${esc(p.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
-              <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="根因、怎么变绿、续期链每步结果、账号登录与导入都在这里">详情</button>
-              <button class="ghost tiny" data-act="sync-browser" data-provider="${esc(p.id)}" title="${esc(`${browserSyncText(p)}　—　让网关读取本机 Chrome 的 Local Storage，把该站登录态静默导入（只读，不外发）`)}">立即同步</button>
-            </b>
+          <div class="lt-wide" title="${esc(tileTitle)}">
+            ${renewalTile(p)}
           </div>
         </div>`
         })()}
@@ -3790,7 +3845,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         </div>
 
         <div class="prov-actions">
-          <button data-act="open-login" title="获取官方长期管理令牌、导入后台令牌，或用账号登录启用自动续期">${icon('key')}长期令牌 / 续期</button>
+          <button data-act="open-login" title="登录站点账号 / 导入令牌">${icon('key')}登录</button>
           <button data-act="prov-sync-all" title="模型、分组、价格、密钥，一键同步">${icon('refresh')}一键同步</button>
           <button data-act="prov-panel" data-panel="keys">${icon('key')}密钥</button>
           <button data-act="open-rate-check" data-provider="${esc(p.id)}" title="核对每个分组：站点公布的倍率 vs 你实际应用的倍率，是否一致、各有多少模型">${icon('columns')}倍率核对</button>
@@ -4173,6 +4228,222 @@ async function saveModelOverride(modelId, entry, { clear = false } = {}) {
  * 状态摘要、根因全文、怎么变绿、续期链每步结果（可折叠）、以及全部操作入口。
  * 卡片只留结论，排障时才点进来，两者不再同时刷屏。
  */
+/**
+ * 续期弹窗的说明模型：
+ *   - title/desc/why：现在是什么状态、为什么
+ *   - now：你现在要做什么
+ *   - before：到期前系统会做什么（为了什么）
+ *   - fail：如果没续上，你要做什么
+ */
+function renewalGuide(p) {
+  const tier = longTermTier(p)
+  const expiry = tokenExpiryInfo(p)
+  const hasToken = Boolean(p && p.hasAdminToken)
+  const longLived = Boolean(p && p.adminTokenSource === 'long-lived' && p.tokenStatus !== 'invalid')
+  const captchaKind = String((p && p.captchaKind) || '')
+  const hardCaptcha = ['image', 'slider', 'altcha'].includes(captchaKind)
+  const turnstile = captchaKind === 'turnstile'
+  const captcha = Boolean(p && p.autoLogin && p.autoLogin.captchaBlocked) || hardCaptcha
+  const hasLogin = Boolean(p && p.hasLoginCred)
+  const hasRefresh = Boolean(p && p.hasRefreshToken)
+  const browserLoginOk = Boolean(p && p.browserLogin && p.browserLogin.phase === 'captured')
+  const rootCode = p && p.longTerm && p.longTerm.rootCause ? p.longTerm.rootCause.code : ''
+  const relogin = hasLogin && turnstile && browserLoginOk
+    ? '浏览器自动登录（过 Turnstile）'
+    : hasLogin && !hardCaptcha
+      ? '账号密码登录'
+      : null
+
+  if (!hasToken) {
+    return {
+      tone: 'idle',
+      title: '还没登录',
+      why: '还没有这个站点的登录凭据，因此无法续期。',
+      now: '点「登录」，用账号密码登录一次。',
+      before: '登录后系统会保存令牌，到期前会自动续期。',
+      fail: '没有可用的登录凭据时才需要你重新登录。',
+      primary: { act: 'open-login', label: '登录' },
+      secondary: null,
+    }
+  }
+  if (longLived) {
+    return {
+      tone: 'ok',
+      title: '可持久续期',
+      why: '使用的是官方长期令牌，没有过期时间。',
+      now: '不用操作，已是最佳状态。',
+      before: '没有到期时间，不需要续期。',
+      fail: '站点撤销令牌后，需要重新登录一次。',
+      primary: null,
+      secondary: { act: 'open-login', label: '登录 / 更换凭据' },
+    }
+  }
+  const refreshFailed = Boolean(p && p.sessionDead)
+    || (p && p.tokenStatus === 'invalid')
+    || /invalid.?refresh|invalid_grant|HTTP 401|HTTP 403/i.test(String((p && p.tokenRenewError) || ''))
+  if (refreshFailed) {
+    const needsCaptcha = captcha || turnstile
+    if (hasLogin && turnstile) {
+      return {
+        tone: 'warn',
+        title: '待持久',
+        why: expiry.when
+          ? `刷新令牌已失效（站点拒绝），但当前登录还能用到 ${expiry.when}；站点登录有 Turnstile，可用浏览器自动登录重新登录。`
+          : '刷新令牌已失效（站点拒绝）；站点登录有 Turnstile，可用浏览器自动登录重新登录。',
+        now: '点「自动登录」让程序在浏览器里过验证并重新登录，恢复后即可继续自动续期。',
+        before: '登录成功后会拿到新的刷新令牌，之后到期前会自动续期。',
+        fail: '自动登录过不去时，点「手动登录」自己过一次验证。',
+        primary: { act: 'browser-login', label: '自动登录' },
+        secondary: { act: 'open-login', label: '手动登录' },
+      }
+    }
+    return {
+      tone: 'bad',
+      title: '续期已失败',
+      why: needsCaptcha
+        ? `刷新令牌已失效，站点登录又需要人机验证，程序不能自动重登${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`
+        : hasLogin
+          ? `刷新令牌已失效，账号密码自动登录也没成功${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`
+          : `刷新令牌已失效，且没有保存账号密码可以自动重登${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`,
+      now: '点「登录」重新登录一次。',
+      before: '登录成功后，到期前会自动续期。',
+      fail: needsCaptcha ? '重新登录时需要你过一次验证码。' : '登录失败时按页面提示核对账号密码。',
+      primary: { act: 'open-login', label: needsCaptcha ? '登录（过验证）' : '登录 / 更换凭据' },
+      secondary: { act: 'renew-chain', label: '立即续期' },
+    }
+  }
+  if (tier === 'silent' || tier === 'background') {
+    if (!hasLogin && hasRefresh) {
+      return {
+        tone: 'warn',
+        title: '待持久',
+        why: '只保存了刷新令牌，没有保存账号密码；保存账号密码后可升级为可持久续期。',
+        now: '点「登录 / 更换凭据」保存账号密码，升级为可持久续期（不点也不影响当前自动续期）。',
+        before: '到期前会自动用刷新令牌换新，延长登录有效期。',
+        fail: '刷新令牌失效后，点「登录 / 更换凭据」重新登录一次。',
+        primary: { act: 'open-login', label: '登录 / 更换凭据' },
+        secondary: { act: 'renew-chain', label: '立即续期' },
+      }
+    }
+    const steps = []
+    if (hasRefresh) steps.push('刷新令牌')
+    if (relogin) steps.push(relogin)
+    const before = steps.length
+      ? `到期前会依次自动：${steps.join(' → ')}，不用你操作。`
+      : '到期前会自动续期，不用你操作。'
+    const why = hasLogin && turnstile
+      ? '已保存账号密码，站点登录的 Turnstile 可交给浏览器自动通过。'
+      : hasLogin && !captcha
+        ? '已保存账号密码，且站点登录不需要验证码，到期前能自动重新登录。'
+        : hasRefresh
+          ? '已保存刷新令牌，到期前会自动换新。'
+          : '已有可自动续期的登录凭据。'
+    return {
+      tone: 'ok',
+      title: '可持久续期',
+      why,
+      now: '不用操作，已是最佳状态。',
+      before,
+      fail: '正常情况下不需要你处理。',
+      primary: { act: 'renew-chain', label: '立即续期' },
+      secondary: { act: 'open-login', label: '登录 / 更换凭据' },
+    }
+  }
+  if (tier === 'assisted') {
+    if (hasLogin && hardCaptcha) {
+      return {
+        tone: 'warn',
+        title: '不能持久续期',
+        why: '站点登录必须人工过验证码，程序无法自动重登；刷新令牌有效期间会自动续期。',
+        now: '不用操作，当前已是这个站能做到的最佳状态。',
+        before: '到期前会自动用刷新令牌续期。',
+        fail: '刷新令牌失效后，点「登录（过验证码）」手动过一次验证码。',
+        primary: { act: 'renew-chain', label: '立即续期' },
+        secondary: { act: 'open-login', label: '登录（过验证码）' },
+      }
+    }
+    if (hasLogin && turnstile) {
+      return {
+        tone: 'warn',
+        title: '待持久',
+        why: '站点登录有 Turnstile；已保存账号密码，但还没实测跑通自动登录。跑通后即可升级为可持久续期。',
+        now: '点「立即续期」验证一次，跑通后即可自动续期。',
+        before: '验证通过后，到期前会自动续期；届时也可用浏览器自动登录过 Turnstile。',
+        fail: '验证不通过时，点「登录 / 更换凭据」重新登录一次。',
+        primary: { act: 'renew-chain', label: '立即续期' },
+        secondary: { act: 'open-login', label: '登录 / 更换凭据' },
+      }
+    }
+    if (hasLogin) {
+      return {
+        tone: 'warn',
+        title: '待持久',
+        why: '已保存账号密码，但还没实测跑通自动续期。跑通后即可升级为可持久续期。',
+        now: '点「立即续期」验证一次，跑通后即可自动续期。',
+        before: '验证通过后，到期前会自动续期。',
+        fail: '验证不通过时，点「登录 / 更换凭据」重新登录一次。',
+        primary: { act: 'renew-chain', label: '立即续期' },
+        secondary: { act: 'open-login', label: '登录 / 更换凭据' },
+      }
+    }
+    if (rootCode === 'browser-session-only') {
+      return {
+        tone: 'warn',
+        title: '待持久',
+        why: '只有浏览器里的登录状态，没有保存账号密码；保存账号密码后可升级为可持久续期。',
+        now: '点「登录 / 更换凭据」保存账号密码，升级为可持久续期。',
+        before: '到期前会自动读取浏览器里的登录状态续期。',
+        fail: '浏览器登录失效后，点「登录 / 更换凭据」重新登录一次。',
+        primary: { act: 'open-login', label: '登录 / 更换凭据' },
+        secondary: { act: 'renew-chain', label: '立即续期' },
+      }
+    }
+    return {
+      tone: 'warn',
+      title: '待持久',
+      why: rootCode === 'short-refresh' || hasRefresh
+        ? '只保存了刷新令牌，没有保存账号密码；刷新令牌失效后需要重新登录。保存账号密码后可升级为可持久续期。'
+        : '只有临时续期凭据，失效后需要重新登录。保存账号密码后可升级为可持久续期。',
+      now: '点「登录 / 更换凭据」保存账号密码，升级为可持久续期。',
+      before: '到期前会自动用已保存的续期凭据续期。',
+      fail: '失效后，点「登录 / 更换凭据」重新登录一次。',
+      primary: { act: 'open-login', label: '登录 / 更换凭据' },
+      secondary: { act: 'renew-chain', label: '立即续期' },
+    }
+  }
+  if (hasLogin && turnstile) {
+    return {
+      tone: 'bad',
+      title: '续期已失败',
+      why: '续期暂时没成功；站点登录有 Turnstile，可用浏览器自动登录过验证。',
+      now: '点「自动登录」过验证并重新登录一次。',
+      before: '登录成功后，到期前会自动续期。',
+      fail: '自动登录过不去时，点「手动登录」自己过一次验证。',
+      primary: { act: 'browser-login', label: '自动登录' },
+      secondary: { act: 'open-login', label: '手动登录' },
+    }
+  }
+  const why = captcha
+    ? '站点登录需要人工验证码，程序无法自动重登。'
+    : hasLogin
+      ? '保存了账号密码，但登录换不到新令牌（账号可能失效或被站点拒绝）。'
+      : hasRefresh
+        ? '刷新令牌已失效，且没有保存账号密码可以自动重登。'
+        : '没有保存账号密码或刷新令牌，过期后只能手动登录。'
+  return {
+    tone: 'bad',
+    title: '还没开启自动续期',
+    why,
+    now: hasLogin || hasRefresh ? '点「立即续期」试一次。' : '点「登录 / 更换凭据」填写账号密码并登录。',
+    before: '续期跑通后，到期前会自动续上，不用你操作。',
+    fail: hasLogin || hasRefresh ? '还是不行就点「登录 / 更换凭据」重新登录一次。' : '登录后就能开启自动续期。',
+    primary: hasLogin || hasRefresh
+      ? { act: 'renew-chain', label: '立即续期' }
+      : { act: 'open-login', label: '登录 / 更换凭据' },
+    secondary: hasLogin || hasRefresh ? { act: 'open-login', label: '登录 / 更换凭据' } : null,
+  }
+}
+
 function openLongTermModal(providerId) {
   const modal = $('#longterm-modal')
   if (!modal) return
@@ -4180,96 +4451,50 @@ function openLongTermModal(providerId) {
   if (!provider) return
   modal.dataset.provider = providerId
   const title = $('#longterm-modal-title')
-  if (title) title.textContent = `${provider.name || '站点'} · 长期令牌 / 续期`
-  const badge = longTermBadge(provider)
+  if (title) title.textContent = `${provider.name || '站点'} · 续期`
   const expiry = tokenExpiryInfo(provider)
-  const lastRenew = tokenLastRenewText(provider)
-  const kind = tokenRenewalKind(provider)
-  const mode = kind === 'long' ? '官方长期令牌（可由站点撤销）'
-    : kind === 'refresh' ? '官方刷新令牌自动续期'
-      : kind === 'login' ? '账号自动重登续期'
-        : kind === 'manual' ? '手动令牌（无法自动续期）' : '尚未配置'
-  const chain = provider.renewChain
-  const steps = renewChainStepsLines(chain)
-  const stepOk = steps.filter((line) => line.startsWith('✓')).length
-  const rootCause = longTermRootCauseText(provider)
-  const evidence = longTermEvidenceText(provider.longTermProbe)
+  const lastRenew = tokenLastRenewText(provider).replace(/^上次续期\s*/, '')
+  const guide = renewalGuide(provider)
   const body = $('#longterm-modal-body')
   if (!body) return
-  // 「完全自动」到底要做到哪一步：四步全绿才叫完全自动；缺哪一步就断在哪一步
-  const captchaHard = ['image', 'slider', 'altcha'].includes(String(provider.captchaKind || ''))
-  const probeOk = provider.longTermProbe?.evidence?.refresh === 'ok'
-  const chainRefreshOk = Array.isArray(chain?.steps) && chain.steps.some((step) => /refresh/.test(step.name || '') && step.ok)
-  const tokenOk = provider.tokenStatus !== 'invalid'
-  const credOk = Boolean(provider.hasLoginCred || provider.hasRefreshToken)
-  const autoSteps = [
-    {
-      ok: credOk,
-      label: '账号密码或 refresh 凭据已保存',
-      fail: '本地没有存账号密码/refresh——过期后后台没有东西可用来重登',
-    },
-    {
-      ok: !captchaHard,
-      label: '登录不需要人工过验证码',
-      fail: `站点登录需要人过验证码（${captchaKindInfo(provider.captchaKind).label}），后台无法自动完成`,
-    },
-    {
-      ok: Boolean(probeOk || chainRefreshOk || (credOk && !captchaHard)),
-      label: '到期能自动续：refresh 可用，或账号密码可自动重登（二选一即可）',
-      fail: 'refresh 不可用，也没有可自动完成的后台登录路径',
-    },
-    {
-      ok: tokenOk,
-      label: '当前令牌有效',
-      fail: '令牌已失效：先登录/更换令牌，续期链才有东西可续',
-    },
-  ]
-  const firstFail = autoSteps.findIndex((step) => !step.ok)
+  const bodyTop = body.scrollTop || 0
+  const left = expiry.when ? timeLeftText(provider.adminTokenExpiresAt) : ''
+  const expiryText = expiry.when ? `${expiry.when}${left ? `（${left}）` : ''}` : expiry.label
+  const errLine = friendlyRenewError(provider.tokenRenewError)
+  const btn = (spec, cls) =>
+    spec
+      ? `<button class="${cls}" data-act="${esc(spec.act)}" data-focus="login" data-provider="${esc(provider.id)}">${esc(spec.label)}</button>`
+      : ''
+  const cancelBtn = guide.primary && guide.primary.act === 'browser-login'
+    ? '<button type="button" class="ghost" data-act="cancel-browser-login" data-provider="' + esc(provider.id) + '" hidden>取消后台登录</button>'
+    : ''
+
   body.innerHTML = `
-    <div class="lt-section">
-      <div class="lt-headline">
-        <span class="badge ${badge.cls}">${esc(badge.label)}</span>
-        <b>${esc(badge.reason || '暂无结论')}</b>
+    <div class="lt-status lt-status--${guide.tone}">
+      <span class="lt-light" aria-hidden="true"></span>
+      <div class="lt-status-main">
+        <div class="lt-status-title">${esc(guide.title)}</div>
       </div>
-      <div class="hint">当前方式：${esc(mode)}。到期：${esc(expiry.label)}${expiry.when ? `（${esc(expiry.when)}）` : ''}</div>
-      ${lastRenew ? `<div class="hint">${esc(lastRenew)}</div>` : ''}
-      ${provider.sessionRenewWarning ? '<div class="hint" style="color:var(--danger)">此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）</div>' : ''}
-      ${badge.note ? `<div class="hint" style="color:var(--faint)">${esc(badge.note)}</div>` : ''}
     </div>
-    <div class="lt-section">
-      <div class="lt-label">完全自动链路（四步全绿才叫完全自动）</div>
-      ${autoSteps
-        .map(
-          (step, index) =>
-            `<div class="hint" style="margin-top:3px;color:${step.ok ? 'var(--accent)' : 'var(--manual)'};white-space:pre-wrap">${
-              step.ok ? '✓' : '✗'
-            } 第 ${index + 1} 步：${esc(step.label)}${step.ok ? '' : ` — ${esc(step.fail)}`}</div>`,
-        )
-        .join('')}
-      ${
-        firstFail === -1
-          ? '<div class="hint" style="margin-top:6px;color:var(--accent)">四步都通过：到期会自己续，不需要你操作。</div>'
-          : `<div class="hint" style="margin-top:6px;color:var(--manual)"><b>断在第 ${firstFail + 1} 步</b>：${esc(autoSteps[firstFail].fail)}</div>`
-      }
+    ${errLine ? `<div class="lt-warn">上次失败：${esc(errLine)}</div>` : ''}
+    ${provider.sessionRenewWarning ? '<div class="lt-warn">此站只能撑到过期，无法自动续期——请重新登录一次。</div>' : ''}
+    <div class="lt-facts">
+      <div><span class="lt-k">到期时间</span><b>${esc(expiryText)}</b></div>
+      <div><span class="lt-k">上次续期</span><b>${esc(lastRenew || '暂无记录')}</b></div>
     </div>
-    ${rootCause ? `<div class="lt-section"><div class="lt-label">根因（卡在哪一环）</div><div class="hint" style="color:var(--manual)">${esc(rootCause)}</div></div>` : ''}
-    ${provider.longTerm && provider.longTerm.action ? `<div class="lt-section"><div class="lt-label">怎么变绿</div><div class="hint" style="color:var(--accent)">${esc(provider.longTerm.action)}</div></div>` : ''}
-    ${evidence ? `<div class="lt-section"><div class="lt-label">依据</div><div class="hint" style="color:var(--faint)">${esc(evidence)}${provider.longTermProbe?.at ? ` · ${fmtDateTime(provider.longTermProbe.at)}` : ''}</div></div>` : ''}
-    ${chain ? `<details class="lt-section"${chain.final === 'renewed' ? '' : ' open'}>
-      <summary>续期链每步结果${steps.length ? `（${stepOk}/${steps.length} 步成功）` : ''}</summary>
-      <div class="hint" style="margin-top:6px;color:${chain.final === 'renewed' ? 'var(--accent)' : 'var(--manual)'}">${esc(renewChainSummary(chain))}${chain.at ? ` · ${fmtDateTime(chain.at)}` : ''}</div>
-      ${steps.map((line) => `<div class="hint" style="margin-top:2px;color:var(--faint);white-space:pre-wrap">${esc(line)}</div>`).join('')}
-    </details>` : '<div class="lt-section hint">还没有跑过续期链——点下面的「重新尝试全链」会依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验。</div>'}
-    <div class="lt-actions">
-      <button class="ghost" data-act="test-renew" data-provider="${esc(provider.id)}" title="只测刷新令牌：不触发账号登录，也不会撞人机验证">测试续期</button>
-      <button class="ghost" data-act="renew-chain" data-provider="${esc(provider.id)}" title="依次试：账号登录 → refresh → 重读 Chrome 登录态 → 长期令牌 → 只读校验；任一步成功即顺延">重新尝试全链</button>
-      <button class="ghost" data-act="probe-longterm" data-provider="${esc(provider.id)}" title="真跑一次 refresh → 账号登录（会发请求，可能触发验证码风控），把结果如实记下">重新检测</button>
-      <button class="ghost" data-act="sync-browser" data-provider="${esc(provider.id)}" title="不等新登录，直接把本机 Chrome 里该站的登录态读出来导入（只读、不外发）；已经是有效令牌时这就是最快的一步">立即同步</button>
-      <button data-act="open-login" data-focus="login" data-provider="${esc(provider.id)}">账号登录</button>
-      <button class="ghost" data-act="open-login" data-focus="session" data-provider="${esc(provider.id)}" title="站点要求人机验证时：先在官网正常登录，再把登录响应粘进来">导入登录响应</button>
-      <button class="ghost" data-act="open-login" data-focus="long-token" data-provider="${esc(provider.id)}" title="旧版 OneAPI/NewAPI 可生成无固定到期日的管理令牌">长期令牌</button>
-    </div>`
+    <div class="lt-timeline">
+      ${guide.why ? `<div><span class="lt-tl-k">为什么</span><span class="lt-tl-v">${esc(guide.why)}</span></div>` : ''}
+      <div><span class="lt-tl-k">下一步</span><span class="lt-tl-v">${esc(guide.now || '')}</span></div>
+      <div><span class="lt-tl-k">到期前</span><span class="lt-tl-v">${esc(guide.before || '')}</span></div>
+      <div><span class="lt-tl-k">续期失败时</span><span class="lt-tl-v">${esc(guide.fail || '')}</span></div>
+    </div>
+    ${guide.primary || guide.secondary ? `<div class="lt-primary-actions">
+      ${btn(guide.primary, 'primary')}
+      ${btn(guide.secondary, 'ghost')}
+      ${cancelBtn}
+    </div>` : ''}`
   modal.hidden = false
+  body.scrollTop = bodyTop
   translateDom(modal)
 }
 
@@ -4373,8 +4598,9 @@ function providerNameOf(providerId) {
  * 否则就会出现「一条关框、另一条不关」（用户实测：轮询那条没关框）。
  */
 function finishLoginSuccess(providerId, expiresText) {
-  render()
+  renderKeepScroll()
   closeLoginModalOnSuccess()
+  if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
   toast(`${providerNameOf(providerId)} 登录成功，令牌已更新${expiresText || ''}`)
 }
 
@@ -4444,7 +4670,9 @@ async function runCaptureLogin(providerId, button) {
   stopBrowserLoginPoll()
   const provider = (state.providers || []).find((p) => p.id === providerId)
   const baseline = captureLoginFingerprint(provider)
-  const originalLabel = button ? button.textContent : ''
+  // 新面板里「用浏览器手动登录」是带 <b> + <span> 的卡片按钮：异步期间不能直接改 textContent
+  // 把子节点冲掉（收工时也只能还原成纯文本），保存 innerHTML、收工时原样还回去。
+  const originalLabel = button ? button.innerHTML : ''
   if (button) {
     button.disabled = true
     button.classList.add('is-busy')
@@ -4563,7 +4791,7 @@ async function runCaptureLogin(providerId, button) {
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
-      button.textContent = originalLabel
+      button.innerHTML = originalLabel
     }
   }
 }
@@ -4758,7 +4986,7 @@ async function runBrowserLogin(providerId, button) {
     document.querySelector('#form-login input[name="user"]')?.focus()
     return
   }
-  const originalLabel = button ? button.textContent : ''
+  const originalLabel = button ? button.innerHTML : ''
   if (button) {
     button.disabled = true
     button.classList.add('is-busy')
@@ -4917,7 +5145,7 @@ async function runBrowserLogin(providerId, button) {
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
-      button.textContent = originalLabel
+      button.innerHTML = originalLabel
     }
   }
 }
@@ -4946,13 +5174,15 @@ function refreshCaptchaKindHint() {
   const sel = $('#captcha-kind-select')
   if (!sel) return
   const info = captchaKindInfo(sel.value)
-  // 说明不再单独占一行：悬浮在选择框上显示当前选项的简短说明
   sel.title = info.note || ''
+  // 说明直接写在选择框下方；保存成功/失败的短反馈也复用这个节点
+  const hint = $('#captcha-kind-hint')
+  if (hint) hint.textContent = info.note || ''
   const btn = $('#login-modal')?.querySelector('[data-act="browser-login"]')
   if (btn) {
     btn.title = captchaNeedsHuman(sel.value)
       ? `已标注为「${info.label}」：点它会直接打开窗口并填好账号密码，等你过完验证（不再重复探测）`
-      : '在屏幕外起一个独立的 Chrome，自动填账号密码并等 Turnstile 自己过（实测十几秒）；成功就把令牌存进库并跑一次续期链'
+      : '在屏幕外起一个独立的 Chromium 内核浏览器（Chrome / Edge / Brave），自动填账号密码并等 Turnstile 自己过；成功就导入令牌并跑一次续期链'
   }
 }
 
@@ -5008,26 +5238,21 @@ function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
   const provider = (state.providers || []).find((p) => p.id === providerId)
-  $('#login-modal-title').textContent = `${provider?.name || '站点'} · 账号登录 / 自动续期`
+  $('#login-modal-title').textContent = `${provider?.name || '站点'} · 登录`
   modal.dataset.provider = providerId
-  const kind = tokenRenewalKind(provider)
-  const mode = kind === 'long' ? '官方长期令牌（可由站点撤销）'
-    : kind === 'refresh' ? '官方刷新令牌自动续期'
-    : kind === 'login' ? '账号自动重登续期'
-    : kind === 'manual' ? '手动令牌（无法自动续期）' : '尚未配置'
-  const expiry = tokenExpiryInfo(provider)
-  const lastRenew = tokenLastRenewText(provider)
-  const summaryEl = $('#token-session-summary')
-  if (summaryEl) {
-    summaryEl.textContent = `当前：${mode}。到期：${expiry.label}${expiry.when ? `（${expiry.when}）` : ''}${lastRenew ? `。${lastRenew}` : ''}${provider?.sessionRenewWarning ? '。此站只能撑到过期，无法自动续期——补导一次完整登录响应（含 refresh_token）' : ''}`
+  const stateLine = $('#login-current-state')
+  if (stateLine) {
+    const expiry = tokenExpiryInfo(provider)
+    stateLine.textContent = !provider?.hasAdminToken
+      ? '还没登录 · 登录后系统会自动保存令牌并续期'
+      : `已登录${expiry.when ? ` · 到期 ${expiry.when}` : ''} · 重新登录会更新令牌`
+    stateLine.hidden = false
   }
   const renewResult = $('#token-renew-result')
   if (renewResult) {
     renewResult.hidden = true
     renewResult.textContent = ''
   }
-  const testBtn = modal.querySelector('[data-act="test-renew"]')
-  if (testBtn) testBtn.disabled = !provider?.hasAdminToken
   $('#token-site-link').href = siteOrigin(provider?.baseUrl) || '#'
   $('#browser-login-site-link').href = $('#token-site-link').href
   $('#token-login-error').hidden = true
@@ -5039,9 +5264,9 @@ function openLoginModal(providerId) {
   if (advanced) advanced.open = false
   const sessionForm = $('#form-import-session')
   sessionForm.hidden = !['sub2api', 'one-api', 'new-api', 'unknown'].includes(provider?.kind)
-  sessionForm.style.display = sessionForm.hidden ? 'none' : 'grid'
+  sessionForm.style.display = sessionForm.hidden ? 'none' : ''
   $('#legacy-token-options').hidden = provider?.kind === 'sub2api'
-  $('#legacy-token-options').style.display = provider?.kind === 'sub2api' ? 'none' : 'grid'
+  $('#legacy-token-options').style.display = provider?.kind === 'sub2api' ? 'none' : ''
   sessionForm.dataset.provider = providerId
   sessionForm.reset()
   modal.querySelector('[data-act="get-long-token"]').disabled = !provider?.hasAdminToken || !['one-api', 'new-api'].includes(provider?.kind)
@@ -15201,6 +15426,15 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'toggle-token-import') {
+    const adv = $('#token-advanced')
+    if (adv) {
+      adv.open = !adv.open
+      if (adv.open) adv.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+    return
+  }
+
   if (action === 'open-login') {
     const providerId = actionButton.closest('[data-provider]')?.dataset.provider || actionButton.dataset.provider
     // 从详情弹窗点进来时先收掉它，避免两层弹窗叠着
@@ -15255,7 +15489,7 @@ if (chartSiteBtn) {
         }
         toast(line, !result?.ok)
         state = await api('GET', '/api/state')
-        render()
+        renderKeepScroll()
         if (!$('#login-modal')?.hidden) openLoginModal(providerId)
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
       } catch (error) {
@@ -15504,12 +15738,12 @@ if (chartSiteBtn) {
       try {
         const result = await api('POST', `/api/providers/${providerId}/sync-from-browser`, {})
         state = result.state || state
-        render()
+        renderKeepScroll()
         // 从详情弹窗点的，就地刷新它（档位/到期/续期链都要跟着变）
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
-        if (result.found && result.ok) toast(`已从浏览器同步${result.source ? `（${result.source}）` : ''}${captureExpiryText(result.expiresAt)}`)
-        else if (result.found === false) toast('浏览器里没找到该站的登录态：在 Chrome 里登录该站一次即可', true)
-        else toast(`同步失败：${result.error || '未知原因'}`, true)
+        if (result.found && result.ok) toast(`已读取浏览器登录状态${result.source ? `（${result.source}）` : ''}${captureExpiryText(result.expiresAt)}`)
+        else if (result.found === false) toast('浏览器里没找到该站登录状态：先在 Chrome / Edge / Brave 里登录该站一次', true)
+        else toast(`读取失败：${result.error || '未知原因'}`, true)
       } catch (error) {
         toast(error.message, true)
       }
@@ -15552,9 +15786,9 @@ if (chartSiteBtn) {
     if (!providerId) return
     await withBusy(actionButton, async () => {
       try {
-        const result = await api('POST', `/api/providers/${providerId}/renew-chain`)
+        const result = await api('POST', `/api/providers/${providerId}/renew-chain`, {})
         state = result.state || state
-        render()
+        renderKeepScroll()
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         toast(renewChainSummary(result) || (result.ok ? '已续期' : '全链没有拿到新令牌'), !result.ok)
       } catch (error) {
@@ -15571,7 +15805,7 @@ if (chartSiteBtn) {
       try {
         const result = await api('POST', `/api/providers/${providerId}/probe-longterm`, { full: true })
         state = result.state || state
-        render()
+        renderKeepScroll()
         if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
         const probe = result.probe || {}
         const probed = longTermBadge({ longTerm: { tier4: probe.tier4, tier: probe.tier, reason4: probe.reason4, reason: probe.reason } })
@@ -16217,7 +16451,7 @@ document.addEventListener('submit', async (event) => {
       } catch (error) {
         const box = $('#token-login-error')
         box.hidden = false
-        box.textContent = error.message
+        box.textContent = withProxyHint(error.message)
       }
     })
     return
@@ -16275,13 +16509,15 @@ document.addEventListener('submit', async (event) => {
       const box = $('#token-login-error')
       if (box) {
         box.hidden = false
-        box.textContent = error.timeout
-          ? `登录超时：${Math.round(LOGIN_REQUEST_TIMEOUT_MS / 1000)} 秒内没收到站点响应，已取消。可能是站点不可达、被限流，或该站要求人机验证——可稍后重试，或改用上方「官网验证后导入」。`
-          : error.name === 'TypeError'
-            ? `网络请求失败：${error.message}（检查网络，或确认该站点现在能打开）`
-            : error.status
-              ? `站点返回 ${error.status}：${error.data?.error || error.message}`
-              : error.message
+        box.textContent = withProxyHint(
+          error.timeout
+            ? `登录超时：${Math.round(LOGIN_REQUEST_TIMEOUT_MS / 1000)} 秒内没收到站点响应，已取消。可能是站点不可达、被限流，或该站要求人机验证——可稍后重试，或改用上方「官网验证后导入」。`
+            : error.name === 'TypeError'
+              ? `网络请求失败：${error.message}（检查网络，或确认该站点现在能打开）`
+              : error.status
+                ? `站点返回 ${error.status}：${error.data?.error || error.message}`
+                : error.message,
+        )
       }
       if (error.data?.browserLoginRequired) {
         loginForm.elements.password.value = ''

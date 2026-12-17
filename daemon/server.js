@@ -2370,7 +2370,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync-from-browser$/, async (ctx) => 
     // 浏览器同步成功：异步识别验证码类型（只填空，不阻塞这次同步）
     inv.probeCaptchaKindInBackground(ctx.params[0])
   }
-  return { ...result, state: buildState() }
+  return { ...result, state: await buildState() }
 })
 
 /** 手动「重新尝试全链」：登录 → refresh → 重读 Chrome → 长期令牌 → 只读校验。 */
@@ -2378,13 +2378,13 @@ route('POST', /^\/api\/providers\/([\w-]+)\/renew-chain$/, async (ctx) => {
   const result = await runRenewChain(ctx.params[0], { reason: 'manual' })
   invalidatePricing(ctx.params[0])
   probeLongTermInBackground(ctx.params[0])
-  return { ...result, state: buildState() }
+  return { ...result, state: await buildState() }
 })
 
 /** 一键清理：杀掉所有「我们起的」后台 Chrome（只认我们 profile 目录，绝不碰用户日常 Chrome） */
 route('POST', /^\/api\/browser\/cleanup$/, async () => {
   const result = await reapOurChrome({ home: process.env.MANAGE_API_HOME })
-  return { ...result, state: buildState() }
+  return { ...result, state: await buildState() }
 })
 
 /**
@@ -2393,7 +2393,7 @@ route('POST', /^\/api\/browser\/cleanup$/, async () => {
  */
 route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => {
   const dir = clearBrowserProfile(ctx.params[0])
-  return { ok: true, profileDir: dir, state: buildState() }
+  return { ok: true, profileDir: dir, state: await buildState() }
 })
 
 /**
@@ -2459,7 +2459,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
       const result = await runBrowserLogin(ctx.params[0], {
         logger: console, credential, onCaptured: capturedHook(ctx.params[0]),
       })
-      return { ...result, state: buildState() }
+      return { ...result, state: await buildState() }
     } catch (error) {
       if (error && error.code === 'BROWSER_LOGIN_BUSY') throw new HttpError(409, error.message)
       throw new HttpError(400, error && error.message ? error.message : String(error))
@@ -2470,7 +2470,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
     throw new HttpError(409, '这个站正在用浏览器登录，等它结束再试')
   }
   const job = startBrowserLoginJob(ctx.params[0], { credential })
-  return { phase: 'starting', started: true, at: job.startedAt, state: buildState() }
+  return { phase: 'starting', started: true, at: job.startedAt, state: await buildState() }
 })
 
 /** 后台登录进度的对外形状（只含结论字段，绝不含凭据）。 */
@@ -2515,7 +2515,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login\/cancel$/, async (ctx)
     job.phase = 'cancelled'
     job.result = { ...(job.result || {}), phase: 'cancelled', reason: 'cancelled', keepOpen: false, detail: '你点了取消，已关掉后台浏览器（没有改动任何令牌）' }
   }
-  return { ok: true, cancelled: true, state: buildState() }
+  return { ok: true, cancelled: true, state: await buildState() }
 })
 
 /**
@@ -2530,7 +2530,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/capture-login$/, async (ctx) => {
     // 先 precheck：浏览器里已有有效登录态就当场返回 captured（用户本来就在登录态里时
     // 不必干等 180 秒）；真的没有才打开浏览器进入 waiting
     const started = await captureLoginAuto(ctx.params[0], { reason: 'manual' })
-    return { ...started, state: buildState() }
+    return { ...started, state: await buildState() }
   } catch (error) {
     if (error && error.code === 'CAPTURE_BUSY') throw new HttpError(409, error.message)
     throw new HttpError(400, error && error.message ? error.message : String(error))
@@ -2549,7 +2549,7 @@ route('GET', /^\/api\/providers\/([\w-]+)\/capture-login\/status$/, async (ctx) 
 route('POST', /^\/api\/providers\/([\w-]+)\/probe-longterm$/, async (ctx) => {
   const full = Boolean(ctx.body && ctx.body.full)
   const probe = await probeLongTerm(ctx.params[0], { full })
-  return { ok: true, probe, state: buildState() }
+  return { ok: true, probe, state: await buildState() }
 })
 
 /** User completes the site's browser login, then explicitly imports its session. */

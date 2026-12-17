@@ -16,7 +16,7 @@
  * 安全：只写布尔与文案，绝不落令牌；probe 不覆盖现有令牌（B 走的是「只测不写」那条）。
  */
 
-import { browserStorageDirs } from './chrome-local-storage.js'
+import { browserStorageDirs, browserHomeDir, browserExtraDirs } from './chrome-local-storage.js'
 import { selectUsableSession } from './browser-token-select.js'
 import { testTokenRenewal, autoRelogin, publicProvider, isCaptchaError, gradeLongTerm } from '../model/inventory.js'
 import { readDb, mutate } from '../store/store.js'
@@ -89,8 +89,8 @@ export async function probeLongTerm(providerId, options = {}) {
   // A. 浏览器登录态（只读）+ 用它做一次廉价只读鉴权，确认这份令牌还能不能用。
   // 只判「有没有」会把早已 401 的站标成「长期自动」——那是最误导人的标注。
   try {
-    const homeDir = options.homeDir || process.env.MANAGE_API_BROWSER_HOME || process.env.HOME || ''
-    const dirs = browserStorageDirs(homeDir).map((item) => item.dir)
+    const homeDir = options.homeDir || browserHomeDir()
+    const dirs = browserStorageDirs(homeDir, browserExtraDirs(db.settings)).map((item) => item.dir)
     // 同站可能有多份登录态（北辰：api 子域过期、根域有效）：按到期时间排序后逐个只读校验，
     // 第一份 2xx 的才算「有可用登录态」，别拿过期那份把好好的站判成失效。
     const picked = await selectUsableSession(provider, {

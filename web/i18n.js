@@ -2577,3 +2577,380 @@ Object.assign(EN, {
   '来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入':
     'From channel status, display fallback only: probe scoring, routing and admission are unchanged',
 })
+
+// ---- 登录 / 续期弹窗改版（随主线 ab70631 拉过来）----
+// ---- 登录 / 续期弹窗精简后的补充词条
+Object.assign(EN, {
+  "同步浏览器登录态": "Sync browser login",
+  "读取浏览器登录态": "Read browser login",
+  "重新续期": "Renew again",
+  "诊断与更多操作": "Diagnostics & more",
+  "续期方式": "Renewal method",
+  "上次续期": "Last renewal",
+  "暂无记录": "No record",
+  "其他方式：导入令牌 / 长期令牌": "Other methods: import token / long-lived token",
+  "后台浏览器自动登录": "Auto login (background browser)",
+  "取消后台登录": "Cancel background login",
+  "续期详情": "Renewal details",
+  "续期链": "Renewal chain",
+  "检测依据": "Probe evidence",
+  "官方长期令牌，无固定到期日": "Official long-lived token (no fixed expiry)",
+  "官方长期令牌，不会过期，不需要续期": "Official long-lived token — no expiry, no renewal needed",
+  "刷新令牌自动续期": "Auto renewal via refresh token",
+  "账号密码自动重登": "Auto re-login with account credentials",
+  "手动令牌（无法自动续期）": "Manual token (no auto renewal)",
+  "尚未配置": "Not configured",
+  "登录并启用续期": "Log in & enable renewal",
+  "验证并导入": "Verify & import",
+  "长期网站令牌": "Long-lived site token",
+  "生成长期令牌（旧版）": "Generate long-lived token (legacy)",
+  "导入后台令牌": "Import admin token",
+  "导入访问令牌 / 登录响应": "Import access token / login response",
+  "自动探测（默认）": "Auto detect (default)",
+  "没有验证码": "No captcha",
+  "Turnstile（自动等待）": "Turnstile (auto wait)",
+  "图片 / 点选（需手动）": "Image / click (manual)",
+  "滑块 / 拼图（需手动）": "Slider / puzzle (manual)",
+  "ALTCHA 计算（自动）": "ALTCHA compute (auto)",
+  "四步都通过：到期会自动续期，不需要你操作。": "All four checks passed — it renews automatically before expiry.",
+  "已保存账号密码或 refresh 凭据": "Account credentials or refresh token saved",
+  "登录不需要人工过验证码": "Login needs no manual captcha",
+  "到期能自动续期": "Can renew automatically before expiry",
+  "当前令牌有效": "Current token is valid",
+  "还没有跑过续期链。": "The renewal chain has not run yet.",
+  "此站只能撑到过期，无法自动续期——请补导一次完整登录响应（含 refresh_token）。": "This site can only last until the token expires and cannot auto-renew — import a full login response (with refresh_token)."
+})
+Object.assign(EN, {
+  "登录站点": "Log in to site",
+  "登录": "Log in",
+  "续期": "Renewal",
+  "账号密码登录": "Password login",
+  "浏览器登录": "Browser login",
+  "在浏览器里登录": "Log in via browser",
+  "已有令牌？导入访问令牌 / 长期令牌": "Already have a token? Import access / long-lived token",
+  "高级设置：验证码类型": "Advanced: captcha type",
+  "适合有验证码的站：打开站点登录页，完成验证后会自动读取登录状态。": "For sites with a captcha: open the site login page and sign in; the session is read automatically.",
+  "适合有验证码的站：打开站点登录页，完成验证后会自动读取登录状态；如果浏览器里已经有登录态，会直接读取。": "For sites with a captcha: open the site login page and sign in; if a session already exists in the browser it is read directly.",
+  "支持本机 Chrome / Edge / Brave 的登录态。": "Reads sessions from local Chrome / Edge / Brave.",
+  "登录并保存": "Log in & save",
+  "打开站点登录页": "Open site login page",
+  "取消等待": "Cancel waiting",
+  "登录 / 更换凭据": "Log in / change credentials",
+  "自动续期状态、到期时间与续期操作": "Auto-renewal status, expiry and actions"
+})
+Object.assign(EN, {
+  "已有令牌？直接粘贴导入": "Already have a token? Paste it here",
+  "到期时间": "Expires",
+  "上次续期": "Last renewal",
+  "暂无记录": "No record",
+  "高级": "Advanced",
+  "测试刷新令牌": "Test refresh token",
+  "最近一次续期记录": "Last renewal record",
+  "已开启自动续期：到期前会自动续上，不用你操作。": "Auto-renewal is on: it renews before expiry, no action needed.",
+  "已开启自动续期：到期后会自动重新登录，不用你操作。": "Auto-renewal is on: it logs in again when expired, no action needed.",
+  "已开启自动续期；如果站点要求验证码，到期时需要你手动登录一次。": "Auto-renewal is on; if the site asks for a captcha, you will need to log in once when it expires.",
+  "还没有开启自动续期：到期后需要你重新登录。": "Auto-renewal is not set up: you will need to log in again after expiry."
+})
+Object.assign(EN, {
+  "自动续期": "Auto renewal",
+  "自动续期状态": "Auto-renewal status",
+  "未登录": "Not logged in",
+  "登录": "Log in",
+  "从浏览器读取登录状态": "Read login state from browser",
+  "检查刷新令牌": "Check refresh token",
+  "重新检测登录方式": "Re-detect login method",
+  "自动登录": "Auto login",
+  "打开登录页手动登录": "Open login page to log in manually",
+  "账号密码登录": "Password login",
+  "浏览器登录（账号密码登录提示有验证码时用）": "Browser login (when password login asks for a captcha)",
+  "自动登录：程序会打开一个独立浏览器，用上面的账号密码自动登录（需先填账号密码或已保存过）。": "Auto login: opens a separate browser and logs in with the credentials above (fill them in or have them saved first).",
+  "手动登录：打开站点登录页，你自己登录一次，完成后会自动读取登录状态。": "Manual login: opens the site login page; sign in once and the session is read automatically.",
+  "读取本机 Chrome / Edge / Brave 的登录状态。": "Reads login state from local Chrome / Edge / Brave.",
+  "登录并保存": "Log in & save",
+  "已有令牌？直接粘贴导入": "Already have a token? Paste it here",
+  "高级": "Advanced",
+  "到期时间": "Expires",
+  "上次续期": "Last renewal",
+  "暂无记录": "No record",
+  "登录站点账号": "Log in to the site account"
+})
+Object.assign(EN, {
+  "已开启自动续期": "Auto-renewal on",
+  "自动续期（可能要验证码）": "Auto-renewal (captcha may be needed)",
+  "未开启自动续期": "Auto-renewal off",
+  "你现在": "Your status",
+  "下一步": "Next step",
+  "最多能做到": "Best possible",
+  "还没登录这个站点": "Not logged in to this site yet",
+  "点「登录」，用账号密码登录一次。": "Click “Log in” and sign in once with your account.",
+  "登录后可以开启自动续期。": "After logging in, auto-renewal can be enabled.",
+  "已登录，长期有效": "Logged in — long-lived",
+  "不需要操作。": "No action needed.",
+  "官方长期令牌不会过期，不需要续期。": "The official long-lived token does not expire and needs no renewal.",
+  "已登录，自动续期已开启": "Logged in — auto-renewal on",
+  "不需要操作，到期前会自动续上。": "No action needed; it renews automatically before expiry.",
+  "完全自动：到期前自动续期，不用你再登录。": "Fully automatic: renews before expiry without logging in again.",
+  "平时不用操作；如果到期前自动续期失败，需要你点「登录」过一次验证码。": "Nothing to do normally; if auto-renewal fails, click “Log in” and pass the captcha once.",
+  "平时不用操作；如果自动续期失败，点「登录 / 更换凭据」重新登录一次。": "Nothing to do normally; if auto-renewal fails, click “Log in / change credentials” and log in once.",
+  "最多：能自动刷新令牌；但登录需要你过一次验证码。": "Best possible: the token refreshes automatically, but logging in needs a captcha.",
+  "最多：能自动续期；刷新令牌失效后需要你重新登录一次。": "Best possible: auto-renews; if the refresh token expires, log in again once.",
+  "已登录，但还没开启自动续期": "Logged in — auto-renewal not set up",
+  "点「立即续期」试一次；如果失败，点「登录 / 更换凭据」重新登录。": "Click “Renew now” to try; if it fails, click “Log in / change credentials”.",
+  "点「登录 / 更换凭据」填写账号密码并登录，才能开启自动续期。": "Click “Log in / change credentials”, fill in your account and log in to enable auto-renewal.",
+  "保存账号密码后可自动续期。": "Save your account credentials to enable auto-renewal.",
+  "当前只能手动续期。": "Only manual renewal is possible right now.",
+  "当前：还没登录这个站点。登录后系统会自动保存令牌并开启自动续期。": "Now: not logged in to this site. After login the token is saved and auto-renewal starts.",
+  "当前：已登录": "Now: logged in",
+  "。重新登录会更新现有令牌。": ". Logging in again replaces the current token."
+})
+Object.assign(EN, {
+  "还没登录": "Not logged in",
+  "长期有效": "Long-lived",
+  "自动续期已开启": "Auto-renewal on",
+  "自动续期已开启（可能要验证码）": "Auto-renewal on (captcha may be needed)",
+  "还没开启自动续期": "Auto-renewal off",
+  "登录一次就能开启自动续期。": "Log in once to turn on auto-renewal.",
+  "官方长期令牌不会过期，不需要续期。": "The official long-lived token never expires; no renewal needed.",
+  "到期前会自动续上，你不用管。": "It renews automatically before expiry — nothing to do.",
+  "平时会自动续；遇到验证码时需要你登录一次。": "Renews automatically; if a captcha appears, log in once.",
+  "平时会自动续；偶尔续不上时需要你重新登录一次。": "Renews automatically; if it fails, log in once.",
+  "已经登录，但自动续期还没跑通。": "Logged in, but auto-renewal is not working yet.",
+  "已经登录，但没有保存账号密码，过期后只能手动登录。": "Logged in, but no credentials saved; you will need to log in manually after expiry.",
+  "不用操作。": "No action needed.",
+  "不用操作，放着就行。": "No action needed — just leave it.",
+  "点「立即续期」试试；不行就点「登录 / 更换凭据」重新登录。": "Click “Renew now”; if it fails, click “Log in / change credentials”.",
+  "点「登录 / 更换凭据」填写账号密码并登录。": "Click “Log in / change credentials” and sign in.",
+  "长期有效，不会过期。": "Long-lived — never expires.",
+  "完全自动，到期自动续上。": "Fully automatic — renews before expiry.",
+  "平时自动续；到期可能要你过一次验证码。": "Renews automatically; a captcha may be needed when it expires.",
+  "平时自动续；失效时需要你登录一次。": "Renews automatically; log in once if it fails.",
+  "保存账号密码后可自动续期。": "Save your account credentials to enable auto-renewal.",
+  "只能手动续期。": "Manual renewal only.",
+  "平时不用管；如果续不上，点「登录」过一次验证码。": "Nothing to do normally; if renewal fails, click “Log in” and pass the captcha.",
+  "平时不用管；如果续不上，点「登录 / 更换凭据」重新登录。": "Nothing to do normally; if renewal fails, click “Log in / change credentials”."
+})
+Object.assign(EN, {
+  "推荐先试这个：直接提交账号密码，没有验证码的站一次就能登上。": "Try this first: submits your account directly; sites without a captcha log in right away.",
+  "提示有验证码？用浏览器登录": "Asked for a captcha? Use browser login",
+  "程序开一个独立浏览器，用上面的账号密码自动登录，并等验证码通过（Turnstile / ALTCHA）。需要先填好账号密码。": "Opens a separate browser, logs in with the credentials above and waits for the captcha (Turnstile / ALTCHA). Fill in the credentials first.",
+  "打开站点登录页，你自己完成登录（适合图片 / 滑块验证码）；完成后会自动读取登录状态。不需要在这里填密码。": "Opens the site login page so you can sign in yourself (for image / slider captchas); the session is read automatically. No password needed here.",
+  "已有令牌？粘贴导入": "Already have a token? Paste it here",
+  "不用账号密码：把站点登录后拿到的 access_token 或登录响应 JSON 粘贴进来，程序会校验并保存。适合站点没有密码登录，或你手上已经有令牌的情况。": "No account needed: paste the access_token or login response JSON from the site; it is verified and saved. Useful when the site has no password login or you already have a token."
+})
+Object.assign(EN, {
+  "如果「登录并保存」提示需要验证码，点「自动登录」：程序会打开一个独立浏览器，用上面的账号密码自动登录，并等验证码通过。": "If “Log in & save” says a captcha is needed, click “Auto login”: it opens a separate browser, signs in with the credentials above and waits for the captcha.",
+  "验证码过不去？手动登录": "Captcha not passing? Log in manually"
+})
+Object.assign(EN, {
+  "登录一次后，系统会自动保存并续期。": "After logging in once, the token is saved and auto-renewal starts.",
+  "到期前会自动续上，不需要你操作。": "It renews automatically before expiry — no action needed.",
+  "平时会自动续；如果到期前续不上，需要你点「登录」过一次验证码。": "Renews automatically; if it fails before expiry, click “Log in” and pass the captcha once.",
+  "平时会自动续；如果到期前续不上，需要你点「登录 / 更换凭据」重新登录一次。": "Renews automatically; if it fails before expiry, click “Log in / change credentials” and log in once.",
+  "已登录，但自动续期还没跑通。点「立即续期」试一次。": "Logged in, but auto-renewal is not working yet. Click “Renew now” to try.",
+  "还没保存账号密码，过期后只能手动登录。点「登录」保存一次即可开启自动续期。": "No credentials saved — you would need to log in manually after expiry. Click “Log in” once to enable auto-renewal.",
+  "登录（过验证码）": "Log in (pass captcha)",
+  "自动刷新": "auto refresh",
+  "导入登录信息": "imported login info",
+  "长期令牌": "long-lived token",
+  "浏览器登录状态": "browser login state"
+})
+Object.assign(EN, {
+})
+Object.assign(EN, {
+  "已开启": "On",
+  "未开启": "Off",
+  "已开启·需验证码": "On · captcha may be needed"
+})
+Object.assign(EN, {
+  "还没有这个站点的登录凭据。": "No login credentials for this site yet.",
+  "可持久续期：使用的是官方长期令牌，没有过期时间。": "Persistent renewal: the official long-lived token never expires.",
+  "可持久续期：已保存账号密码，且站点登录不需要验证码，到期前能自动重新登录。": "Persistent renewal: credentials saved and login needs no captcha, so it can log in again before expiry.",
+  "可持久续期：已保存刷新令牌，到期前会自动换新。": "Persistent renewal: refresh token saved and renews automatically before expiry.",
+  "可持久续期：已有可自动续期的登录凭据。": "Persistent renewal: renewable credentials are available.",
+  "不能完全持久：站点登录需要验证码，程序无法自动重登；刷新令牌有效时仍会自动续期。": "Not fully persistent: site login needs a captcha, so it cannot log in automatically; it still renews automatically while the refresh token is valid.",
+  "不能完全持久：目前只有浏览器里的登录状态，没有可自动重登的账号密码。": "Not fully persistent: only a browser session exists, with no saved credentials to log in automatically.",
+  "不能完全持久：目前只有刷新令牌，没有保存可自动重登的账号密码。": "Not fully persistent: only a refresh token exists, with no saved credentials to log in automatically.",
+  "不能完全持久：目前只有临时续期凭据，还没法证明能一直自动续下去。": "Not fully persistent: only temporary renewal credentials exist.",
+  "不能持久续期：站点登录需要验证码，程序无法自动重登。": "Not persistent: site login needs a captcha, so it cannot log in automatically.",
+  "不能持久续期：保存了账号密码，但登录换不到新令牌（账号可能失效或被站点拒绝）。": "Not persistent: credentials are saved, but login cannot obtain a new token (account may be invalid or rejected).",
+  "不能持久续期：刷新令牌已失效，且没有保存账号密码可以自动重登。": "Not persistent: the refresh token is invalid and no credentials are saved.",
+  "不能持久续期：没有保存账号密码或刷新令牌，过期后只能手动登录。": "Not persistent: no credentials or refresh token saved; you will need to log in manually after expiry."
+})
+Object.assign(EN, {
+  "站点登录需要验证码，程序不能自动重登；刷新令牌有效时会一直自动续，失效后需要你过一次验证码。": "Site login needs a captcha, so it cannot log in automatically; it keeps renewing while the refresh token is valid, and needs one captcha after that expires.",
+  "现在靠浏览器里的登录状态续期；浏览器登录失效后需要你重新登录。想完全自动，点「登录 / 更换凭据」保存账号密码。": "Currently renewing from the browser session; when that expires you need to log in again. For full automation, click “Log in / change credentials” to save your account.",
+  "现在靠刷新令牌自动续期；刷新令牌失效后需要你重新登录。想完全自动，点「登录 / 更换凭据」保存账号密码。": "Currently renewing with the refresh token; when it expires you need to log in again. For full automation, click “Log in / change credentials” to save your account.",
+  "目前只有临时续期凭据；失效后需要你重新登录。想完全自动，点「登录 / 更换凭据」保存账号密码。": "Only temporary renewal credentials exist; when they expire you need to log in again. For full automation, click “Log in / change credentials” to save your account."
+})
+Object.assign(EN, {
+  "已保存账号密码，但站点登录需要人工验证码，程序不能自动重登；刷新令牌有效时会一直自动续，失效后需要你手动过一次验证码。": "Credentials are saved, but the site login needs a manual captcha, so it cannot log in automatically; it keeps renewing while the refresh token is valid and needs one manual captcha after that.",
+  "已保存账号密码，但站点登录有人机验证（Turnstile），直接密码登录过不去；可以点「登录」用自动登录让程序开浏览器过验证。刷新令牌有效时仍会自动续期。": "Credentials are saved, but the site uses Turnstile on login; direct password login fails. Click “Log in” and use auto login to pass it in a browser. It still renews automatically while the refresh token is valid.",
+  "平时会自动续；到期前续不上时，需要你点「登录」过一次验证码。": "Renews automatically; if it fails before expiry, click “Log in” and pass the captcha once.",
+  "平时会自动续；到期前续不上时，点「登录」用浏览器自动或手动登录一次。": "Renews automatically; if it fails before expiry, click “Log in” to use auto or manual browser login once.",
+  "已保存账号密码，但还没实测跑通自动续期；点「立即续期」验证一次即可。": "Credentials are saved, but auto-renewal has not been verified yet; click “Renew now” to verify once.",
+  "平时会自动续；如果到期前续不上，点「立即续期」或重新登录一次。": "Renews automatically; if it fails before expiry, click “Renew now” or log in again."
+})
+Object.assign(EN, {
+  "自动续期已失败": "Auto-renewal failed",
+  "刷新令牌已失效，站点登录又需要人机验证，程序不能自动重登；请点「登录」过一次验证（可用自动登录或手动登录）。": "The refresh token is invalid and site login needs a captcha, so it cannot log in automatically. Click “Log in” and pass the verification (auto or manual browser login).",
+  "刷新令牌已失效，账号密码自动登录也没成功；请点「登录」重新登录一次。": "The refresh token is invalid and credential login also failed. Click “Log in” and sign in again.",
+  "刷新令牌已失效，且没有保存账号密码可以自动重登；请点「登录」重新登录一次。": "The refresh token is invalid and no credentials are saved. Click “Log in” and sign in again.",
+  "登录（过验证）": "Log in (verify)",
+  "续期冷却中（10 分钟内已试过），稍后再试": "Renewal is cooling down (tried within 10 minutes) — try again later",
+  "最近一次续期失败，需要你重新登录一次": "Last renewal failed — log in again once"
+})
+Object.assign(EN, {
+  "需要重新登录": "Log in again",
+  "刷新令牌已失效，点「自动登录」让程序重新登录即可。": "The refresh token is invalid; click “Auto login” to let the program sign in again.",
+  "站点登录有 Turnstile 验证；已保存账号密码，程序可以打开独立浏览器自动通过验证。": "The site uses Turnstile on login; credentials are saved, so the program can open a separate browser and pass it automatically.",
+  "手动登录": "Log in manually",
+  "刷新或登录暂时没成功；站点登录有 Turnstile，可点「自动登录」让程序开浏览器过验证。": "Refresh/login did not succeed yet; the site uses Turnstile — click “Auto login” to pass it in a browser."
+})
+Object.assign(EN, {
+  "刷新令牌已失效，需要重新登录一次。": "The refresh token is invalid — log in again once.",
+  "站点地址没填好，无法连接站点。": "The site address is missing or invalid, so the site cannot be reached.",
+  "站点拒绝了登录令牌（HTTP 401/403），需要重新登录。": "The site rejected the login token (HTTP 401/403) — log in again.",
+  "站点登录需要人机验证。": "Site login requires human verification.",
+  "当前可自动续期：已保存刷新令牌；刷新令牌失效后需要你重新登录。想更持久，点「登录 / 更换凭据」保存账号密码。": "Auto-renewal is on via the saved refresh token; when it expires you need to log in again. For longer persistence, click “Log in / change credentials” to save your account.",
+  "可持久续期：已保存账号密码，站点登录的 Turnstile 可交给浏览器自动通过。": "Persistent renewal: credentials are saved and Turnstile can be passed by the browser automatically.",
+  "站点登录需要人工过验证码，程序不能自动重登；刷新令牌有效时会一直自动续，失效后需要你手动登录一次。": "Site login needs a manual captcha, so it cannot log in automatically; it keeps renewing while the refresh token is valid, and needs one manual login after that expires."
+})
+Object.assign(EN, {
+  "点「登录」，用账号密码登录一次。": "Click “Log in” and sign in once with your account.",
+  "登录后系统会保存令牌，并在到期前自动续期。": "After login the token is saved and renewed automatically before expiry.",
+  "如果自动续期失败，这里会显示原因并告诉你怎么处理。": "If auto-renewal fails, the reason and next step appear here.",
+  "不用操作。": "No action needed.",
+  "没有到期时间，不需要续期。": "No expiry — no renewal needed.",
+  "如果站点撤销了这枚令牌，需要重新登录一次。": "If the site revokes this token, log in again once.",
+  "当前登录还能用到 {when}；刷新令牌已失效，点「自动登录」让程序重新登录即可。": "Current login works until {when}; the refresh token is invalid — click “Auto login” to sign in again.",
+  "刷新令牌已失效，点「自动登录」让程序重新登录即可。": "The refresh token is invalid — click “Auto login” to sign in again.",
+  "点「自动登录」让程序在浏览器里过验证并重新登录。": "Click “Auto login” to pass the verification in a browser and sign in again.",
+  "登录成功后，之后到期前又会自动续期。": "After login, it will renew automatically before expiry again.",
+  "自动登录没成功的话，点「手动登录」自己过一次验证。": "If auto login fails, click “Log in manually” and pass the verification yourself.",
+  "点「登录」重新登录一次。": "Click “Log in” and sign in again.",
+  "登录成功后，到期前会自动续期。": "After login, it renews automatically before expiry.",
+  "登录后续期还失败，就看这里的错误提示处理。": "If renewal still fails after login, follow the error shown here.",
+  "到期前会自动用刷新令牌换新，延长登录有效期。": "Before expiry it rotates the refresh token to extend the session.",
+  "刷新令牌失效后，需要点「登录 / 更换凭据」重新登录一次。": "If the refresh token expires, click “Log in / change credentials” and sign in again.",
+  "到期前系统会自动续期，让读余额 / 读用量一直可用。": "Before expiry it renews automatically so balance and usage reads keep working.",
+  "正常情况下不会失败；如果失败，这里会显示原因并提示你点哪个按钮。": "Normally it will not fail; if it does, the reason and next button appear here.",
+  "到期前系统会自动用刷新令牌续期。": "Before expiry it renews automatically with the refresh token.",
+  "刷新令牌失效后，点「登录（过验证码）」手动过一次验证码。": "If the refresh token expires, click “Log in (captcha)” and pass the captcha once.",
+  "续不上时，点「登录」用自动登录（浏览器过验证）或手动登录一次。": "If renewal fails, click “Log in” and use auto login (browser verification) or manual login once.",
+  "点「立即续期」验证一次。": "Click “Renew now” to verify once.",
+  "验证通过后，到期前会自动续期。": "Once verified, it renews automatically before expiry.",
+  "如果验证失败，点「登录 / 更换凭据」重新登录一次。": "If verification fails, click “Log in / change credentials” and sign in again.",
+  "到期前会自动读取浏览器里的登录状态续期。": "Before expiry it reads the browser session and renews.",
+  "浏览器登录失效后，点「登录 / 更换凭据」重新登录一次。": "When the browser session expires, click “Log in / change credentials” and sign in again.",
+  "到期前会自动用已保存的续期凭据续期。": "Before expiry it renews with the saved renewable credentials.",
+  "失效后，点「登录 / 更换凭据」重新登录一次。": "After it expires, click “Log in / change credentials” and sign in again.",
+  "续期暂时没成功；站点登录有 Turnstile，可点「自动登录」让程序开浏览器过验证。": "Renewal did not succeed yet; the site uses Turnstile — click “Auto login” to pass it in a browser.",
+  "点「自动登录」过验证并重新登录一次。": "Click “Auto login” to pass the verification and sign in again.",
+  "自动登录不行就点「手动登录」自己过一次验证。": "If auto login fails, click “Log in manually” and pass the verification yourself.",
+  "点「立即续期」试一次。": "Click “Renew now” to try once.",
+  "点「登录 / 更换凭据」填写账号密码并登录。": "Click “Log in / change credentials” and sign in.",
+  "续期跑通后，到期前会自动续上，不用你操作。": "Once renewal works, it renews automatically before expiry — no action needed.",
+  "还是不行就点「登录 / 更换凭据」重新登录一次。": "If it still fails, click “Log in / change credentials” and sign in again.",
+  "登录后就能开启自动续期。": "After logging in, auto-renewal can be enabled.",
+  "现在": "Now",
+  "到期前": "Before expiry",
+  "如果续不上": "If it fails"
+})
+Object.assign(EN, {
+  "如果续不上": "If renewal fails",
+  "续期失败时": "If renewal fails",
+  "登录后系统会保存令牌，到期前会自动续期。": "After login the token is saved and renewed automatically before expiry.",
+  "没有可用的登录凭据时才需要你重新登录。": "You only need to log in again when no credentials are available.",
+  "站点撤销令牌后，需要重新登录一次。": "If the site revokes the token, log in again once.",
+  "登录成功后会拿到新的刷新令牌，之后到期前会自动续期。": "After login a new refresh token is issued and renewal continues automatically before expiry.",
+  "自动登录过不去时，点「手动登录」自己过一次验证。": "If auto login cannot pass, click “Log in manually” and pass the verification yourself.",
+  "重新登录时需要你过一次验证码。": "Logging in again requires passing a captcha.",
+  "登录失败时按页面提示核对账号密码。": "If login fails, check the account credentials as prompted.",
+  "正常情况下不需要你处理。": "Normally no action is needed from you.",
+  "验证不通过时，点「登录 / 更换凭据」重新登录一次。": "If verification fails, click “Log in / change credentials” and sign in again.",
+  "账号密码登录": "password login",
+  "到期前会依次自动：": "Before expiry it automatically runs: "
+})
+Object.assign(EN, {
+  "持久化说明": "Persistence"
+})
+Object.assign(EN, {
+  "为什么": "Why",
+  "下一步": "Next step",
+  "可持久续期": "Persistent renewal",
+  "不能持久续期": "Not persistent",
+  "还不能持久续期": "Not yet persistent",
+  "还没有这个站点的登录凭据，因此无法续期。": "No login credentials for this site yet, so it cannot renew.",
+  "使用的是官方长期令牌，没有过期时间。": "Uses the official long-lived token with no expiry time.",
+  "不用操作，已是最佳状态。": "No action needed — this is the best state.",
+  "站点撤销令牌后，需要重新登录一次。": "If the site revokes the token, log in again once.",
+  "只保存了刷新令牌，没有保存账号密码；刷新令牌失效后需要重新登录。保存账号密码后可升级为可持久续期。": "Only a refresh token is saved; when it expires you need to log in again. Saving credentials upgrades this to persistent renewal.",
+  "点「登录 / 更换凭据」保存账号密码，升级为可持久续期（不点也不影响当前自动续期）。": "Click “Log in / change credentials” to save your account and upgrade to persistent renewal (skipping it does not affect current auto-renewal).",
+  "已保存账号密码，站点登录的 Turnstile 可交给浏览器自动通过。": "Credentials are saved; Turnstile can be passed by the browser automatically.",
+  "已保存账号密码，且站点登录不需要验证码，到期前能自动重新登录。": "Credentials are saved and login needs no captcha, so it can log in automatically before expiry.",
+  "已保存刷新令牌，到期前会自动换新。": "Refresh token is saved and renews automatically before expiry.",
+  "已有可自动续期的登录凭据。": "Renewable login credentials are available.",
+  "站点登录必须人工过验证码，程序无法自动重登；刷新令牌有效期间会自动续期。": "Site login requires a manual captcha, so it cannot log in automatically; it renews automatically while the refresh token is valid.",
+  "不用操作，当前已是这个站能做到的最佳状态。": "No action needed — this is the best this site allows.",
+  "站点登录有 Turnstile；已保存账号密码，但还没实测跑通自动登录。": "The site uses Turnstile; credentials are saved, but auto login has not been verified yet.",
+  "点「立即续期」验证一次，跑通后即可自动续期。": "Click “Renew now” to verify once; after it succeeds, renewal becomes automatic.",
+  "验证通过后，到期前会自动续期；届时也可用浏览器自动登录过 Turnstile。": "Once verified, it renews automatically before expiry and can use browser auto login for Turnstile.",
+  "已保存账号密码，但还没实测跑通自动续期。": "Credentials are saved, but auto-renewal has not been verified yet.",
+  "验证通过后，到期前会自动续期。": "Once verified, it renews automatically before expiry.",
+  "验证不通过时，点「登录 / 更换凭据」重新登录一次。": "If verification fails, click “Log in / change credentials” and sign in again.",
+  "只有浏览器里的登录状态，没有保存账号密码；浏览器登录失效后需要重新登录。保存账号密码后可升级为可持久续期。": "Only a browser session exists; when it expires you need to log in again. Saving credentials upgrades this to persistent renewal.",
+  "点「登录 / 更换凭据」保存账号密码，升级为可持久续期。": "Click “Log in / change credentials” to save your account and upgrade to persistent renewal.",
+  "只有临时续期凭据，失效后需要重新登录。保存账号密码后可升级为可持久续期。": "Only temporary renewal credentials exist; save your account to upgrade to persistent renewal.",
+  "续期暂时没成功；站点登录有 Turnstile，可用浏览器自动登录过验证。": "Renewal did not succeed yet; the site uses Turnstile, which browser auto login can pass.",
+  "点「自动登录」过验证并重新登录一次。": "Click “Auto login” to pass the verification and sign in again.",
+  "自动登录过不去时，点「手动登录」自己过一次验证。": "If auto login cannot pass, click “Log in manually” and pass the verification yourself.",
+  "站点登录需要人工验证码，程序无法自动重登。": "Site login requires a manual captcha, so it cannot log in automatically.",
+  "保存了账号密码，但登录换不到新令牌（账号可能失效或被站点拒绝）。": "Credentials are saved, but login cannot obtain a new token (account may be invalid or rejected).",
+  "刷新令牌已失效，且没有保存账号密码可以自动重登。": "The refresh token is invalid and no credentials are saved.",
+  "没有保存账号密码或刷新令牌，过期后只能手动登录。": "No credentials or refresh token saved; you will need to log in manually after expiry.",
+  "续期跑通后，到期前会自动续上，不用你操作。": "Once renewal works, it renews automatically before expiry — no action needed.",
+  "还是不行就点「登录 / 更换凭据」重新登录一次。": "If it still fails, click “Log in / change credentials” and sign in again.",
+  "登录后就能开启自动续期。": "After logging in, auto-renewal can be enabled.",
+  "刷新令牌已失效（站点拒绝），但当前登录还能用到 {when}；站点登录有 Turnstile，可用浏览器自动登录重新登录。": "Refresh token was rejected, but the current login still works until {when}; the site uses Turnstile and browser auto login can sign in again.",
+  "刷新令牌已失效（站点拒绝）；站点登录有 Turnstile，可用浏览器自动登录重新登录。": "Refresh token was rejected; the site uses Turnstile and browser auto login can sign in again.",
+  "点「自动登录」让程序在浏览器里过验证并重新登录，恢复后即可继续自动续期。": "Click “Auto login” to pass the verification in a browser and sign in again; auto-renewal resumes afterwards.",
+  "登录成功后会拿到新的刷新令牌，之后到期前会自动续期。": "After login a new refresh token is issued and renewal continues automatically before expiry.",
+  "刷新令牌已失效，站点登录又需要人机验证，程序不能自动重登；当前登录还能用到 {when}。": "Refresh token is invalid and site login needs a captcha; current login still works until {when}.",
+  "刷新令牌已失效，账号密码自动登录也没成功；当前登录还能用到 {when}。": "Refresh token is invalid and credential login also failed; current login still works until {when}.",
+  "刷新令牌已失效，且没有保存账号密码可以自动重登；当前登录还能用到 {when}。": "Refresh token is invalid and no credentials are saved; current login still works until {when}."
+})
+Object.assign(EN, {
+  "可持久": "Persistent",
+  "不能持久": "Not persistent",
+  "未验证": "Unverified"
+})
+Object.assign(EN, {
+  "待持久": "Nearly persistent",
+  "跑通后即可升级为可持久续期。": "Once it succeeds, it upgrades to persistent renewal."
+})
+Object.assign(EN, {
+  "续期已失败": "Renewal failed",
+  "还没开启自动续期": "Auto-renewal not set up",
+  "续期失败": "Renewal failed",
+  "未开启": "Off"
+})
+Object.assign(EN, {
+  "阈值": "Threshold",
+  "告警阈值：余额低于这个数会提示充值": "Alert threshold: warns when balance drops below this"
+})
+Object.assign(EN, {
+  "到期": " to expiry"
+})
+Object.assign(EN, {
+  "「登录并保存」适合没有验证码的站；被验证码拦住时点「自动登录」，程序会开浏览器自动过验证。": "“Log in & save” works for sites without a captcha; if a captcha appears, click “Auto login” and the program opens a browser to pass it.",
+  "验证码过不去？": "Captcha not passing?",
+  "打开登录页手动登录": "Open login page to log in manually",
+  "适合图片 / 滑块验证码，不需要在这里填密码。": "For image / slider captchas — no password needed here."
+})
+Object.assign(EN, {
+  "被验证码拦住时，点「自动登录」让程序开浏览器过验证。": "If a captcha blocks you, click “Auto login” and the program passes it in a browser.",
+  "用浏览器手动登录": "Log in via browser",
+  "粘贴令牌导入": "Paste token",
+  "已有 access_token 或长期令牌": "Have an access_token or long-lived token?",
+  "还没登录 · 登录后系统会自动保存令牌并续期": "Not logged in · the token is saved and renewed after login"
+})

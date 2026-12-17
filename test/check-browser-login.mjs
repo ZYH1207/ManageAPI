@@ -92,8 +92,8 @@ function fakeDriver(plan) {
         seen.passwords.push(password)
         return plan.fillAndSubmit ? plan.fillAndSubmit(user, password) : { ok: true }
       },
-      async waitTurnstile(ms) {
-        return plan.waitTurnstile ? plan.waitTurnstile(ms) : { ok: true }
+      async waitTurnstile(ms, opts) {
+        return plan.waitTurnstile ? plan.waitTurnstile(ms, opts) : { ok: true }
       },
       async reveal() { seen.reveals += 1; return true },
       async close() { seen.closed += 1 },
@@ -833,19 +833,26 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
 // 22. 临期调度：该不该自动跑后台登录（频率/开关/档位）
 {
   const base = { loginCred: 'x', adminTokenExpiresAt: '2026-12-07T08:00:00Z' }
-  if (inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('临期 + 有账号 + 非 auto → 该跑后台登录')
+  const now0 = Date.parse('2026-12-06T20:00:00Z')
+  const on = { browserLoginOnExpiry: true }
+  // 新口径：非 Turnstile 站默认不自动开浏览器，需显式开 browserLoginOnExpiry；Turnstile 站默认开
+  if (inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, on, now0)) ok('显式开启 + 临期 + 有账号 → 该跑后台登录')
   else bad('该跑', 'false')
-  if (!inv.shouldAutoBrowserLogin(base, { tier: 'auto' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('auto 档不跑（能自续不需要登录）')
+  if (!inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, {}, now0)) ok('非 Turnstile 站没显式开开关 → 默认不跑')
+  else bad('默认不跑', 'true')
+  if (inv.shouldAutoBrowserLogin({ ...base, captchaKind: 'turnstile' }, { tier: 'manual' }, {}, now0)) ok('Turnstile 站默认允许自动开浏览器')
+  else bad('turnstile 默认', 'false')
+  if (!inv.shouldAutoBrowserLogin(base, { tier: 'auto' }, on, now0)) ok('auto 档不跑（能自续不需要登录）')
   else bad('auto 不跑', 'true')
-  if (!inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, { browserLoginOnExpiry: false }, Date.parse('2026-12-06T20:00:00Z'))) ok('开关 browserLoginOnExpiry=false 时不跑')
+  if (!inv.shouldAutoBrowserLogin(base, { tier: 'manual' }, { browserLoginOnExpiry: false }, now0)) ok('开关 browserLoginOnExpiry=false 时不跑')
   else bad('开关', 'true')
-  if (!inv.shouldAutoBrowserLogin({ ...base, loginCred: null }, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('没账号密码不跑')
+  if (!inv.shouldAutoBrowserLogin({ ...base, loginCred: null }, { tier: 'manual' }, on, now0)) ok('没账号密码不跑')
   else bad('无凭据', 'true')
   const ran = { ...base, browserLoginAuto: { cycle: '2026-12-07T08:00:00Z', at: '2026-12-06T10:00:00Z' } }
-  if (!inv.shouldAutoBrowserLogin(ran, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('同一到期周期只跑一次')
+  if (!inv.shouldAutoBrowserLogin(ran, { tier: 'manual' }, on, now0)) ok('同一到期周期只跑一次')
   else bad('周期去重', 'true')
   const failed = { ...base, browserLoginAuto: { cycle: 'old', failedAt: '2026-12-06T18:00:00Z' } }
-  if (!inv.shouldAutoBrowserLogin(failed, { tier: 'manual' }, {}, Date.parse('2026-12-06T20:00:00Z'))) ok('失败后 6 小时内不再试')
+  if (!inv.shouldAutoBrowserLogin(failed, { tier: 'manual' }, on, now0)) ok('失败后 6 小时内不再试')
   else bad('冷却', 'true')
   const { readFile: rf } = await import('node:fs/promises')
   const sched = await rf(join(root, 'daemon/scheduler.js'), 'utf8')
@@ -1122,6 +1129,67 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('detail 分钟数', '写死了')
 }
 
+// 26.5 回归：站点没有登录表单（已经在登录态被重定向）时，驱动仍然读一次宽存储
+{
+  const { readFile: rf } = await import('node:fs/promises')
+  const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
+  const noForm = src.indexOf('if (!form.ok && !knownCaptcha)')
+  const wideReadCall = src.indexOf('const existing = await readWideTokens()', noForm)
+  const returnTokens = src.indexOf('async readTokens() { return existing }', noForm)
+  if (noForm > 0 && wideReadCall > noForm && returnTokens > wideReadCall) {
+    ok('无登录表单时先宽读取令牌（不再直接 return null），复用已有登录态')
+  } else bad('无表单路径没读浏览器令牌', JSON.stringify({ noForm, wideReadCall, returnTokens }))
+
+  bl.resetBrowserLoginsForTest()
+  const sameEnc = await store.encryptSecret('reuse-same-token')
+  await seed({
+    id: 'p-reuse-same', withCred: true,
+    extra: { adminToken: sameEnc, adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString() },
+  })
+  const stored = await inv.revealAdminToken('p-reuse-same')
+  const { driver, seen } = fakeDriver({
+    readTokens: () => ({ tokens: { accessToken: stored, refreshToken: null, expiresAt: futureIso() } }),
+  })
+  // 同一份令牌不该再写库：这里靠返回值 reason 与令牌原文不变来确认，
+  // 不去 monkey-patch ESM 导出（会污染后续用例）。
+  const result = await bl.runBrowserLogin('p-reuse-same', {
+    driver: () => driver,
+    verifyToken: async () => 'found-valid',
+  })
+  const after = await inv.revealAdminToken('p-reuse-same')
+  if (result.phase === 'captured' && ['already-logged-in', 'already-valid'].includes(result.reason) && after === stored) {
+    ok('已有登录态与库中同一份令牌 → 直接 captured，不重复写库顶掉会话（' + result.reason + '）')
+  } else bad('同一份令牌重复导入', JSON.stringify({ phase: result.phase, reason: result.reason, same: after === stored }))
+  if (seen.fills === 0) ok('已有登录态不触发填表登录')
+  else bad('已有登录态仍触发登录', String(seen.fills))
+}
+
+// 26.6 回归：refresh 已明确失效时，令牌日期再新鲜也要真登录，不能被 already-valid 空结果卡住
+{
+  bl.resetBrowserLoginsForTest()
+  const enc = await store.encryptSecret('stale-but-fresh-token')
+  await seed({
+    id: 'p-refresh-dead', token: 'stale-but-fresh-token',
+    extra: {
+      adminToken: enc, tokenStatus: 'ok',
+      adminTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      tokenRenewError: 'invalid refresh token',
+    },
+  })
+  let driverMade = 0
+  const result = await bl.runBrowserLogin('p-refresh-dead', {
+    credential: { user: 'refresh@example.com', password: PASSWORD },
+    manualTimeoutMs: 80,
+    driver: () => {
+      driverMade += 1
+      return fakeDriver({ readTokens: () => null }).driver
+    },
+  })
+  if (driverMade === 1 && result.phase !== 'captured') {
+    ok('refresh 明确失效时仍启动浏览器重登（不会被新鲜令牌空结果卡住）', result.phase)
+  } else bad('refresh 失效却没重登', JSON.stringify({ driverMade, phase: result.phase, reason: result.reason }))
+}
+
 // 26. 令牌还新鲜就别再登一次（单点会话站：重复登录会把刚拿到的令牌顶掉）
 {
   bl.resetBrowserLoginsForTest()
@@ -1141,6 +1209,66 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   const src = await rf(join(root, 'core/browser/browser-login.js'), 'utf8')
   if (/check === 'found-valid'/.test(src) && /单点会话/.test(src)) ok('守卫用的是字符串返回值 found-valid，并说明了原因')
   else bad('守卫返回值', '比较写错或没说明')
+}
+
+// 27. 「长时间转圈不登录」：没有 Turnstile 的站别再为等一个不会来的 token 空转 60 秒
+{
+  // 27.1 等 Turnstile 期间令牌一到就提前收手（probe 命中 → via=session）
+  {
+    let probes = 0
+    const c = {
+      async evaluate(script) {
+        if (typeof script === 'string' && /tokenLen/.test(script)) return JSON.stringify({ tokenLen: 0, url: 'x' })
+        if (typeof script === 'string' && /data-sitekey/.test(script)) return JSON.stringify({ ok: false })
+        return null
+      },
+    }
+    const t0 = Date.now()
+    const r = await bl.driveTurnstile(c, { timeoutMs: 5000, quietMs: 5000, clickGapMs: 10, probe: async () => { probes += 1; return probes >= 2 } })
+    const ms = Date.now() - t0
+    if (r.ok && r.via === 'session' && ms < 2000) ok('等 Turnstile 时令牌一到就提前返回（不再等满 60 秒）', `${ms}ms`)
+    else bad('probe 提前返回', JSON.stringify({ r, ms }))
+  }
+  // 27.2 页面上根本没有 Turnstile 控件：宽限期一过就收手，不再耗到 timeoutMs
+  {
+    const c = {
+      async evaluate(script) {
+        if (typeof script === 'string' && /tokenLen/.test(script)) return JSON.stringify({ tokenLen: 0, url: 'x' })
+        if (typeof script === 'string' && /data-sitekey/.test(script)) return JSON.stringify({ ok: false })
+        return null
+      },
+    }
+    const t0 = Date.now()
+    const r = await bl.driveTurnstile(c, { timeoutMs: 5000, quietMs: 0, clickGapMs: 10, widgetGraceMs: 60 })
+    const ms = Date.now() - t0
+    if (r.ok && r.widgetAbsent === true && ms < 2000) ok('没有验证码控件 → 宽限期过后收手（widgetAbsent）', `${ms}ms`)
+    else bad('无控件提前收手', JSON.stringify({ r, ms }))
+  }
+  // 27.3 编排层：无验证码站把「已有令牌」传给 waitTurnstile 供 probe 比对新旧
+  {
+    bl.resetBrowserLoginsForTest()
+    await seed({ id: 'p-none-fast', extra: { captchaKind: null } })
+    let seenOpts = null
+    let reads = 0
+    const { driver } = fakeDriver({
+      readTokens: (n) => (n >= 2 ? { tokens: { accessToken: 'new-token-fast', refreshToken: null, expiresAt: futureIso() } } : null),
+      waitTurnstile: (ms, opts) => { seenOpts = opts; return { ok: true, clicks: 0, via: 'session' } },
+    })
+    driver.captchaType = async () => ({ type: 'none', challenge: '' })
+    const result = await bl.runBrowserLogin('p-none-fast', { driver: () => driver, credential: { user: 't@example.com', password: PASSWORD } })
+    if (result.phase === 'captured' && seenOpts && typeof seenOpts.existingToken === 'string') {
+      ok('无验证码站把 existingToken 传给 waitTurnstile（比对的是新令牌）', result.reason)
+    } else bad('none 编排', JSON.stringify({ result, opts: seenOpts }))
+    void reads
+  }
+  // 27.4 真驱动等端口/连页面用 launched.port（单实例复用返回的是旧实例端口，等错会白等 15 秒）
+  {
+    const { readFile: rf3 } = await import('node:fs/promises')
+    const src = await rf3(join(root, 'core/browser/browser-login.js'), 'utf8')
+    if (/waitForCdpPort\(launched\.port\)/.test(src) && /pageTarget\(launched\.port\)/.test(src)) {
+      ok('CDP 端口用 launched.port（复用旧实例时不再等错端口）')
+    } else bad('launched.port', '还在等临时挑的 port')
+  }
 }
 
 bl.resetBrowserLoginsForTest()

@@ -2706,6 +2706,11 @@ export function clearReloginCooldown(providerId) {
  *
  * 关掉是为了留一条退路：某个站若因为我们「太像脚本」而报错，可以关了这个开关再试。
  */
+/** 登录 / 刷新 / 会话校验用的站点地址：API 端点没填时退回站点地址（有些站只填了网站地址）。 */
+function authBaseOf(p) {
+  return (p && (p.baseUrl || p.apiBase || p.siteUrl)) || ''
+}
+
 function loginBrowserHeadersOf(db) {
   return !(db && db.settings && db.settings.loginBrowserHeaders === false)
 }
@@ -2728,7 +2733,7 @@ async function loginAndSave(providerId, { user, password, confirmUnknown = false
   if (!kind) {
     // 只读探测：/api/status、/api/v1/settings/public 等，不产生任何写操作
     detected = await providers
-      .detectProviderKind({ baseUrl: provider.baseUrl, timeoutMs: 5000 })
+      .detectProviderKind({ baseUrl: authBaseOf(provider), timeoutMs: 5000 })
       .catch(() => ({ kind: 'unknown', evidence: '探测失败' }))
     if (AUTH_KINDS.includes(detected.kind)) kind = detected.kind
   }
@@ -2747,7 +2752,7 @@ async function loginAndSave(providerId, { user, password, confirmUnknown = false
   }
 
   const result = await providers.loginProvider({
-    baseUrl: provider.baseUrl,
+    baseUrl: authBaseOf(provider),
     kind,
     user,
     password,
@@ -2804,7 +2809,7 @@ async function importAndSaveSession(providerId, input) {
   const provider = (await readDb()).providers.find((p) => p.id === providerId)
   if (!provider) throw new Error('站点不存在')
   const session = parseProviderSession(input)
-  const verified = await validateProviderSession({ baseUrl: provider.baseUrl, kind: provider.kind, session, knownUserId: provider.adminUserId })
+  const verified = await validateProviderSession({ baseUrl: authBaseOf(provider), kind: provider.kind, session, knownUserId: provider.adminUserId })
   const tokenEnc = await encryptSecret(session.token)
   const refreshEnc = session.refreshToken ? await encryptSecret(session.refreshToken) : null
   await mutate((db) => {
@@ -2854,7 +2859,7 @@ export async function refreshSiteUnitPrice(providerId) {
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) return null
   const unitPrice = await providers
-    .fetchSiteUnitPrice({ baseUrl: provider.baseUrl, timeoutMs: 5000 })
+    .fetchSiteUnitPrice({ baseUrl: authBaseOf(provider), timeoutMs: 5000 })
     .catch(() => null)
   if (!unitPrice) return null
   await mutate((db2) => {
@@ -2915,7 +2920,7 @@ async function renewProviderSession(providerId, { force = false, ignoreCooldown 
     if (provider.refreshTokenEnc) {
       try {
         result = await providers.refreshProviderToken({
-          baseUrl: provider.baseUrl,
+          baseUrl: authBaseOf(provider),
           refreshToken: await decryptSecret(provider.refreshTokenEnc),
           browserHeaders: loginBrowserHeadersOf(db),
         })
@@ -2946,7 +2951,7 @@ async function renewProviderSession(providerId, { force = false, ignoreCooldown 
       }
       const plain = JSON.parse(await decryptSecret(provider.loginCred))
       result = await providers.loginProvider({
-        baseUrl: provider.baseUrl, kind: provider.kind === 'relay' ? undefined : provider.kind,
+        baseUrl: authBaseOf(provider), kind: provider.kind === 'relay' ? undefined : provider.kind,
         user: plain.user, password: plain.password,
         browserHeaders: loginBrowserHeadersOf(db),
       })
@@ -3023,7 +3028,7 @@ export async function obtainLongLivedToken(providerId) {
   if (!['one-api', 'new-api'].includes(p.kind)) throw new Error('此站请使用账号登录自动续期，或导入站点后台生成的长期令牌')
   if (renewals.has(providerId)) throw new Error('此站正在续期，请稍后再试')
   const pending = (async () => {
-    const result = await providers.generateLongLivedToken({ baseUrl: p.baseUrl,
+    const result = await providers.generateLongLivedToken({ baseUrl: authBaseOf(p),
       adminToken: await revealAdminToken(providerId), userId: p.adminUserId })
     const encrypted = await encryptSecret(result.token)
     await mutate((db) => {
@@ -3102,7 +3107,7 @@ async function probeRefreshOnly(providerId) {
   if (!refreshToken) return { ok: false, reason: 'no-refresh-token' }
   try {
     const result = await providers.refreshProviderToken({
-      baseUrl: provider.baseUrl, refreshToken,
+      baseUrl: authBaseOf(provider), refreshToken,
       browserHeaders: loginBrowserHeadersOf(db),
     })
     const tokenEnc = await encryptSecret(result.token)
@@ -3147,14 +3152,27 @@ async function probeRefreshOnly(providerId) {
  * 定时「续期健康检查」：对所有「有 refresh_token 的 sub2api 站」做一次 refresh-only 探测。
  * 到期判断由调度器负责（settings.tokenHealthIntervalMinutes），这里只逐站探测。
  */
-export async function checkTokenRenewalHealth({ logger = console } = {}) {
+const HEALTH_PROBE_WINDOW_MS = 7 * 24 * 3600 * 1000
+
+export async function checkTokenRenewalHealth({ logger = console, now = Date.now() } = {}) {
   const db = await readDb()
-  const targets = db.providers.filter((p) => p.refreshTokenEnc)
   const results = []
-  for (const provider of targets) {
+  for (const provider of db.providers) {
+    if (!provider || !provider.refreshTokenEnc || provider.paused) continue
+    // 离到期还早的站不主动消耗旋转式 refresh_token；只在 7 天内到期或到期时间未知时探测。
+    const expiresAt = Date.parse(provider.adminTokenExpiresAt || '')
+    if (Number.isFinite(expiresAt) && expiresAt - now > HEALTH_PROBE_WINDOW_MS) {
+      results.push({ providerId: provider.id, providerName: provider.name, ok: false, skipped: 'not-near-expiry' })
+      continue
+    }
+    // 正在自动续期/用户手动操作时让路，别把「忙」记成刷新失败。
+    if (isRenewBusy(provider.id)) {
+      results.push({ providerId: provider.id, providerName: provider.name, ok: false, skipped: 'busy' })
+      continue
+    }
     const r = await testTokenRenewal(provider.id).catch((error) => ({ ok: false, error: String(error?.message || error) }))
     results.push({ providerId: provider.id, providerName: provider.name, ...r })
-    if (!r.ok) logger.warn?.(`[令牌健康] ${provider.name} 刷新失败：${r.error || r.reason || '未知原因'}`)
+    if (!r.ok && !r.skipped) logger.warn?.(`[令牌健康] ${provider.name} 刷新失败：${r.error || r.reason || '未知原因'}`)
   }
   return results
 }
@@ -3323,6 +3341,10 @@ export async function renewExpiringSessions({ db: knownDb = null, logger = conso
  */
 export function longTermTier(p, autoLogin, now = Date.now()) {
   const auto = autoLogin || {}
+  // 官方长期令牌没有固定到期日，不需要 refresh/重登，直接判「自动」。
+  if (p && p.adminTokenSource === 'long-lived' && p.tokenStatus !== 'invalid') {
+    return { tier: 'auto', reason: '官方长期令牌，无固定到期日' }
+  }
   const sync = p && p.browserSync ? p.browserSync : null
   const renewal = ['login', 'session'].includes(p && p.adminTokenSource)
     ? (p.refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && p.loginCred ? 'login' : null)
@@ -3340,11 +3362,14 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
   // 口径（用户定）：「手动登录一次之后，能不能永久自动续下去」。
   // auto 只给「能自我续期的凭据」：有账号密码且不吃验证码 —— 到期能自己重登。
   // 浏览器登录态 / 短期 refresh 都只是「现在还能撑」，撑不到永久 → 半自动。
-  if (auto.captchaBlocked === true) {
+  const captchaKind = String((p && p.captchaKind) || '').toLowerCase()
+  const softCaptcha = captchaKind === 'turnstile'
+  // Turnstile 可以交给后台浏览器自动通过，不算「无法程序化重登」。
+  if (auto.captchaBlocked === true && !(softCaptcha && auto.hasLoginCred === true)) {
     return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
   }
   if (auto.hasLoginCred === true) {
-    return { tier: 'auto', reason: '有账号密码，可自动重登，之后不用人工' }
+    return { tier: 'auto', reason: softCaptcha ? '有账号密码，可用浏览器自动登录过 Turnstile' : '有账号密码，可自动重登，之后不用人工' }
   }
   if (browserSynced) {
     return { tier: 'conditional', reason: '只有浏览器登录态，会话过期要重新登录' }
@@ -3368,17 +3393,29 @@ export function longTermTier(p, autoLogin, now = Date.now()) {
  */
 export function gradeLongTerm(provider, evidence, hasLogin, hasRefresh) {
   const ev = evidence || {}
+  if (provider && provider.adminTokenSource === 'long-lived' && provider.tokenStatus !== 'invalid') {
+    return { tier: 'auto', reason: '官方长期令牌，无固定到期日' }
+  }
   const seenCaptcha = provider && provider.browserLogin && provider.browserLogin.captchaType && provider.browserLogin.captchaType !== 'none'
+  const captchaKind = String((provider && provider.captchaKind) || '').toLowerCase()
+  const detectedKind = String((provider && provider.browserLogin && provider.browserLogin.captchaType) || '').toLowerCase()
+  const softCaptcha = captchaKind === 'turnstile' || detectedKind === 'turnstile'
   const captcha = ev.login === 'captcha' || Boolean(provider && provider.tokenCaptchaAt) || Boolean(seenCaptcha)
+  const hardCaptcha = captcha && !(softCaptcha && hasLogin)
   // 令牌当前已被站点作废（401/invalid）时，probe 里「refresh 曾实测 ok」是旧证据，不算数。
   // 「冷却中」这种节流不算失败——那种情况 tokenStatus 仍是 ok。
   const tokenDead = Boolean(provider && provider.tokenStatus === 'invalid')
-  if (ev.login === 'ok' && !tokenDead) return { tier: 'auto', reason: '账号登录实测成功，可自动重登' }
+  // 后台浏览器自动登录实测成功（browserLogin.phase === 'captured'）同样算「登录实测成功」
+  const browserLoginOk = Boolean(provider && provider.loginCred && provider.browserLogin
+    && provider.browserLogin.phase === 'captured' && !tokenDead)
+  if ((ev.login === 'ok' || browserLoginOk) && !tokenDead) {
+    return { tier: 'auto', reason: browserLoginOk ? '浏览器自动登录实测成功，可自动重登' : '账号登录实测成功，可自动重登' }
+  }
   if (ev.refresh === 'ok' && !tokenDead) return { tier: 'auto', reason: 'refresh 实测可用，可自动轮换续期' }
-  if (tokenDead && captcha) return { tier: 'manual', reason: '令牌已失效，且登录要人机验证，需你手动重登一次' }
+  if (tokenDead && hardCaptcha) return { tier: 'manual', reason: '令牌已失效，且登录要人机验证，需你手动重登一次' }
   if (tokenDead) return { tier: 'conditional', reason: '令牌已失效，需重新登录或同步浏览器登录态' }
-  if (captcha) return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
-  if (hasLogin) return { tier: 'auto', reason: '有账号密码，可自动重登（未实测）' }
+  if (hardCaptcha) return { tier: 'manual', reason: '登录强制人机验证，无法程序化重登' }
+  if (hasLogin) return { tier: 'auto', reason: softCaptcha ? '有账号密码，可用浏览器自动登录过 Turnstile（未实测）' : '有账号密码，可自动重登（未实测）' }
   if (ev.browser === 'found-valid' || ev.browser === 'unknown') {
     return { tier: 'conditional', reason: '只有浏览器登录态，会话过期要重新登录' }
   }
@@ -3666,8 +3703,12 @@ export async function backfillLoginUserNames({ logger } = {}) {
  */
 export function shouldAutoBrowserLogin(provider, longTerm, settings, now = Date.now()) {
   if (!provider || !provider.loginCred) return false
+  const kind = String(provider.captchaKind || '').toLowerCase()
+  // Turnstile 站点默认允许「续期链失败后自动开后台浏览器过验证」；其它验证码默认关闭，需显式开启。
+  const soft = kind === 'turnstile'
   if (settings && settings.browserLoginOnExpiry === false) return false
-  if (longTerm && longTerm.tier === 'auto') return false
+  if (settings && settings.browserLoginOnExpiry !== true && !soft) return false
+  if (longTerm && longTerm.tier === 'auto' && !soft) return false
   const cycle = String(provider.adminTokenExpiresAt || '')
   const last = provider.browserLoginAuto || null
   if (last && String(last.cycle || '') === cycle && cycle) return false
@@ -3709,16 +3750,31 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
   // 最近一次续期链的结果是「全链验证」的直接证据；链刚失败就不能再标完全自动，
   // 哪怕旧 probe 记过 refresh ok（格子云就是拿旧证据盖住了过期与登录失败）。
   const chain = provider && provider.renewChain
-  const chainFailed = Boolean(chain && chain.final === 'failed')
+  // 冷却中/稍后再试不是真正的失败，不能因此把站降档
+  const chainCooldown = Boolean(chain && /冷却中/.test(String(chain.error || '')))
+  const chainFailed = Boolean(chain && chain.final === 'failed' && !chainCooldown)
   const chainOk = Boolean(chain && chain.final === 'renewed')
-  const renewError = String((provider && provider.tokenRenewError) || '').trim()
+  const rawRenewError = String((provider && provider.tokenRenewError) || '').trim()
+  const renewError = /冷却中/.test(rawRenewError) ? '' : rawRenewError
   const refreshOk = !tokenDead && !renewError && ev.refresh === 'ok'
-  const loginOk = !tokenDead && !renewError && ev.login === 'ok'
+  const browserLoginOk = Boolean(provider && provider.loginCred && provider.browserLogin
+    && provider.browserLogin.phase === 'captured' && !tokenDead)
+  const loginOk = !tokenDead && !renewError && (ev.login === 'ok' || browserLoginOk)
   const verified = !chainFailed && (refreshOk || loginOk || (chainOk && !tokenDead))
   const noCreds = !(provider && (provider.loginCred || provider.refreshTokenEnc))
   // 已经过期/失效：以前验证得多好都不叫完全自动，先让用户确认一次
   if (tokenDead) {
     return { tier4: 'manual', reason4: '令牌已过期或失效，续期链还没接上，需要你确认一次' }
+  }
+  if (provider && provider.adminTokenSource === 'long-lived') {
+    return { tier4: 'silent', reason4: '官方长期令牌，不会过期，不需要续期' }
+  }
+  if (chainFailed) {
+    const loginCred = Boolean(provider && provider.loginCred)
+    if (softCaptcha && loginCred) {
+      return { tier4: 'assisted', reason4: '续期失败，但可用浏览器自动登录过一次验证' }
+    }
+    return { tier4: 'manual', reason4: '最近一次续期失败，需要你重新登录一次' }
   }
   if (noCreds && !verified) return { tier4: 'manual', reason4: '没有任何自动入口，过期只能人工重登' }
   // 有凭据 ≠ 跑通：没实测过的账号密码不能标完全自动
