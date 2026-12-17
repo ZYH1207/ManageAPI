@@ -85,7 +85,7 @@ export function localNetworkOutageOf({ failed = [], recent = [], now = Date.now(
 }
 
 /**
- * @param {{providerId?:string, offerId?:string, offerIds?:string[], limit?:number, lite?:boolean, cache?:'always'|'auto'}} options
+ * @param {{providerId?:string, offerId?:string, offerIds?:string[], limit?:number, lite?:boolean, cache?:'always'|'auto', onProgress?:Function}} options
  *   lite —— 调用方期望的轻量形态（自动路由轮巡用）；cache:'auto' 时若赶上
  *          缓存补测会被升级成完整形态（4 发），见 autoProbeShape
  *   cache —— 'always'（默认，手动探测）每次都测缓存；'auto'（定时探测与
@@ -93,7 +93,24 @@ export function localNetworkOutageOf({ failed = [], recent = [], now = Date.now(
  *           下一次探测升级全量，其余发 2 发
  * @returns {Promise<Array>} 每个目标的探测结果
  */
-export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite = false, cache = 'always' } = {}) {
+export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite = false, cache = 'always', onProgress = null } = {}) {
+  const emit = (event) => {
+    if (typeof onProgress !== 'function') return
+    try { onProgress(event) } catch { /* 进度回调失败不影响探测 */ }
+  }
+  const stage = (index) => {
+    const offer = targets[index]
+    return {
+      type: 'stage',
+      index: index + 1,
+      total: targets.length,
+      offerId: offer?.id || null,
+      model: offer?.upstreamName || offer?.modelKey || '',
+      site: db.providers.find((p) => p.id === offer?.providerId)?.name || '',
+      stage: 'preflight',
+      message: '连接站点 / 检查 Key',
+    }
+  }
   const db = await store.readDb()
 
   // 探针目标与路由/比价同口径：下线、暂停、忽略的都不探（手动指定 offerId 时也拦，避免定时任务漏网）。
@@ -201,6 +218,7 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       const index = cursor
       cursor += 1
       const offer = targets[index]
+      emit({ ...stage(index), stage: 'start', message: '开始探测' })
       const provider = db.providers.find((p) => p.id === offer.providerId)
       if (!provider) continue
       const credential = credentialFor(offer)
@@ -212,6 +230,7 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       // L1/L2 预检（零 token）：DNS/TCP/TLS + /models。连不上或 Key 失效就不发
       // 对话请求——那种站既拿不到结论，又要占满 45 秒并发槽（codexpert 站实测
       // 一轮被拖七分钟）。预检通过才进 L3（真花钱的对话探测）
+      emit({ ...stage(index), stage: 'preflight', message: '连接站点 / 检查 Key' })
       const pre = await preflight({ baseUrl: provider.baseUrl, apiKey })
       if (!pre.ok) {
         results[index] = {
@@ -228,6 +247,7 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
         continue
       }
       const shape = shapeByOffer.get(offer.id) || { lite, withCache: true }
+      emit({ ...stage(index), stage: 'requests', message: lite ? '发 2 个请求：指纹/计费、截断' : '发 4 个请求：指纹/计费、截断、缓存×2' })
       const record = await probeModel({
         baseUrl: provider.baseUrl,
         apiKey,
@@ -238,6 +258,7 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       record.preflight = { layer: null, ms: pre.ms, modelCount: pre.modelCount }
       // 先只收集结果，落盘在批量网络异常判断之后（见下）
       results[index] = { offerId: offer.id, providerId: offer.providerId, ...record }
+      emit({ ...stage(index), stage: 'done', ok: Boolean(record.ok), message: record.ok ? '探测完成' : (record.error || '探测失败') })
     }
   }
   await Promise.all(

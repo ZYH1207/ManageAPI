@@ -9059,7 +9059,8 @@ function renderProbes() {
     probeFilters.groups.size ? t('{n} 个分组', { n: probeFilters.groups.size }) : '',
     probeFilters.models.size ? t('{n} 个模型', { n: probeFilters.models.size }) : '',
   ].filter(Boolean).join(' · ')
-  // 多选：每组是一列可勾的复选项（站点 / 分组 / 模型各自可多选，一条不用逐个探）
+  // 多选：每组是可勾的复选项（站点 / 分组 / 模型各自可多选，一条不用逐个探）
+  // 复选项用 label 包一层是为了点击整行都能勾；span 必须允许收缩，长名字省略号。
   const filterChecks = (field, label, picked, options) => `
     <div class="probe-filter-group">
       <div class="probe-filter-head">${esc(label)}${picked.size ? `<span class="hint"> · ${esc(t('已选 {n}', { n: picked.size }))}</span>` : ''}</div>
@@ -9088,6 +9089,16 @@ function renderProbes() {
   const fullTip = t(
     '全量探测：每个模型发 4 个请求——Lite 的两发之外，再连发两次同一段长前缀测缓存命中率（看第二次报的 cached_tokens / prompt_tokens），中间等 1.5 秒让上游把缓存写进去。最贵的是截断那一发（最多 1500 token）。探完评分里「缓存」那栏才有新数字。',
   )
+  // 原生 title 只在悬停一两秒后冒一行小字，Mate 40 上根本看不清。
+  // 方案按钮做成「自己包一组」：按钮旁挂一个 ⓘ，鼠标 / 键盘聚焦都展开完整方案卡，
+  // title 保留给纯文字环境（测试、无障碍），两处文案同源，不另抄一份。
+  const probeRunMode = (action, label, tip) => `
+    <span class="probe-run-mode">
+      <button class="primary" data-act="${action}" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(tip)}">${esc(label)}</button>
+      <button class="probe-scheme-btn" type="button" aria-label="${esc(t('查看{name}方案', { name: label }))}" title="${esc(tip)}">?</button>
+      <span class="probe-scheme-card" role="tooltip">${esc(tip)}</span>
+    </span>`
+  const siteModeActive = probeViewMode === 'site'
   const intro = `
     <div class="card">
       <div class="probe-top">
@@ -9095,8 +9106,8 @@ function renderProbes() {
           <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
             <div style="font-weight:500">${t('主动探测')}</div>
             <div class="probe-run-modes">
-              <button class="primary" data-act="probe-all-lite" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(liteTip)}">${esc(t('Lite 探测（{n} 个）', { n: probeTargets.length }))}</button>
-              <button class="primary" data-act="probe-all-full" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(fullTip)}">${esc(t('全量探测（{n} 个）', { n: probeTargets.length }))}</button>
+              ${probeRunMode('probe-all-lite', t('Lite 探测（{n} 个）', { n: probeTargets.length }), liteTip)}
+              ${probeRunMode('probe-all-full', t('全量探测（{n} 个）', { n: probeTargets.length }), fullTip)}
             </div>
           </div>
           <div class="probe-body-main">
@@ -9111,6 +9122,12 @@ function renderProbes() {
                   ${probeFiltered ? `<button class="ghost tiny" data-act="clear-probe-filter">${t('清除筛选')}</button>` : ''}
                 </div>
               </span>
+            </span>
+            <span class="probe-view-switch" role="tablist" aria-label="${esc(t('展示方式'))}">
+              <button class="${siteModeActive ? 'active' : ''}" data-act="set-probe-view" data-mode="site" role="tab" aria-selected="${siteModeActive}"
+                title="${esc(t('按站点分组：每个站点一张表，看哪家状态异常最直观'))}">${t('站点模式')}</button>
+              <button class="${siteModeActive ? '' : 'active'}" data-act="set-probe-view" data-mode="model" role="tab" aria-selected="${!siteModeActive}"
+                title="${esc(t('按模型整合：同一个模型跨站点的供给并成一张表，和智能决策页一样'))}">${t('模型模式')}</button>
             </span>
           </div>
           <div class="probe-settings">
@@ -9139,8 +9156,44 @@ function renderProbes() {
       </div>
     </div>`
 
-  const blocks = providersWithOffers.map((provider) => {
-    const offers = state.offers.filter((o) => o.providerId === provider.id)
+  // 两种展示口径共用下面这套行渲染：site = 每站一张表，model = 跨站按身份键合并。
+  // model 分组走 identityOf/displayModel（与智能决策、比价页同一份合并表），
+  // 不再自己写一份 trim / 小写归一化——口径漂移是这项目最容易踩的坑。
+  const groups = []
+  if (siteModeActive) {
+    for (const provider of providersWithOffers) {
+      groups.push({
+        key: provider.id,
+        title: provider.name,
+        sub: t('{n} 个模型', { n: state.offers.filter((o) => o.providerId === provider.id).length }),
+        offers: state.offers.filter((o) => o.providerId === provider.id),
+      })
+    }
+  } else {
+    const byModel = new Map()
+    for (const offer of state.offers) {
+      const id = identityOf(offer.modelKey || offer.upstreamName) || offer.upstreamName
+      const bucket = byModel.get(id) || { key: id, offers: [] }
+      bucket.offers.push(offer)
+      byModel.set(id, bucket)
+    }
+    for (const [id, bucket] of byModel) {
+      if (!bucket.offers.length) continue
+      groups.push({
+        key: id,
+        title: displayModel(id),
+        sub: t('{n} 条供给 · {m} 个站点', {
+          n: bucket.offers.length,
+          m: new Set(bucket.offers.map((o) => o.providerId)).size,
+        }),
+        offers: bucket.offers,
+      })
+    }
+    groups.sort((a, b) => String(a.title).localeCompare(String(b.title)))
+  }
+
+  const blocks = groups.map((group) => {
+    const offers = group.offers
     const rows = offers.map((offer) => {
       const score = state.scores[offer.id]
       const status = PROBE_STATUS[score?.status || 'unknown']
@@ -9148,17 +9201,38 @@ function renderProbes() {
       // 冷却中（额度不足/限流/模型不在分组）单独标出来：可用率看不出问题，
       // 但路由会跳过它。冷却到期但还没探到成功也一样（待复测），两种都标
       const cool = score?.blocked || score?.pendingRecovery || null
+      // 渠道状态只在「探针没有当前结论」时顶上显示：后台有这条渠道状态才显示，
+      // 没有就保持原来那枚「未探测 / 证据不足 / 评分过期」。它不进 score.status、
+      // 不改 tags / admission / routable，网关该不该派活仍只听探针与真实流量。
+      const channel = score?.channelFallback
+      const channelSpec = channel ? channelStatusOf(channel.status) : null
+      const channelTip = channel
+        ? [
+            t('来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'),
+            channel.group ? `${t('渠道')}：${channel.group}` : '',
+            channel.availability === null || channel.availability === undefined
+              ? ''
+              : `${t('可用率 · 7 天')}：${channelPct(channel.availability)}`,
+            channel.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
+          ].filter(Boolean).join(' · ')
+        : ''
       const statusCell = cool
         ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>`
-        : `<span class="badge ${status.cls}">${status.label}</span>${
-            // 证据量：同样的「健康」，1 个样本和 10 个样本确定性差很多
-            score && score.confidence !== 'high'
-              ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
-              : ''
-          }`
+        : channelSpec
+          ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${
+              score && score.confidence !== 'high'
+                ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
+                : ''
+            }`
+          : `<span class="badge ${status.cls}">${status.label}</span>${
+              // 证据量：同样的「健康」，1 个样本和 10 个样本确定性差很多
+              score && score.confidence !== 'high'
+                ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
+                : ''
+            }`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${offer.group ? ` ${groupChipHtml(offer.providerId, offer.group)}` : ''}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
+          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${siteModeActive ? '' : `<span class="probe-site-group"><span class="probe-site-line">${esc(providerName(offer.providerId))}</span>${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>`}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
           <td>${statusCell}</td>
           <td class="num">${pctCell(score?.availability)}</td>
           <td class="num">${pctCell(score?.fingerprintRate)}</td>
@@ -9173,21 +9247,21 @@ function renderProbes() {
         </tr>`
     }).join('')
 
-    const panelKey = `probe:${provider.id}`
+    const panelKey = `probe:${siteModeActive ? 'site' : 'model'}:${group.key}`
     const isCollapsed = collapsedPanels.has(panelKey)
 
     return `
       <div class="table-wrap">
         <div class="group-head">
           <button class="ghost tiny" data-act="toggle-panel" data-panel="${esc(panelKey)}">${isCollapsed ? '▸' : '▾'}</button>
-          <span class="model">${esc(provider.name)}</span>
-          <span class="count">${offers.length} 个模型</span>
+          <span class="model">${esc(group.title)}</span>
+          <span class="count">${esc(group.sub)}</span>
         </div>
         ${isCollapsed ? '' : `
         <table class="probe-table">
           ${PROBE_COLS}
           <thead><tr>
-            <th>模型</th><th>状态</th>
+            <th>${esc(siteModeActive ? t('模型') : t('站点 / 模型'))}</th><th>状态</th>
             <th class="num">可用率</th><th class="num">指纹</th>
             <th class="num">截断</th><th class="num">计费</th>
             <th class="num">TTFT</th><th title="${esc(t('最近一次有效证据（探针或真实调用）'))}">${t('最近证据')}</th><th></th>
@@ -9198,7 +9272,140 @@ function renderProbes() {
   }).join('')
 
   view.innerHTML = `${intro}
+    ${probeProgressHtml()}
     ${blocks}`
+}
+
+// --------------------------------------------------------------- 探测进度卡
+//
+// 探测一轮可能几十秒到几分钟（每个模型 2~4 个真实请求、站点限流时更久）。
+// 之前按钮转两下就停、只剩一句 toast，没法判断任务到底在跑还是已经完了。
+// 现在前端在发 POST 前接上 /api/probes/stream/<jobId>，服务端按每条供给的真实
+// 阶段推事件：连接站点 → 发请求 → 完成。事件全部到了才收起进度条。
+let probeProgress = null
+
+function probeProgressHtml() {
+  if (!probeProgress) return ''
+  const { total, done, stageLabel, message, finished } = probeProgress
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+  // 服务端 done 事件显式 ok:false 表示任务本身失败；探测结果里有 ok:false 只是某条模型失败，
+  // 那属于「完成但有失败项」，不能把整条进度条涂红。
+  const state = finished?.error || finished?.ok === false ? 'error' : finished ? 'done' : 'running'
+  return `
+    <div class="probe-progress ${state}" role="status" aria-live="polite">
+      <div class="probe-progress-head">
+        <span class="probe-progress-title">${state === 'done' ? esc(t('探测完成')) : state === 'error' ? esc(t('探测失败')) : esc(t('正在探测'))}</span>
+        <span class="probe-progress-count">${done} / ${total}${finished && !finished.error ? ` · ${t('成功 {n}', { n: finished.okCount })}` : ''}</span>
+      </div>
+      <div class="probe-progress-bar"><i style="width:${state === 'error' ? 100 : pct}%"></i></div>
+      <div class="probe-progress-detail">${esc(finished?.error || `${stageLabel ? `${stageLabel} · ` : ''}${message || t('准备中…')}`)}</div>
+    </div>`
+}
+
+function paintProbeProgress() {
+  const view = $('#view-probes')
+  if (!view || activeTab !== 'probes') return
+  const box = view.querySelector('.probe-progress')
+  if (box) {
+    box.outerHTML = probeProgressHtml()
+    translateDom(box.parentElement || view)
+    return
+  }
+  // 进度从无到有：插在主动探测卡和第一张表之间
+  const card = view.querySelector('.card')
+  const wrap = document.createElement('div')
+  wrap.innerHTML = probeProgressHtml()
+  if (wrap.firstElementChild) {
+    card?.after(wrap.firstElementChild)
+    translateDom(view)
+  }
+}
+
+/** 接 SSE 流；原生 EventSource 会自动重连，服务端任务结束推 close 后我们显式关掉。 */
+function watchProbeJob(jobId, { onDone } = {}) {
+  return new Promise((resolve) => {
+    const source = new EventSource(`/api/probes/stream/${encodeURIComponent(jobId)}`)
+    let settled = false
+    const handle = (event) => {
+      let data = {}
+      try { data = JSON.parse(event.data || '{}') } catch { return }
+      if (data.type === 'stage') {
+        probeProgress = {
+          ...(probeProgress || { total: data.total || 0, done: 0 }),
+          total: data.total || probeProgress?.total || 0,
+          done: data.stage === 'done' ? (probeProgress?.done || 0) + 1 : (probeProgress?.done || 0),
+          stageLabel: `${data.site}${data.model ? ` · ${data.model}` : ''}`,
+          message: data.message || '',
+        }
+        paintProbeProgress()
+      } else if (data.type === 'done') {
+        const okCount = Array.isArray(data.results) ? data.results.filter((r) => r?.ok).length : 0
+        probeProgress = {
+          ...(probeProgress || { total: 0 }),
+          done: data.total || (Array.isArray(data.results) ? data.results.length : (probeProgress?.total || 0)),
+          finished: { ...data, okCount },
+        }
+        paintProbeProgress()
+        finish(data)
+      } else if (data.type === 'close') {
+        finish(null)
+      }
+    }
+    source.onmessage = handle
+    // 服务端把每条消息同时写成 `event: <type>` 和带 type 的 data。
+    // onmessage 只收无名帧，具名帧必须显式绑；不绑 done 就永远等不到结果。
+    for (const type of ['start', 'stage', 'done', 'close']) {
+      source.addEventListener(type, handle)
+    }
+    source.onerror = () => {
+      // 网络抖动时 EventSource 自己会重连；这里不提前判失败
+      if (settled) return
+    }
+    if (onDone) {
+      source.addEventListener('done', (event) => {
+        try { onDone(JSON.parse(event.data)) } catch { /* 结果解析失败不阻塞 */ }
+      })
+    }
+  })
+}
+
+/** 统一的手动探测入口：单条和批量都走异步 job + 进度条，不再用假 toast 冒充进度。 */
+async function runProbeJob(payload, { label, button, lite } = {}) {
+  probeProgress = { total: 0, done: 0, stageLabel: '', message: t('正在启动探测…'), finished: null }
+  paintProbeProgress()
+  try {
+    const started = await api('POST', '/api/probes/run', { ...payload, asyncJob: true })
+    const done = await watchProbeJob(started.jobId, {
+      onDone: (result) => {
+        if (result?.ok && result.state) state = result.state
+      },
+    })
+    if (done?.ok) {
+      const results = done.results || []
+      const okCount = results.filter((r) => r?.ok).length
+      toast(`${label}${t('完成 {n} 个，成功 {m} 个', { n: results.length, m: okCount })}`)
+      render()
+      void refreshProbeSpendNow()
+    } else if (done?.error) {
+      toast(done.error, true)
+    }
+    return done
+  } catch (error) {
+    probeProgress = { ...(probeProgress || {}), finished: { error: error?.message || String(error) } }
+    paintProbeProgress()
+    toast(error?.message || String(error), true)
+    return null
+  } finally {
+    if (button) {
+      button.disabled = false
+      button.classList.remove('is-busy')
+    }
+    // 留 3 秒让人看清最后一条结果，然后收起进度条；重绘后 DOM 自然消失
+    setTimeout(() => {
+      probeProgress = null
+      if (activeTab === 'probes') paintProbeProgress()
+    }, 3000)
+  }
 }
 
 // --------------------------------------------------------------- 探针花费
@@ -9611,12 +9818,14 @@ function renderGateway() {
         </td>
         <td class="num">
           <div class="gw-key-mode-picker">
-            <button class="gw-key-mode manual${manualActive ? ' active' : ''}${mode === 'smart' ? ' ghost-active' : ''}"
+            <button class="gw-key-mode manual${manualActive ? ' active' : ''}${(mode === 'smart' || mode === 'optionalSmart') ? ' ghost-active' : ''}"
               data-act="gwkey-manual-mode" title="${esc(t('自己勾选站点、分组和模型；只有这里选中的才会输出'))}">${t('选择模型')}${manualActive ? ` <span>${accessCount}</span>` : ''}</button>
             <button class="gw-key-mode smart${mode === 'smart' ? ' active' : ''}${manualActive ? ' ghost-active' : ''}"
               data-act="gwkey-smart-mode" title="${esc(t('按智能决策选模型；同一模型换站时，客户端重新拉取模型列表后会看到新的站点名'))}">${t('智能决策')}</button>
+            <button class="gw-key-mode optional${mode === 'optionalSmart' ? ' active' : ''}${accessCount > 0 && mode === 'optionalSmart' ? ' has-count' : ''}"
+              data-act="gwkey-optional-smart-mode" title="${esc(t('在智能决策放出的模型里只选一部分；不勾就是智能决策全量，选中模型内部的排序和切站与智能决策一致'))}">${t('可选智能')}${mode === 'optionalSmart' && accessCount > 0 ? ` <span>${accessCount}</span>` : ''}</button>
           </div>
-          <button class="ghost" data-act="edit-gwkey-models" title="${esc(t('设置此 Key 手动选择的模型'))}">${icon('filter')}${manualActive ? t('编辑所选') : t('选择')}</button>
+          <button class="ghost" data-act="edit-gwkey-models" title="${esc(t('设置此 Key 输出的模型'))}">${icon('filter')}${manualActive || mode === 'optionalSmart' ? t('编辑所选') : t('选择')}</button>
           <button class="ghost" data-act="copy-gwkey">复制</button>
           <button class="ghost danger" data-act="del-gwkey">删除</button>
         </td>
@@ -9823,7 +10032,7 @@ function renderGateway() {
 }
 
 function gatewayKeyModeOf(record) {
-  if (record?.modelAccessMode === 'manual' || record?.modelAccessMode === 'smart') return record.modelAccessMode
+  if (['manual', 'smart', 'optionalSmart'].includes(record?.modelAccessMode)) return record.modelAccessMode
   return record?.modelAccess?.enabled ? 'manual' : 'smart'
 }
 function gatewayKeyManualActiveOf(record) {
@@ -9859,6 +10068,11 @@ function openGatewayModelAccess(id, modalOptions = {}) {
   const rowsOf = (groups, site) =>
     groups.flatMap((group) => (group.models || []).map((model) => rowKeyOf(site, group, model)))
   const selectedRows = new Set()
+  if (modalOptions.clearSelection) {
+    // 切到可选智能时从空名单开始，空名单 = 智能决策全量；用户勾几类就只放几类。
+    access.models = []
+    access.scopes = []
+  }
   for (const scope of Array.isArray(access.scopes) ? access.scopes : []) {
     selectedRows.add(JSON.stringify([scope.providerId, scope.group || '', scope.model]))
   }
@@ -9916,13 +10130,14 @@ function openGatewayModelAccess(id, modalOptions = {}) {
   wrap.id = 'gateway-model-access-modal'
   wrap.innerHTML = `
     <div class="modal-backdrop" data-act="close-gw-model-access"></div>
-    <form class="modal-panel gw-model-panel" data-form="gateway-model-access" data-key-id="${esc(id)}" data-smart-mode="${modalOptions.smartMode ? '1' : ''}" role="dialog" aria-modal="true">
+    <form class="modal-panel gw-model-panel" data-form="gateway-model-access" data-key-id="${esc(id)}" data-smart-mode="${modalOptions.smartMode ? '1' : ''}" data-optional-smart-mode="${modalOptions.optionalSmartMode ? '1' : ''}" role="dialog" aria-modal="true">
       <div class="modal-head"><h3>${esc(record.name)} · ${t('模型')}</h3><button type="button" class="ghost" data-act="close-gw-model-access">${t('关闭')}</button></div>
       <div class="modal-body">
         <div class="gw-model-toolbar">
           <strong><span data-gw-selected-count>${selectedRows.size}</span> ${t('个模型')}</strong>
         </div>
-        ${modalOptions.smartMode ? `<p class="hint gw-key-mode-note">${t('从智能决策切到手动选择：请勾选要固定输出的模型；取消可回到智能决策。')}</p>` : ''}
+        ${modalOptions.smartMode ? `<p class="hint gw-key-mode-note">${t('从智能类模式切到手动选择：请勾选要固定输出的模型；取消可回到原模式。')}</p>` : ''}
+        ${modalOptions.optionalSmartMode ? `<p class="hint gw-key-mode-note">${t('可选智能：只勾选智能决策放出的模型中的一部分；一个都不勾等于智能决策全量。选中模型内部仍按智能决策排序、准入和切站。')}</p>` : ''}
         <p class="hint" title="${t('关闭时保持原有模型列表；选中的站点或分组会勾选其下全部模型。只列出智能决策中的未忽略模型。')}">${t('只列未忽略的模型')}</p>
         <div class="gw-model-tree">${treeHtml}</div>
       </div>
@@ -10219,6 +10434,7 @@ async function loadChannels({ force = false } = {}) {
 // 智能决策页要用渠道状态补「未实测模型」的指标，但 /api/state 自己不打站点。
 // 进决策页时后台拉一次渠道状态（服务端 30 秒缓存）填充后端内存，再刷一次 state
 // 就能在表格里看到渠道状态/历史平均这两层兜底。失败静默，不影响决策本身。
+// 探针页的无探针显示兜底走同一条 warm 路径，别各写一份抓取逻辑。
 let decisionChannelFetchAt = 0
 let decisionChannelFetching = false
 function ensureDecisionChannelMetrics() {
@@ -12536,6 +12752,11 @@ const collapsedPanels = new Set()
 /** 与 route-view 的 expandedGroups 同步的本地镜像（判断用） */
 const expandedGroupsLocal = new Set()
 
+/** 探针页的展示口径：site = 每站一张表（默认），model = 跨站按同一个模型整合。
+ *  和智能决策页一样按模型聚合，但这里只换分组方式，准入/评分口径一点不动。 */
+const PROBE_VIEW_MODE_KEY = 'manageapi.probeViewMode'
+let probeViewMode = localStorage.getItem(PROBE_VIEW_MODE_KEY) === 'model' ? 'model' : 'site'
+
 /** 探针页的筛选条件：站点 / 分组 / 模型都能多选，类内取并集、三类取交集。
  *  空集合 = 该类不限制；选中的都是 multi-select 里勾过的值。
  *  存模块级变量：探测完 re-render 不丢，切页回来也还在。 */
@@ -12772,7 +12993,7 @@ function setTab(name) {
     renderChannels()
     translateDom($('#view-channels') || document.body)
   }
-  if (name === 'decision') {
+  if (name === 'decision' || name === 'probes') {
     void ensureDecisionChannelMetrics()
   }
   if (name === 'protocol') {
@@ -14881,6 +15102,25 @@ if (chartSiteBtn) {
     return
   }
 
+  if (action === 'set-probe-view') {
+    const next = actionButton.dataset.mode === 'model' ? 'model' : 'site'
+    if (next === probeViewMode) return
+    probeViewMode = next
+    try {
+      localStorage.setItem(PROBE_VIEW_MODE_KEY, probeViewMode)
+    } catch {
+      /* 隐私模式下 localStorage 可能不可用 */
+    }
+    renderProbes()
+    translateDom($('#view-probes') || document.body)
+    toast(
+      probeViewMode === 'site'
+        ? t('探针已切到站点模式：每站一张表，看哪家异常最直观')
+        : t('探针已切到模型模式：同一个模型跨站点的供给并成一张表'),
+    )
+    return
+  }
+
   if (action === 'set-price-board-scope') {
     const next = actionButton.dataset.scope === 'routed' ? 'routed' : 'all'
     if (next === priceBoardScope) return
@@ -15690,24 +15930,9 @@ if (chartSiteBtn) {
 
   if (action === 'probe') {
     const offerId = actionButton.closest('[data-offer]').dataset.offer
-    toast('正在探测，需要几秒到几十秒…')
-    await withBusy(actionButton, async () => {
-      const result = await api('POST', '/api/probes/run', { offerId, limit: 1 })
-      state = result
-      render()
-      void refreshProbeSpendNow()
-      const probe = result.probeResults[0]
-      if (!probe) return
-      if (!probe.ok) {
-        toast(`探测失败：${probe.error}`, true)
-        return
-      }
-      const issues = []
-      if (probe.fingerprintOk === false) issues.push('指纹异常')
-      if (probe.truncated === true) issues.push('输出被截断')
-      if (probe.billingInflated === true) issues.push('用量虚报')
-      toast(issues.length ? `探测完成：${issues.join('、')}` : '探测完成：一切正常', issues.length > 0)
-    })
+    actionButton.disabled = true
+    actionButton.classList.add('is-busy')
+    await runProbeJob({ offerId, limit: 1 }, { label: t('单条探测 '), button: actionButton })
     return
   }
 
@@ -15770,15 +15995,10 @@ if (chartSiteBtn) {
       )
     )
       return
-    toast(lite ? '正在 Lite 探测（每模型 2 发）…' : '正在全量探测（每模型 4 发）…')
-    await withBusy(actionButton, async () => {
-      const result = await api('POST', '/api/probes/run', { offerIds: targets.map((o) => o.id), lite })
-      state = result
-      render()
-      void refreshProbeSpendNow()
-      const okCount = result.probeResults.filter((r) => r.ok).length
-      toast(`探测 ${result.probeResults.length} 个，成功 ${okCount}`)
-    })
+    await runProbeJob(
+      { offerIds: targets.map((o) => o.id), lite },
+      { label: lite ? t('Lite 探测 ') : t('全量探测 '), button: actionButton, lite },
+    )
     return
   }
 
@@ -15810,26 +16030,31 @@ if (chartSiteBtn) {
     return
   }
 
-  if (action === 'gwkey-manual-mode' || action === 'gwkey-smart-mode') {
+  if (action === 'gwkey-manual-mode' || action === 'gwkey-smart-mode' || action === 'gwkey-optional-smart-mode') {
     const id = actionButton.closest('[data-gwkey]').dataset.gwkey
     const manual = action === 'gwkey-manual-mode'
+    const targetMode = manual ? 'manual' : action === 'gwkey-smart-mode' ? 'smart' : 'optionalSmart'
     const record = state.gateway?.keys?.find((k) => k.id === id)
     if (!record) return
-    if (manual && gatewayKeyModeOf(record) === 'smart') {
-      // 从智能决策切回手动：先打开选择器。取消 / 一个都不勾会保留旧名单，不影响智能决策生效。
+    const currentMode = gatewayKeyModeOf(record)
+    if (currentMode === targetMode) {
+      toast(targetMode === 'smart' ? t('当前已经是智能决策模式') : targetMode === 'optionalSmart' ? t('当前已经是可选智能模式') : t('当前已经是手动选择模式'))
+      return
+    }
+    if (manual && (currentMode === 'smart' || currentMode === 'optionalSmart')) {
+      // 从智能类模式切回手动：先打开选择器。取消 / 一个都不勾会保留旧名单，不影响原模式生效。
       openGatewayModelAccess(id, { smartMode: true })
       return
     }
-    if (!manual && gatewayKeyModeOf(record) === 'smart') {
-      toast(t('当前已经是智能决策模式'))
+    if (targetMode === 'optionalSmart') {
+      // 可选智能从空名单开始：一个都不勾就是智能决策全量，勾几个就只放几个。
+      openGatewayModelAccess(id, { optionalSmartMode: true, clearSelection: true })
       return
     }
     await withBusy(actionButton, async () => {
-      state = await api('PATCH', `/api/gateway/keys/${id}`, {
-        modelAccessMode: manual ? 'manual' : 'smart',
-      })
+      state = await api('PATCH', `/api/gateway/keys/${id}`, { modelAccessMode: targetMode })
       render()
-      toast(manual ? t('已改为手动选择模型') : t('已改为智能决策模型'))
+      toast(targetMode === 'manual' ? t('已改为手动选择模型') : t('已改为智能决策模型'))
     })
     return
   }
@@ -16083,12 +16308,11 @@ document.addEventListener('submit', async (event) => {
       return { providerId, group, model }
     })
     const fromSmart = modelAccessForm.dataset.smartMode === '1' && scopes.length === 0
+    const optionalSmart = modelAccessForm.dataset.optionalSmartMode === '1'
     try {
       state = await api('PATCH', `/api/gateway/keys/${modelAccessForm.dataset.keyId}`, {
-        modelAccessMode: fromSmart ? 'smart' : 'manual',
+        modelAccessMode: fromSmart ? 'smart' : optionalSmart ? 'optionalSmart' : 'manual',
         modelAccess: {
-          // 勾选模型本身就是「启用自选」——不再单独要一个开关；
-          // 从智能决策切过来又没勾，就清掉选择回到智能决策，不留下空名单。
           enabled: scopes.length > 0,
           models: [],
           scopes,
@@ -16096,7 +16320,7 @@ document.addEventListener('submit', async (event) => {
       })
       $('#gateway-model-access-modal')?.remove()
       render()
-      toast(fromSmart ? '已保持智能决策模型' : 'Key 模型已保存')
+      toast(fromSmart ? '已保持智能决策模型' : optionalSmart ? '已保存可选智能模型' : 'Key 模型已保存')
     } catch (error) {
       toast(error.message, true)
       if (submit) submit.disabled = false

@@ -130,6 +130,22 @@ try {
   const looked = serverModule.__testLookupChannelMetric(provider.id, 'promax', ['claude-sonnet-4-5'])
   ok(looked?.firstTokenMs === 3100 && looked?.cacheHitRate === 91.15, '渠道状态抓取结果进入决策指标内存表，可按分组匹配')
 
+  // 探针页显示兜底：只在没有当前探针结论时取渠道状态，且只作为独立字段。
+  const fallbackOffer = { id: 'o_fallback', providerId: provider.id, group: 'promax', upstreamName: 'claude-sonnet-4-5', modelKey: 'claude-sonnet-4-5' }
+  const fallbackDb = { offers: [fallbackOffer] }
+  const noConclusion = { status: 'unknown' }
+  const concluded = { status: 'healthy' }
+  const fallback = serverModule.__testChannelFallbackFor?.(fallbackDb, fallbackOffer, noConclusion)
+  ok(fallback?.status === looked?.status && fallback?.source === 'channel' && fallback?.availability === 100,
+    '无探针结论时按站点+分组匹配到渠道状态，独立字段标来源', JSON.stringify(fallback))
+  ok(noConclusion.status === 'unknown' && !('channelFallback' in noConclusion),
+    '兜底不写回 score.status，探针评分对象保持不变')
+  ok(serverModule.__testChannelFallbackFor?.(fallbackDb, fallbackOffer, concluded) === null,
+    '已有探针结论（healthy）时不用渠道状态顶替')
+  const missingOffer = { ...fallbackOffer, group: 'no-such-group', modelKey: 'no-such-model', upstreamName: 'no-such-model' }
+  ok(serverModule.__testChannelFallbackFor?.({ offers: [missingOffer] }, missingOffer, noConclusion) === null,
+    '没有匹配到渠道状态时不标，不编造结论')
+
   // 过期快照（超过站点前端的 3 分钟新鲜窗口）不应用
   snapshotPayload.generated_at = new Date(Date.now() - 10 * 60_000).toISOString()
   block = await statusOf()

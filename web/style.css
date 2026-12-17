@@ -1257,19 +1257,95 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 .probe-filter-row select { width: auto; padding: 4px 8px; font-size: 12px; max-width: 220px; }
 /* 筛选收进一个下拉：三个选择器竖排，按钮上显示当前筛选摘要 */
 .probe-filter-menu { position: relative; }
-/* 筛选按钮在行首：弹层左对齐，不再往左伸出卡片把设置盖住 */
-.probe-filter-menu .colmenu-pop { right: auto; left: 0; }
-.probe-filter-pop { display: flex; flex-direction: column; gap: 8px; min-width: 280px; padding: 8px; }
+/* 筛选按钮在行首：弹层左对齐，不再往左伸出卡片把设置盖住。
+   宽一点才放得下站名/模型名；用 max-width 限住，超出交给行内省略号。 */
+.probe-filter-menu .colmenu-pop {
+  right: auto; left: 0;
+  width: max-content; min-width: 340px;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 10px;
+}
+.probe-filter-pop { display: flex; flex-direction: column; gap: 12px; width: 100%; min-width: 0; }
+.probe-filter-pop > button { align-self: flex-start; }
 .probe-filter-pop select { width: 100%; max-width: none; }
-.probe-filter-menu .colmenu-pop { padding: 4px; }
-/* 多选筛选：站点 / 分组 / 模型各一组可勾列表，列表长了在自己框里滚动 */
-.probe-filter-group { display: flex; flex-direction: column; gap: 4px; }
-.probe-filter-head { font-size: 12px; font-weight: 600; color: var(--text); }
-.probe-filter-opts { display: flex; flex-direction: column; max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; background: var(--surface); }
-.probe-filter-opt { display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: 12px; cursor: pointer; border-radius: 6px; white-space: nowrap; }
-.probe-filter-opt:hover { background: var(--hover); }
-.probe-filter-opt span { overflow: hidden; text-overflow: ellipsis; }
-.probe-filter-opt input { margin: 0; }
+/* 多选筛选：站点 / 分组 / 模型各一组可勾列表，列表长了在自己框里滚动。
+   label 整行可点，checkbox 固定 16px 靠左，名字占满剩余宽度；
+   之前 checkbox 被挤到中间、文字被裁成「ra...」，根因是这里没有 min-width:0，
+   且 .colmenu-pop label 的 white-space:nowrap 让长名字把整行撑出弹层。 */
+.probe-filter-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.probe-filter-head { font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: baseline; gap: 6px; }
+.probe-filter-opts {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 168px; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 4px; background: var(--surface-2);
+  min-width: 0; width: 100%;
+}
+.probe-filter-opt {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 7px; font-size: 12.5px; line-height: 1.35;
+  cursor: pointer; border-radius: 6px;
+  white-space: nowrap; min-width: 0; width: 100%;
+}
+.probe-filter-opt:hover, .probe-filter-opt:focus-within { background: var(--hover); }
+.probe-filter-opt input { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.probe-filter-opt span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Lite / 全量两个方案按钮：方案说明直接挂在按钮旁边，鼠标悬停或键盘聚焦都展开。
+   原生 title 仍留给读屏/纯文字环境，但手机和 Mate 40 上主要看这张卡。 */
+/* 探针进度：真实任务跑到哪一步就显示到哪一步，不拿转两下的假忙碌糊弄人 */
+.probe-progress {
+  margin: 0 0 14px; padding: 12px 16px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.probe-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.probe-progress-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.probe-progress-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.probe-progress-bar { height: 6px; border-radius: 999px; overflow: hidden; background: var(--hover); }
+.probe-progress-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.25s ease; }
+.probe-progress.done .probe-progress-bar i { background: var(--success); }
+.probe-progress.error .probe-progress-bar i { background: var(--danger); }
+.probe-progress-detail { margin-top: 7px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.probe-progress.error .probe-progress-detail { color: var(--danger); }
+
+/* 没有探针结论时顶上的渠道状态：徽章本身沿用正确/告警色，右边另加一个中性小字
+   标明来源，免得用户把它误认成刚探出来的结论。 */
+.probe-channel-src {
+  margin-left: 5px; padding-left: 5px; border-left: 1px solid currentColor;
+  font-size: 9.5px; font-weight: 500; opacity: 0.75;
+}
+
+.probe-run-mode { position: relative; display: inline-flex; align-items: stretch; }
+.probe-run-mode > .primary { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.probe-scheme-btn {
+  flex: 0 0 auto; width: 26px; padding: 0 4px;
+  border: 1px solid var(--accent-mid); border-left: none;
+  border-top-right-radius: var(--radius); border-bottom-right-radius: var(--radius);
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 12px; font-weight: 600; cursor: help;
+}
+.probe-scheme-btn:hover, .probe-scheme-btn:focus-visible { background: var(--accent-mid); color: var(--text); outline: none; }
+.probe-scheme-card {
+  display: none; position: absolute; z-index: 45;
+  left: 0; top: calc(100% + 8px); width: min(360px, calc(100vw - 32px));
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0,0,0,.14);
+  font-size: 12px; line-height: 1.6; color: var(--muted);
+  white-space: normal; text-align: left;
+}
+.probe-run-mode:hover > .probe-scheme-card,
+.probe-run-mode:focus-within > .probe-scheme-card { display: block; }
+
+/* 探针页展示口径：站点 / 模型两档，和智能决策的档位一样是互斥切换 */
+.probe-view-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); border: 1px solid var(--border); }
+.probe-view-switch button {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 4px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.probe-view-switch button:hover { color: var(--text); }
+.probe-view-switch button.active { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: var(--shadow); }
 
 /* ------------------------------------------------ 定时关闭检测（探针页）
    和「自动探测 / 评分有效期」同一行：一行一段窗口，+ 加段、× 删段。
@@ -1788,7 +1864,8 @@ a.icon-btn:hover { text-decoration: none; }
 .probe-table { table-layout: fixed; min-width: 940px; }
 .probe-table th, .probe-table td { padding-left: 10px; padding-right: 10px; }
 /* 模型名超出列宽就省略号，别把后面的列挤走；全名在 title 里 */
-.probe-table .probe-model { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 站点/分组竖排块需要 flex 布局，旧的 nowrap/block 规则会把竖排拍平 */
+.probe-table .probe-model { display: flex; overflow: hidden; text-overflow: clip; white-space: nowrap; }
 /* 状态可能是「额度不足 · 等探测确认」这类长标签：裁在列内，宁可省略号也不溢出到隔壁 */
 .probe-table td .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 
@@ -2298,6 +2375,17 @@ td input.ratio { width: 64px; }
   border-bottom: 1px solid var(--border);
 }
 .group-head .model { font-weight: 500; }
+/* 探针「模型模式」：第一列仍是 模型名 + 分组胶囊，只在分组胶囊上方补一行站点名。
+   不要在模型标题下面另起一块来源列表——那会把表格撑乱。
+   站点和分组打包成一个竖排小块，flex:none 保证它们不被模型名挤成省略号。 */
+.probe-site-group { display: inline-flex; flex: none; flex-direction: column; align-items: flex-end; gap: 3px; margin-left: auto; }
+.probe-site-line, .probe-no-group {
+  max-width: none; overflow: visible; text-overflow: clip;
+  color: var(--faint); text-align: right; white-space: nowrap;
+}
+.probe-site-line { font-size: 10.5px; line-height: 1; }
+.probe-no-group { font-size: 10.5px; }
+.probe-site-group .badge { margin-left: 0 !important; max-width: 280px; align-self: flex-end; }
 .group-head .spread { font-size: 12px; color: var(--warn); background: var(--warn-soft); padding: 2px 8px; border-radius: 999px; }
 .group-head .official-chip { font-size: 12px; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums; }
 .group-head .count { font-size: 12px; color: var(--faint); margin-left: auto; }
@@ -4996,17 +5084,18 @@ body.prov-dragging .drop-zone { display: flex; }
 .gate-adv-body { padding: 4px 2px 10px; display: flex; flex-direction: column; gap: 10px; }
 .gate-adv .gate-title { margin-bottom: 6px; }
 
-/* ---- 探针页：模型列限宽省略（模型名 + 分组徽章不再把表格撑歪） ---- */
+/* ---- 探针页：模型列限宽省略（模型名先让位，站点/分组始终可见） ---- */
 .probe-model {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   /* 注意不能用 100%：colgroup 给模型列分的是「剩余全部宽度」，100% 等于没限。
-   * 固定上限，超长名字自己省略，分组徽章始终可见。 */
-  max-width: 420px;
+   * 固定上限，先让模型名省略，站点和分组胶囊保持完整。 */
+  width: 100%;
   min-width: 0;
 }
 .probe-name {
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5488,6 +5577,7 @@ body.prov-dragging .drop-zone { display: flex; }
 }
 .gw-key-mode.ghost-active { color: var(--accent); border-style: dashed; border-color: var(--accent-mid); }
 .gw-key-mode.ghost-active:not(.active) { background: transparent; opacity: 0.85; }
+.gw-key-mode.optional:not(.active) { color: var(--muted); }
 
 /* ── 分组改名（2026-12-07）：铅笔只在 hover 出现，不占位、不撑高行；内联输入沿用 chip 字号 ── */
 .ga-editable { position: relative; }

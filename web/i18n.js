@@ -799,6 +799,15 @@ Object.assign(EN, {
   '探测所选（{n} 个）': 'Probe selected ({n})',
   'Lite 探测（{n} 个）': 'Lite probe ({n})',
   '全量探测（{n} 个）': 'Full probe ({n})',
+  '查看{name}方案': 'View {name} scheme',
+  '展示方式': 'Group by',
+  '站点模式': 'By site',
+  '模型模式': 'By model',
+  '按站点分组：每个站点一张表，看哪家状态异常最直观': 'Group by site: one table per site, easiest to spot a bad site',
+  '按模型整合：同一个模型跨站点的供给并成一张表，和智能决策页一样': 'Group by model: all offers for one model in one table, like the Decision page',
+  '探针已切到站点模式：每站一张表，看哪家异常最直观': 'Probes now grouped by site: one table per site',
+  '探针已切到模型模式：同一个模型跨站点的供给并成一张表': 'Probes now grouped by model: offers for each model together',
+  '{n} 条供给 · {m} 个站点': '{n} offers · {m} sites',
   '先选方案再跑：Lite 每模型 2 发（省一半钱），全量 4 发（多测一项缓存命中率）。鼠标悬停两个选项能看到具体发什么。':
     'Pick a mode first: Lite sends 2 requests per model (half the cost), Full sends 4 (adds the cache hit rate). Hover either option to see exactly what it sends.',
   'Lite 探测：每个模型只发 2 个请求——① 指纹 + 计费（固定小题目，看输出是不是精确匹配、用量有没有虚报）② 截断（让它数到 120，看会不会被提前掐断）。缓存命中率这一项跳过，沿用上次的数字。用一半的钱看清「可不可信」，适合整场巡检。':
@@ -820,6 +829,21 @@ Object.assign(EN, {
   '全部站点': 'All sites',
   '全部分组': 'All groups',
   '全部模型': 'All models',
+  '正在启动探测…': 'Starting probe…',
+  '正在探测': 'Probing',
+  '探测完成': 'Probe finished',
+  '探测失败': 'Probe failed',
+  '准备中…': 'Preparing…',
+  '完成 {n} 个，成功 {m} 个': 'Finished {n}, {m} succeeded',
+  '单条探测 ': 'Single probe ',
+  'Lite 探测 ': 'Lite probe ',
+  '全量探测 ': 'Full probe ',
+  '连接站点 / 检查 Key': 'Connecting site / checking key',
+  '开始探测': 'Starting probe',
+  '发 2 个请求：指纹/计费、截断': 'Sending 2 requests: fingerprint/billing, truncation',
+  '发 4 个请求：指纹/计费、截断、缓存×2': 'Sending 4 requests: fingerprint/billing, truncation, cache ×2',
+  '探测完成': 'Probe finished',
+  '探测失败': 'Probe failed',
   '站点（可多选）': 'Sites (multi-select)',
   '分组（可多选）': 'Groups (multi-select)',
   '模型（可多选）': 'Models (multi-select)',
@@ -2444,16 +2468,31 @@ Object.assign(EN, {
 // ---- 网关 Key：手动选择 / 智能决策两种输出模式
 Object.assign(EN, {
   '选择模型': 'Select models',
+  '可选智能': 'Optional smart',
+  '当前已经是手动选择模式': 'Already on manual model selection',
   '编辑所选': 'Edit selection',
   '已改为智能决策模型': 'Switched to smart-decision models',
   '自己勾选站点、分组和模型；只有这里选中的才会输出': 'Pick sites, groups and models yourself; only the selected ones are exposed',
   '按智能决策选模型；同一模型换站时，客户端重新拉取模型列表后会看到新的站点名': 'Follow smart decisions; when a model changes site, clients see the new site name after refreshing their model list',
-  '设置此 Key 手动选择的模型': 'Set manually selected models for this key',
-  '从智能决策切到手动选择：请勾选要固定输出的模型；取消可回到智能决策。': 'Switching from smart decisions: select the models to pin. Cancel to stay on smart decisions.',
+  '在智能决策放出的模型里只选一部分；不勾就是智能决策全量，选中模型内部的排序和切站与智能决策一致': 'Expose a subset of smart-decision models; none selected means all. Ranking and failover inside the selection stay identical to smart decisions',
+  '设置此 Key 输出的模型': 'Set the models exposed by this key',
+  '从智能类模式切到手动选择：请勾选要固定输出的模型；取消可回到原模式。': 'Switching from a smart mode to manual: select the models to pin. Cancel to keep the current mode.',
+  '可选智能：只勾选智能决策放出的模型中的一部分；一个都不勾等于智能决策全量。选中模型内部仍按智能决策排序、准入和切站。': 'Optional smart: select a subset of smart-decision models; none selected means all. Ranking, admission and failover inside the selection stay identical to smart decisions.',
   '已保持智能决策模型': 'Stayed on smart-decision models',
+  '已保存可选智能模型': 'Optional smart models saved',
+  '当前已经是可选智能模式': 'Already on optional smart models',
   '当前已经是智能决策模式': 'Already on smart-decision models',
   '已改为手动选择模型': 'Switched to manual model selection',
   '修改全站共用的分组显示名': 'Edit the group display name used across the whole site',
   '改名': 'Rename',
   '点进框里直接改名；点框外自动保存，Esc 取消': 'Click into the box to rename; click outside to save, Esc cancels',
+})
+
+// ---- 探针页：无探针结论时的渠道状态显示兜底（2026-12-17）
+// 只展示来源，不改探针评分、路由与准入；没有渠道状态就保持原样不标。
+Object.assign(EN, {
+  '渠道': 'Channel',
+  '可用率 · 7 天': '7-day availability',
+  '来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入':
+    'From channel status, display fallback only: probe scoring, routing and admission are unchanged',
 })
