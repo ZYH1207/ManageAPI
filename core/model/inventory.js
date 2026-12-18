@@ -1988,6 +1988,101 @@ export async function setGroupRatio(providerId, group, ratio) {
 }
 
 /**
+ * 监控采集发现分组倍率变化后，把站内价格同步到站点最新倍率。
+ *
+ * 只动「跟随站点」的倍率模式供给（ratioSource === 'site'）：
+ *   - 用户手动改过的倍率（ratioSource === 'custom'）不覆盖；
+ *   - 手选分组（credential.groupSource === 'manual'）的 Key 名下供给不覆盖——
+ *     那一档是用户买套餐时的商务事实，后台识别都不改，自动同步也不改；
+ *   - 按次计费 / 手填价格模式没有可乘的倍率，跳过。
+ *
+ * 缓存读/写价在库里的口径是「站点原价 × 倍率」（applySitePricing 的 scaleTo），
+ * 所以倍率变了要按新旧倍率等比缩放，不能只改 ratio 让缓存价停在旧折扣上。
+ * 变了的供给走 recordPriceChanges 记一条（source: 'monitor'），和同步改价同一份审计。
+ *
+ * @param {object} db 会被就地修改
+ * @param {string} providerId
+ * @param {{at?:string}} options
+ * @returns {{updated:number, skippedCustom:number, skippedPinned:number, offers:string[], byGroup:Object<string,number>}}
+ */
+export function syncSiteRatiosFromSnapshot(db, providerId, { at = nowIso() } = {}) {
+  const provider = (db.providers || []).find((p) => p.id === providerId)
+  const snapGroups = db.monitor?.snapshot?.[providerId]?.groups || {}
+  const rateByGroup = new Map()
+  for (const group of Object.values(snapGroups)) {
+    const name = normalizeGroup(group?.name)
+    if (!name || typeof group?.rate !== 'number' || !Number.isFinite(group.rate) || group.rate < 0) continue
+    rateByGroup.set(name, group.rate)
+  }
+  // byGroup：分组名 → 本次同步了几条供给，给「最近倍率变动」标「已同步 N 条价格」用
+  const result = { updated: 0, skippedCustom: 0, skippedPinned: 0, offers: [], byGroup: {} }
+  if (rateByGroup.size === 0) return result
+
+  const pinnedCredentialIds = new Set(
+    (db.credentials || [])
+      .filter((c) => c.providerId === providerId && c.groupSource === 'manual')
+      .map((c) => c.id),
+  )
+  const round3 = (v) => Math.round(v * 1000) / 1000
+
+  for (const offer of db.offers || []) {
+    if (offer.providerId !== providerId) continue
+    if (offer.ratioSource === 'custom') {
+      result.skippedCustom += 1
+      continue
+    }
+    if (offer.ratioSource !== 'site') continue
+    if (offer.pricingMode !== 'ratio' || offer.priceUnit === 'per_call') continue
+    if (offer.credentialId && pinnedCredentialIds.has(offer.credentialId)) {
+      result.skippedPinned += 1
+      continue
+    }
+    const newRate = rateByGroup.get(normalizeGroup(offer.group))
+    if (newRate === undefined) continue
+
+    const oldRatio = Number(offer.ratio)
+    const ratioChanged = !(Number.isFinite(oldRatio) && oldRatio === newRate)
+    const siteRatioChanged = offer.siteRatio !== newRate
+    if (!ratioChanged && !siteRatioChanged) continue
+
+    const before = { inPrice: offer.inPrice, outPrice: offer.outPrice, ratio: offer.ratio }
+    // 缓存价跟着倍率等比缩放（库内口径 = 站点原价 × 倍率）
+    if (ratioChanged && Number.isFinite(oldRatio) && oldRatio > 0) {
+      for (const field of ['cacheReadPrice', 'cacheWritePrice']) {
+        const value = Number(offer[field])
+        if (offer[field] === null || offer[field] === undefined || !Number.isFinite(value)) continue
+        offer[field] = round3((value * newRate) / oldRatio)
+      }
+    }
+    offer.ratio = newRate
+    offer.siteRatio = newRate
+    offer.ratioSource = 'site'
+    offer.updatedAt = at
+
+    const priceChanges = diffOffer(before, {
+      inPrice: offer.inPrice,
+      outPrice: offer.outPrice,
+      ratio: offer.ratio,
+    })
+    if (priceChanges.length > 0) {
+      recordPriceChanges(db, {
+        providerId: offer.providerId,
+        providerName: provider ? provider.name : '',
+        offer,
+        changes: priceChanges,
+        source: 'monitor',
+        at,
+      })
+    }
+    result.updated += 1
+    result.offers.push(offer.id)
+    const groupName = normalizeGroup(offer.group)
+    result.byGroup[groupName] = (result.byGroup[groupName] || 0) + 1
+  }
+  return result
+}
+
+/**
  * 把自定义倍率恢复成站点公布的值。
  * @param {string} [group] 只恢复某个分组；不传则恢复该站全部
  * @returns {Promise<{restored:number, noSiteValue:string[]}>}

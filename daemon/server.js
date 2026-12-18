@@ -5985,7 +5985,12 @@ route('PATCH', /^\/api\/offers\/([\w-]+)$/, async (ctx) => {
       inv.priceToRatioMode(offer, nextRatio)
     }
     if (b.ratio !== undefined) {
-      offer.ratio = nonNegative(b.ratio, '分组倍率')
+      const nextRatio = nonNegative(b.ratio, '分组倍率')
+      offer.ratio = nextRatio
+      // 单条手改倍率要和分组改倍率同一口径：改成和站点值一致才算「跟随站点」，
+      // 否则记成 custom——监控自动同步价格时只动 site，不能把手改的倍率冲掉
+      offer.ratioSource =
+        nextRatio === null ? null : nextRatio === offer.siteRatio ? 'site' : 'custom'
     }
     if (b.benchmarkKey !== undefined) offer.benchmarkKey = b.benchmarkKey || null
     if (b.inPrice !== undefined) offer.inPrice = nonNegative(b.inPrice, '输入单价')

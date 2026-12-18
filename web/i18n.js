@@ -1579,6 +1579,7 @@ Object.assign(EN, {
   '只采这个站': 'Collect this site',
   '无数据': 'no data',
   '最近倍率变动': 'Recent rate changes',
+  '同步完成，已按新倍率更新 {n} 条价格': 'Sync complete — {n} prices updated to the new rate',
   '还没有变动。第一次同步只记基线，之后才开始比较。':
     'No changes yet — the first collection only records a baseline.',
   '低于阈值 {amount}': 'below threshold {amount}',

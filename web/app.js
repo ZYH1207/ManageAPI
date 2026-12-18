@@ -13130,6 +13130,7 @@ function feedCardsHtml(data) {
         <div class="monitor-flow-meta">
           <span>${esc(row.providerName || '')}</span>
           <span>${money(row.from)} → ${money(row.to)}</span>
+          ${row.priceSynced > 0 ? `<span class="badge ok">${t('已同步')}</span>` : ''}
           <span>${agoText(row.at)}</span>
         </div>
       </div>`
@@ -14691,7 +14692,9 @@ if (chartSiteBtn) {
       renderMonitor()
       translateDom($('#view-monitor') || document.body)
       const failed = (res.results || []).filter((row) => !row.ok)
+      const synced = (res.results || []).reduce((sum, row) => sum + (Number(row.priceSynced) || 0), 0)
       if (failed.length > 0) toast(t('同步完成，{n} 个站有问题：{error}', { n: failed.length, error: failed[0].error }), true)
+      else if (synced > 0) toast(t('同步完成，已按新倍率更新 {n} 条价格', { n: synced }))
       else toast('同步完成')
     })
     return

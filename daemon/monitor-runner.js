@@ -159,12 +159,33 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
     if (errors.length > 0) snap.error = errors.join('；')
 
     const ms = Date.now() - started
+    let priceSync = null
     const applied = await store.mutate((current) => {
       const out = applySnapshot(current, snap)
       // 余额是账号级的，顺手写回站点——站点卡片上就能看到最新值（含赠金）
       if (snap.balance) {
         const target = current.providers.find((p) => p.id === provider.id)
         inv.applyBalanceResult(target, snap.balance, at)
+      }
+      // 本轮真采到了分组倍率时，把「跟随站点」的供给价格同步到新倍率：
+      // 只改 ratioSource === 'site' 的行，用户手改的倍率（custom）与手选分组的 Key 不动
+      if (snap.groups) {
+        priceSync = inv.syncSiteRatiosFromSnapshot(current, provider.id, { at })
+        // 给对应分组的最近一条倍率变动打上「已同步多少条价格」，监控页据此标出来。
+        // 不限定本轮 at：上一轮已经记下的变动，本轮补同步价格时也要能标上
+        if (priceSync.updated > 0) {
+          const rates = current.monitor?.rates || []
+          for (const [groupName, synced] of Object.entries(priceSync.byGroup)) {
+            if (!(synced > 0)) continue
+            for (let i = rates.length - 1; i >= 0; i -= 1) {
+              const row = rates[i]
+              if (row.providerId !== provider.id) continue
+              if (inv.normalizeGroup(row.key) !== groupName) continue
+              if (row.priceSynced === undefined) row.priceSynced = synced
+              break
+            }
+          }
+        }
       }
       recordRun(current, { at })
       return out
@@ -175,6 +196,7 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
       ok: !snap.error,
       ms,
       changes: applied.changes.length,
+      priceSynced: priceSync ? priceSync.updated : 0,
       announcements: applied.newAnnouncements.length,
       alerts: applied.alerts.length,
       error: snap.error || '',
@@ -183,6 +205,7 @@ export async function collectProviderSnapshots({ providerId = null, logger = con
     const tail = [
       snap.balance?.ok ? `余额 ${snap.balance.remaining}` : '',
       applied.changes.length ? `${applied.changes.length} 项变动` : '',
+      priceSync?.updated ? `已同步 ${priceSync.updated} 条供给价格` : '',
       applied.newAnnouncements.length ? `${applied.newAnnouncements.length} 条新公告` : '',
       snap.error || '',
     ]
