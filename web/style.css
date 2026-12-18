@@ -1293,13 +1293,17 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 
 /* Lite / 全量两个方案按钮：方案说明直接挂在按钮旁边，鼠标悬停或键盘聚焦都展开。
    原生 title 仍留给读屏/纯文字环境，但手机和 Mate 40 上主要看这张卡。 */
-/* 探针进度：每个被探测的模型行末尾各自一条小进度条 + 状态文字（排队 / 预检 / 发请求 / 完成） */
+/* 探针进度：就长在每行「探测」按钮的位置，不占模型名 / 分组那一列。 */
+.probe-action-cell { display: inline-flex; align-items: center; justify-content: flex-end; }
+button.probe-action-btn { min-width: 68px; justify-content: center; }
 .probe-row-prog {
-  display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: 8px;
-  max-width: 190px; min-width: 0;
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  max-width: 132px; min-width: 96px; padding: 4px 6px;
+  border-color: transparent; background: transparent; color: var(--muted);
+  cursor: default;
 }
 .probe-row-prog-bar {
-  flex: none; width: 42px; height: 4px; border-radius: 999px; overflow: hidden;
+  flex: none; width: 28px; height: 4px; border-radius: 999px; overflow: hidden;
   background: var(--border); display: inline-block;
 }
 .probe-row-prog-bar i {

@@ -48,6 +48,32 @@ console.log('[1b] 手动点的探测失败一次也算数（不然这一轮就�
   ok(manualOk.get('m4').status === 'healthy', `手动探测 1 次成功 → 健康（实际 ${manualOk.get('m4').status}）`)
 }
 
+console.log('[1c] 手动探测跑到生成层失败：一律显示不可用，不再回证据不足')
+{
+  const bodies = [
+    ['HTTP 429 All available accounts exhausted', 'rate-limit'],
+    ['HTTP 403 insufficient balance', 'quota'],
+    ['该分组没有这个模型', 'model-missing'],
+    ['HTTP 502 网关错误', 'outage'],
+  ]
+  for (const [error, label] of bodies) {
+    const one = score([{ offerId: 'u_' + label, ok: false, ts: ago(0.1), error, manual: true }]).get('u_' + label)
+    ok(Boolean(one.manualFailureReason) && one.manualFailureReason === error,
+      `手动探测 ${label} 失败 → 不可用 + 原因（实际状态 ${one.status} / 原因 ${one.manualFailureReason}）`)
+    ok(isRoutable(one) === false, `${label} 手动失败不可路由`)
+  }
+  // 预检失败没有打到生成层，不能伪造不可用证据
+  const pre = score([{ offerId: 'u_pre', ok: false, ts: ago(0.1), error: '预检未过（tcp）：超时', preflightLayer: 'tcp', manual: true }]).get('u_pre')
+  ok(!pre.manualFailureReason && pre.status !== 'unstable', '手动探测停在预检层仍不判不可用')
+  // 手动成功之后，旧的不可用标记不能继续挂着
+  const recovered = score([
+    { offerId: 'u_ok', ok: false, ts: ago(0.3), error: 'HTTP 429 rate limit', manual: true },
+    { offerId: 'u_ok', ok: true, ts: ago(0.1), ...base, manual: true },
+  ]).get('u_ok')
+  ok(recovered.status === 'healthy' && !recovered.manualFailureReason,
+    `手动探测成功后恢复健康（实际 ${recovered.status} / ${recovered.manualFailureReason}）`)
+}
+
 console.log('[2] 样本够了才判不稳定')
 {
   const s = score([1, 2, 3].map(() => ({ offerId: 'b', ok: false, ts: ago(0.1), error: 'HTTP 503' })))

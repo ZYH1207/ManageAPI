@@ -373,6 +373,8 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     // 定时/轮巡探针仍按「样本 <3 的失败先算证据不足」的保守口径，避免 6 小时一轮的偶发失败挂红；
     // 但用户手动点一次探测就是明确要证据——不能探完还回「证据不足」，那这一轮就白探了。
     let manualOutage = false
+    let manualFailureReason = ''
+    let manualFailureLast = false
     // 打在预检层（连不上 / Key 无效 / 入口坏）的记录：**没测到可用性**，
     // 因为生成层根本没跑。它们不能进可用率分母——否则「网关这侧连不上」
     // 会被写成「站点可用率 0%」。2026-11-07 实测：53 条供给的评分由预检失败
@@ -390,6 +392,10 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       if (record.ok) {
         probeOk += 1
         if (tsMs > successAt) successAt = tsMs
+        if (record.manual === true) {
+          manualFailureLast = false
+          manualFailureReason = ''
+        }
         continue
       }
       const { kind, countsAsOutage, retryAfterMs, localDefect } = classifyFailure(record.error)
@@ -413,10 +419,22 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       }
       if (countsAsOutage) {
         probeOutage += 1
-        if (record.manual === true) manualOutage = true
+        if (record.manual === true) {
+          manualOutage = true
+          manualFailureLast = true
+          manualFailureReason = String(record.error || '本轮探测失败')
+        }
         continue
       }
       probeUnavailable += 1
+      if (record.manual === true) {
+        // 手动探测跑到生成层才失败（额度/限流/模型不在分组）：这也是用户此刻
+        // 亲自要来的证据。它不进可用率分母，但要让界面明确写「不可用」并带上原因，
+        // 不能只回一句没信息量的「证据不足」。
+        manualOutage = true
+        manualFailureLast = true
+        manualFailureReason = String(record.error || '本轮探测不可用')
+      }
       unavailableKindsSeen.add(kind)
       if (tsMs > unavailableAt) {
         unavailableAt = tsMs
@@ -615,6 +633,8 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       // 探针成功 + 真故障 + 真实调用成功/失败。预检失败（没打到生成层）与限流/额度冷却不算。
       // 界面显示的 N 样本用这个数，避免「显示 3 样本却写证据不足（其实有效只有 2 个）」。
       availabilitySamples: totalSamples,
+      manualFailureReason: manualFailureLast ? manualFailureReason : null,
+      manualRoutable: manualFailureLast ? false : undefined,
       trafficUnavailable,
       // 真实响应的质量抽样（空回答 / 计费虚报）：样本不足时 badRate 为 null
       realQualitySamples: realSamples,
@@ -700,6 +720,9 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
  */
 export function isRoutable(score) {
   if (!score || score.samples === 0) return false
+  // 手动探测当场失败就是一条明确结论：不管它落在可用率分母（真故障）还是冷却
+  // （额度/限流/模型缺失），当前这条供给都不可派。成功记录会清掉这个标记。
+  if (score.manualRoutable === false) return false
   if (score.stale) return false
   if (score.status === 'inconclusive') return false
   // 冷却中（额度不足/限流/模型不在分组）：不是坏站，但此刻派过去只会失败

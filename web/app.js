@@ -9433,7 +9433,12 @@ function renderProbes() {
     const offers = group.offers
     const rows = offers.map((offer) => {
       const score = state.scores[offer.id]
-      const status = PROBE_STATUS[score?.status || 'unknown']
+      const lastProbe = score?.lastProbe || score?.last || null
+      const manualUnavailable = Boolean(score?.manualFailureReason) &&
+        (lastProbe === null || lastProbe?.ok === false || lastProbe?.error)
+      const status = manualUnavailable
+        ? { label: '不可用', cls: 'danger' }
+        : PROBE_STATUS[score?.status || 'unknown']
       const hasDetail = score && score.samples > 0
       // 冷却中（额度不足/限流/模型不在分组）单独标出来：可用率看不出问题，
       // 但路由会跳过它。冷却到期但还没探到成功也一样（待复测），两种都标
@@ -9460,9 +9465,11 @@ function renderProbes() {
       const sampleCount = score?.availabilitySamples ?? ((score?.samples || 0) + (score?.trafficSamples || 0))
       const sampleOk = Math.max(0, (score?.samples || 0) - (score?.outageSamples || 0) - (score?.unavailableSamples || 0) - (score?.preflightSamples || 0))
       const sampleTip = `${t('有效样本 = 探针有效轮次（Lite 每轮 2 个请求、全量每轮 4 个请求，都合记 1 条）+ 近 1 小时真实调用成功/失败次数；预检未过、限流冷却不算')}（${t('探针成功 {ok} + 探针故障 {out} + 真实调用 {traffic}', { ok: sampleOk, out: score?.outageSamples || 0, traffic: score?.trafficSamples || 0 })}）`
-      const statusTip = score?.status === 'inconclusive'
-        ? t('可用率低于 80%，但有效样本不足 3 个（目前 {n} 个）——样本太少，暂不下「不稳定」的结论；手动点一轮探测失败会直接下结论', { n: sampleCount })
-        : ''
+      const statusTip = manualUnavailable
+        ? t('这次手动探测没有成功：{reason}。它不进可用率分母，但这一条供给此刻不可用', { reason: String(score.manualFailureReason).slice(0, 160) })
+        : score?.status === 'inconclusive'
+          ? t('可用率低于 80%，但有效样本不足 3 个（目前 {n} 个）——样本太少，暂不下「不稳定」的结论；手动点一轮探测失败会直接下结论', { n: sampleCount })
+          : ''
       const lastErrNote = score?.lastProbe?.error
         ? `${t('最近一次探针失败')}：${String(score.lastProbe.error).slice(0, 160)}`
         : (score?.lastError ? `${t('最近失败')}：${String(score.lastError).slice(0, 160)}` : '')
@@ -9470,20 +9477,22 @@ function renderProbes() {
       const preflightOnlyNow = Boolean(score?.preflightOnly) && !cool && !channelSpec && (score?.status === 'unknown' || score?.status === 'inconclusive')
       const badgeTitle = [
         score?.preflightOnly ? t('最近探针停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不是模型本身失败') : '',
-        score?.status === 'inconclusive' ? statusTip : '',
+        (manualUnavailable || score?.status === 'inconclusive') ? statusTip : '',
         lastErrNote,
       ].filter(Boolean).join(' · ')
       const sampleSub = score && score.confidence !== 'high' && sampleCount > 0
         ? `<div class="sub" title="${esc(sampleTip)}">${sampleCount} ${t('样本')}</div>`
         : ''
-      const statusCell = cool
-        ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>`
-        : channelSpec
-          ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${sampleSub}`
-          : `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>${sampleSub}`
+      const statusCell = manualUnavailable
+        ? `<span class="badge danger" title="${esc(badgeTitle)}">${esc(t(status.label))}</span>${sampleSub}`
+        : cool
+          ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>`
+          : channelSpec
+            ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${sampleSub}`
+            : `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>${sampleSub}`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${probeRowProgressHtml(offer.id)}<span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
+          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span><span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
           <td>${statusCell}</td>
           <td class="num">${pctCell(score?.availability)}</td>
           <td class="num">${pctCell(score?.fingerprintRate)}</td>
@@ -9491,7 +9500,7 @@ function renderProbes() {
           <td class="num">${pctCell(score?.billingRate)}</td>
           <td class="num">${score?.ttftMs ? `${score.ttftMs}ms` : '—'}</td>
           <td style="color:var(--faint)" title="${esc(t('探针：'))}${relTime(score?.lastProbeAt)}">${relTime(score?.evidenceAt)}</td>
-          <td class="num"><button class="ghost" data-act="probe" title="${esc(t('单条探测走全量：发 4 个请求（指纹 + 计费、截断、缓存×2），要的就是完整证据'))}">探测</button></td>
+          <td class="num">${probeActionHtml(offer.id)}</td>
         </tr>
         <tr class="detail-row" data-detail-for="${esc(offer.id)}" ${new URLSearchParams(location.search).has('expand') ? '' : 'hidden'}>
           <td colspan="9">${probeDetailHtml(score)}</td>
@@ -9547,34 +9556,30 @@ const PROBE_ROW_STAGE = {
 /** 某一行的探测进度块（没有在探这一行就返回空串）。 */
 function probeRowProgressHtml(offerId) {
   const p = probeProgress && probeProgress.offers ? probeProgress.offers[offerId] : null
-  if (!p) return ''
+  if (!p) return `<button class="ghost probe-action-btn" data-act="probe" title="${esc(t('单条探测走全量：发 4 个请求（指纹 + 计费、截断、缓存×2），要的就是完整证据'))}">${esc(t('探测'))}</button>`
   const done = p.stage === 'done'
   const failed = done && p.ok === false
   const spec = PROBE_ROW_STAGE[p.stage] || { pct: 15 }
   const pct = done ? 100 : spec.pct
-  const text = done ? (failed ? '探测失败' : '探测完成') : (p.message || '探测中…')
+  const text = done ? (failed ? '探测失败' : '探测完成') : '探测中'
   const cls = done ? (failed ? 'bad' : 'ok') : 'running'
-  // 悬停看失败原因原文（比如 预检未过（tls）：… / HTTP 429… / HTTP 404…）
+  // 进度就长在原来的探测按钮位置，不再挤模型名和分组。悬停看阶段/失败原因原文。
   const tip = p.message || text
-  return `<span class="probe-row-prog ${cls}" title="${esc(tip)}"><span class="probe-row-prog-bar"><i style="width:${pct}%"></i></span><span class="probe-row-prog-text">${done ? (failed ? '✗ ' : '✓ ') : ''}${esc(t(text))}</span></span>`
+  return `<button class="probe-action-btn probe-row-prog ${cls}" data-act="probe" disabled title="${esc(tip)}"><span class="probe-row-prog-bar"><i style="width:${pct}%"></i></span><span class="probe-row-prog-text">${done ? (failed ? '✗ ' : '✓ ') : ''}${esc(t(text))}</span></button>`
 }
 
-/** 逐行刷新小进度块（只改模型名后面的那一小块，不重建整张表，保留展开行与滚动位置）。 */
+/** 整行探测操作区：空闲是「探测」按钮，进行中/刚结束时原位变进度条。 */
+function probeActionHtml(offerId) {
+  return `<span class="probe-action-cell" data-probe-action="${esc(offerId)}">${probeRowProgressHtml(offerId)}</span>`
+}
+
+/** 逐行刷新操作区（不重建整张表，保留展开行与滚动位置）。 */
 function paintProbeProgress() {
   const view = $('#view-probes')
   if (!view || activeTab !== 'probes') return
-  for (const row of view.querySelectorAll('tr[data-offer]')) {
-    const cell = row.querySelector('.probe-model')
-    if (!cell) continue
-    const cur = cell.querySelector('.probe-row-prog')
-    const html = probeRowProgressHtml(row.dataset.offer)
-    if (cur) {
-      if (html) cur.outerHTML = html
-      else cur.remove()
-    } else if (html) {
-      const name = cell.querySelector('.probe-name')
-      if (name) name.insertAdjacentHTML('afterend', html)
-    }
+  for (const cell of view.querySelectorAll('[data-probe-action]')) {
+    const html = probeRowProgressHtml(cell.dataset.probeAction)
+    if (cell.innerHTML !== html) cell.innerHTML = html
   }
 }
 
@@ -16225,9 +16230,7 @@ if (chartSiteBtn) {
 
   if (action === 'probe') {
     const offerId = actionButton.closest('[data-offer]').dataset.offer
-    actionButton.disabled = true
-    actionButton.classList.add('is-busy')
-    await runProbeJob({ offerId, limit: 1 }, { label: t('单条探测 '), button: actionButton })
+    await runProbeJob({ offerId, limit: 1 }, { label: t('单条探测 ') })
     return
   }
 

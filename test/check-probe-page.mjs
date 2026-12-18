@@ -92,7 +92,7 @@ console.log('— 3. 方案悬停卡 / 展示切换 / 弹层排版 —')
   ok(app.includes('<span class="probe-no-group">${esc(t(\'默认分组\'))}</span>'),
     '供给没填分组时在同一位置标默认分组')
   ok(/<span class="probe-site-group">\$\{siteModeActive \? '' : `<span class="probe-site-line">/.test(app) &&
-     /probeRowProgressHtml\(offer\.id\)/.test(app),
+     /probeActionHtml\(offer\.id\)/.test(app),
     '站点模式也显示分组胶囊（只省掉站点名，站点已在表头），分组不再看不到')
   ok(/\.probe-site-group \{[^}]*flex-direction: column; align-items: flex-end/.test(css) && /\.probe-site-line \{[^}]*font-size: 10\.5px/.test(css),
     '站点小字贴右并压在分组胶囊上方')
@@ -108,8 +108,11 @@ console.log('— 4. 探测进度：每个被探测的模型行各自显示，结
     '服务端提供探测任务进度流')
   ok(runner.includes('onProgress = null') && runner.includes("stage: 'requests'") && runner.includes("stage: 'done'"),
     'runner 按预检 / 发请求 / 完成推真实阶段')
-  ok(app.includes('probeRowProgressHtml(offer.id)') && app.includes('class="probe-row-prog'),
-    '每个被探测的模型行内都有一个自己的进度块')
+  ok(app.includes('function probeActionHtml') && app.includes('data-probe-action=') &&
+     app.includes('class="probe-row-prog') && /<td class="num">\$\{probeActionHtml\(offer\.id\)\}/.test(app),
+    '每行探测按钮原位切换进度条，不再挤模型名 / 分组')
+  ok(!/<span class="probe-name">[^\n]*\$\{probeRowProgressHtml/.test(app),
+    '模型名后面不再硬插进度块')
   ok(/\.probe-row-prog-bar i/.test(css) && /\.probe-row-prog\.running/.test(css),
     '行内进度条有样式（进行中 / 完成 / 失败）')
   ok(app.includes('offers[data.offerId] = { stage: data.stage'), 'SSE 的 stage 事件按 offerId 落到各自的行')

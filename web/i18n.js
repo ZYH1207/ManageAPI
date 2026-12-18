@@ -2954,3 +2954,9 @@ Object.assign(EN, {
   "已有 access_token 或长期令牌": "Have an access_token or long-lived token?",
   "还没登录 · 登录后系统会自动保存令牌并续期": "Not logged in · the token is saved and renewed after login"
 })
+
+Object.assign(EN, {
+  "不可用": "Unavailable",
+  "这次手动探测没有成功：{reason}。它不进可用率分母，但这一条供给此刻不可用": "This manual probe did not succeed: {reason}. It is excluded from the availability denominator, but this offer is unavailable right now",
+  "探测中": "Probing"
+})
