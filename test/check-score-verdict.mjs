@@ -32,6 +32,22 @@ console.log('[1] 样本不足的失败 → 证据不足（不是不稳定）')
   ok(s2.get('a2').status === 'inconclusive', '2 次失败仍属证据不足（阈值 3）')
 }
 
+console.log('[1b] 手动点的探测失败一次也算数（不然这一轮就白探了）')
+{
+  // 用户手动探一轮（Lite 2 请求 / 全量 4 请求都只落 1 条 manual 记录）失败：
+  // 真打到生成层（countsAsOutage）就下「不稳定」结论，不再等凑满 3 个样本
+  const manualFail = score([{ offerId: 'm1', ok: false, ts: ago(0.1), error: 'HTTP 403 额度用尽之类', manual: true }])
+  ok(manualFail.get('m1').status === 'unstable', `手动探测 1 次真实失败 → 不稳定（实际 ${manualFail.get('m1').status}）`)
+  const scheduledFail = score([{ offerId: 'm2', ok: false, ts: ago(0.1), error: 'HTTP 403 额度用尽之类' }])
+  ok(scheduledFail.get('m2').status === 'inconclusive', '定时/轮巡的 1 次失败仍是证据不足（不误挂红）')
+  // 手动探测停在预检层（没打到生成层）：不算生成层的失败证据，也不该把旧的 2 样本失败升级成不稳定
+  const preflight = score([{ offerId: 'm3', ok: false, ts: ago(0.1), error: '预检未过（tls）：握手超时', preflightLayer: 'tls', manual: true }])
+  ok(preflight.get('m3').status !== 'unstable', `手动探测但停在预检层 → 不判不稳定（实际 ${preflight.get('m3').status}）`)
+  // 手动探测成功 → 健康（1 样本仍标注置信度低）
+  const manualOk = score([{ offerId: 'm4', ok: true, ts: ago(0.1), ...base, manual: true }])
+  ok(manualOk.get('m4').status === 'healthy', `手动探测 1 次成功 → 健康（实际 ${manualOk.get('m4').status}）`)
+}
+
 console.log('[2] 样本够了才判不稳定')
 {
   const s = score([1, 2, 3].map(() => ({ offerId: 'b', ok: false, ts: ago(0.1), error: 'HTTP 503' })))

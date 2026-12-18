@@ -9453,23 +9453,37 @@ function renderProbes() {
             channel.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
           ].filter(Boolean).join(' · ')
         : ''
+      // 「样本」口径：有效样本 = 探针成功 + 真故障 + 近 1 小时真实调用成功/失败
+      // （Lite 一轮 2 个请求、全量一轮 4 个请求都合记 1 条；预检未过 / 限流冷却不算）。
+      // 「不稳定 / 证据不足」那 3 个样本的分界线用的就是这个数，界面显示的也必须是同一个数，
+      // 否则会出现「显示 3 样本却写证据不足」的自相矛盾。
+      const sampleCount = score?.availabilitySamples ?? ((score?.samples || 0) + (score?.trafficSamples || 0))
+      const sampleOk = Math.max(0, (score?.samples || 0) - (score?.outageSamples || 0) - (score?.unavailableSamples || 0) - (score?.preflightSamples || 0))
+      const sampleTip = `${t('有效样本 = 探针有效轮次（Lite 每轮 2 个请求、全量每轮 4 个请求，都合记 1 条）+ 近 1 小时真实调用成功/失败次数；预检未过、限流冷却不算')}（${t('探针成功 {ok} + 探针故障 {out} + 真实调用 {traffic}', { ok: sampleOk, out: score?.outageSamples || 0, traffic: score?.trafficSamples || 0 })}）`
+      const statusTip = score?.status === 'inconclusive'
+        ? t('可用率低于 80%，但有效样本不足 3 个（目前 {n} 个）——样本太少，暂不下「不稳定」的结论；手动点一轮探测失败会直接下结论', { n: sampleCount })
+        : ''
+      const lastErrNote = score?.lastProbe?.error
+        ? `${t('最近一次探针失败')}：${String(score.lastProbe.error).slice(0, 160)}`
+        : (score?.lastError ? `${t('最近失败')}：${String(score.lastError).slice(0, 160)}` : '')
+      // 最近探针都停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不该显示成「未探测」
+      const preflightOnlyNow = Boolean(score?.preflightOnly) && !cool && !channelSpec && (score?.status === 'unknown' || score?.status === 'inconclusive')
+      const badgeTitle = [
+        score?.preflightOnly ? t('最近探针停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不是模型本身失败') : '',
+        score?.status === 'inconclusive' ? statusTip : '',
+        lastErrNote,
+      ].filter(Boolean).join(' · ')
+      const sampleSub = score && score.confidence !== 'high' && sampleCount > 0
+        ? `<div class="sub" title="${esc(sampleTip)}">${sampleCount} ${t('样本')}</div>`
+        : ''
       const statusCell = cool
         ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>`
         : channelSpec
-          ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${
-              score && score.confidence !== 'high'
-                ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
-                : ''
-            }`
-          : `<span class="badge ${status.cls}">${status.label}</span>${
-              // 证据量：同样的「健康」，1 个样本和 10 个样本确定性差很多
-              score && score.confidence !== 'high'
-                ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
-                : ''
-            }`
+          ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${sampleSub}`
+          : `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>${sampleSub}`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${siteModeActive ? '' : `<span class="probe-site-group"><span class="probe-site-line">${esc(providerName(offer.providerId))}</span>${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>`}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
+          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span>${probeRowProgressHtml(offer.id)}<span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
           <td>${statusCell}</td>
           <td class="num">${pctCell(score?.availability)}</td>
           <td class="num">${pctCell(score?.fingerprintRate)}</td>
@@ -9498,7 +9512,7 @@ function renderProbes() {
         <table class="probe-table">
           ${PROBE_COLS}
           <thead><tr>
-            <th>${esc(siteModeActive ? t('模型') : t('站点 / 模型'))}</th><th>状态</th>
+            <th>${esc(siteModeActive ? t('模型 / 分组') : t('站点 / 模型'))}</th><th>状态</th>
             <th class="num">可用率</th><th class="num">指纹</th>
             <th class="num">截断</th><th class="num">计费</th>
             <th class="num">TTFT</th><th title="${esc(t('最近一次有效证据（探针或真实调用）'))}">${t('最近证据')}</th><th></th>
@@ -9509,136 +9523,158 @@ function renderProbes() {
   }).join('')
 
   view.innerHTML = `${intro}
-    ${probeProgressHtml()}
     ${blocks}`
+  // 重绘会把行内进度块冲掉：按当前 probeProgress 再刷上（探测进行中时 15 秒轮询会走到这儿）
+  paintProbeProgress()
 }
 
-// --------------------------------------------------------------- 探测进度卡
+// --------------------------------------------------------------- 探测进度（逐模型）
 //
 // 探测一轮可能几十秒到几分钟（每个模型 2~4 个真实请求、站点限流时更久）。
-// 之前按钮转两下就停、只剩一句 toast，没法判断任务到底在跑还是已经完了。
-// 现在前端在发 POST 前接上 /api/probes/stream/<jobId>，服务端按每条供给的真实
-// 阶段推事件：连接站点 → 发请求 → 完成。事件全部到了才收起进度条。
-let probeProgress = null
+// 之前上面只有一条总进度条，看不出是哪几个模型在跑、各自到了哪一步——
+// 现在改成**每个被探测的模型行末尾各自显示小进度**：排队 → 连接站点/检查 Key →
+// 发请求 → 完成（✗ 失败）。SSE 每帧带 offerId，按行更新，不整表重绘。
+let probeProgress = null // { total, done, offers: { [offerId]: { stage, message, ok } }, finished }
+let probeProgressClearTimer = null
 
-function probeProgressHtml() {
-  if (!probeProgress) return ''
-  const { total, done, stageLabel, message, finished } = probeProgress
-  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-  // 服务端 done 事件显式 ok:false 表示任务本身失败；探测结果里有 ok:false 只是某条模型失败，
-  // 那属于「完成但有失败项」，不能把整条进度条涂红。
-  const state = finished?.error || finished?.ok === false ? 'error' : finished ? 'done' : 'running'
-  return `
-    <div class="probe-progress ${state}" role="status" aria-live="polite">
-      <div class="probe-progress-head">
-        <span class="probe-progress-title">${state === 'done' ? esc(t('探测完成')) : state === 'error' ? esc(t('探测失败')) : esc(t('正在探测'))}</span>
-        <span class="probe-progress-count">${done} / ${total}${finished && !finished.error ? ` · ${t('成功 {n}', { n: finished.okCount })}` : ''}</span>
-      </div>
-      <div class="probe-progress-bar"><i style="width:${state === 'error' ? 100 : pct}%"></i></div>
-      <div class="probe-progress-detail">${esc(finished?.error || `${stageLabel ? `${stageLabel} · ` : ''}${message || t('准备中…')}`)}</div>
-    </div>`
+/** 各阶段在行内小进度条上的位置（百分比只是示意进度，不保证时长等分） */
+const PROBE_ROW_STAGE = {
+  start: { pct: 8 },
+  preflight: { pct: 35 },
+  requests: { pct: 70 },
 }
 
+/** 某一行的探测进度块（没有在探这一行就返回空串）。 */
+function probeRowProgressHtml(offerId) {
+  const p = probeProgress && probeProgress.offers ? probeProgress.offers[offerId] : null
+  if (!p) return ''
+  const done = p.stage === 'done'
+  const failed = done && p.ok === false
+  const spec = PROBE_ROW_STAGE[p.stage] || { pct: 15 }
+  const pct = done ? 100 : spec.pct
+  const text = done ? (failed ? '探测失败' : '探测完成') : (p.message || '探测中…')
+  const cls = done ? (failed ? 'bad' : 'ok') : 'running'
+  // 悬停看失败原因原文（比如 预检未过（tls）：… / HTTP 429… / HTTP 404…）
+  const tip = p.message || text
+  return `<span class="probe-row-prog ${cls}" title="${esc(tip)}"><span class="probe-row-prog-bar"><i style="width:${pct}%"></i></span><span class="probe-row-prog-text">${done ? (failed ? '✗ ' : '✓ ') : ''}${esc(t(text))}</span></span>`
+}
+
+/** 逐行刷新小进度块（只改模型名后面的那一小块，不重建整张表，保留展开行与滚动位置）。 */
 function paintProbeProgress() {
   const view = $('#view-probes')
   if (!view || activeTab !== 'probes') return
-  const box = view.querySelector('.probe-progress')
-  if (box) {
-    box.outerHTML = probeProgressHtml()
-    translateDom(box.parentElement || view)
-    return
-  }
-  // 进度从无到有：插在主动探测卡和第一张表之间
-  const card = view.querySelector('.card')
-  const wrap = document.createElement('div')
-  wrap.innerHTML = probeProgressHtml()
-  if (wrap.firstElementChild) {
-    card?.after(wrap.firstElementChild)
-    translateDom(view)
+  for (const row of view.querySelectorAll('tr[data-offer]')) {
+    const cell = row.querySelector('.probe-model')
+    if (!cell) continue
+    const cur = cell.querySelector('.probe-row-prog')
+    const html = probeRowProgressHtml(row.dataset.offer)
+    if (cur) {
+      if (html) cur.outerHTML = html
+      else cur.remove()
+    } else if (html) {
+      const name = cell.querySelector('.probe-name')
+      if (name) name.insertAdjacentHTML('afterend', html)
+    }
   }
 }
 
-/** 接 SSE 流；原生 EventSource 会自动重连，服务端任务结束推 close 后我们显式关掉。 */
+/** 接 SSE 流；服务端推 close 后显式关掉，任务出最终结果时 resolve。 */
 function watchProbeJob(jobId, { onDone } = {}) {
   return new Promise((resolve) => {
     const source = new EventSource(`/api/probes/stream/${encodeURIComponent(jobId)}`)
     let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      try { source.close() } catch { /* 已关闭 */ }
+      resolve(result)
+    }
     const handle = (event) => {
+      if (settled) return
       let data = {}
       try { data = JSON.parse(event.data || '{}') } catch { return }
-      if (data.type === 'stage') {
+      const type = data.type || event.type
+      if (type === 'stage') {
+        const offers = { ...((probeProgress && probeProgress.offers) || {}) }
+        if (data.offerId) offers[data.offerId] = { stage: data.stage || 'start', message: data.message || '', ok: data.ok }
         probeProgress = {
-          ...(probeProgress || { total: data.total || 0, done: 0 }),
-          total: data.total || probeProgress?.total || 0,
-          done: data.stage === 'done' ? (probeProgress?.done || 0) + 1 : (probeProgress?.done || 0),
-          stageLabel: `${data.site}${data.model ? ` · ${data.model}` : ''}`,
-          message: data.message || '',
+          ...(probeProgress || { total: 0, done: 0, finished: null }),
+          total: data.total || (probeProgress && probeProgress.total) || 0,
+          offers,
         }
         paintProbeProgress()
-      } else if (data.type === 'done') {
-        const okCount = Array.isArray(data.results) ? data.results.filter((r) => r?.ok).length : 0
+      } else if (type === 'done') {
+        const results = Array.isArray(data.results) ? data.results : []
+        const okCount = results.filter((r) => r && r.ok).length
         probeProgress = {
-          ...(probeProgress || { total: 0 }),
-          done: data.total || (Array.isArray(data.results) ? data.results.length : (probeProgress?.total || 0)),
+          ...(probeProgress || { total: 0, offers: {} }),
+          done: data.total || results.length,
           finished: { ...data, okCount },
         }
         paintProbeProgress()
+        if (typeof onDone === 'function') {
+          try { onDone(data) } catch { /* 结果处理失败不阻塞收尾 */ }
+        }
         finish(data)
-      } else if (data.type === 'close') {
+      } else if (type === 'close') {
         finish(null)
       }
     }
-    source.onmessage = handle
-    // 服务端把每条消息同时写成 `event: <type>` 和带 type 的 data。
-    // onmessage 只收无名帧，具名帧必须显式绑；不绑 done 就永远等不到结果。
+    // 服务端每帧同时写「具名事件」和「无名 data」两份：只监听具名事件，
+    // 否则同一帧会进两次（done 计数翻倍、结果处理跑两遍）。
     for (const type of ['start', 'stage', 'done', 'close']) {
       source.addEventListener(type, handle)
     }
     source.onerror = () => {
       // 网络抖动时 EventSource 自己会重连；这里不提前判失败
-      if (settled) return
-    }
-    if (onDone) {
-      source.addEventListener('done', (event) => {
-        try { onDone(JSON.parse(event.data)) } catch { /* 结果解析失败不阻塞 */ }
-      })
     }
   })
 }
 
-/** 统一的手动探测入口：单条和批量都走异步 job + 进度条，不再用假 toast 冒充进度。 */
+/** 统一的手动探测入口：单条和批量都走异步 job + 每行各自的进度。 */
 async function runProbeJob(payload, { label, button, lite } = {}) {
-  probeProgress = { total: 0, done: 0, stageLabel: '', message: t('正在启动探测…'), finished: null }
+  if (probeProgressClearTimer) { clearTimeout(probeProgressClearTimer); probeProgressClearTimer = null }
+  probeProgress = { total: 0, done: 0, offers: {}, finished: null }
   paintProbeProgress()
+  if (button) {
+    button.disabled = true
+    button.classList.add('is-busy')
+  }
   try {
     const started = await api('POST', '/api/probes/run', { ...payload, asyncJob: true })
     const done = await watchProbeJob(started.jobId, {
       onDone: (result) => {
-        if (result?.ok && result.state) state = result.state
+        if (result && result.ok && result.state) state = result.state
       },
     })
-    if (done?.ok) {
+    if (done && done.ok) {
       const results = done.results || []
-      const okCount = results.filter((r) => r?.ok).length
+      const okCount = results.filter((r) => r && r.ok).length
       toast(`${label}${t('完成 {n} 个，成功 {m} 个', { n: results.length, m: okCount })}`)
       render()
       void refreshProbeSpendNow()
-    } else if (done?.error) {
+    } else if (done && done.error) {
       toast(done.error, true)
+    } else if (!done && probeProgress && !(probeProgress.finished && probeProgress.finished.error)) {
+      // 连接被服务端关掉但没收到 done：别让人对着行上的「探测中…」发呆
+      probeProgress = { ...(probeProgress || { offers: {} }), finished: { error: '探测连接中断，请重新发起探测' } }
+      toast('探测连接中断，请重新发起探测', true)
     }
     return done
   } catch (error) {
-    probeProgress = { ...(probeProgress || {}), finished: { error: error?.message || String(error) } }
+    probeProgress = { ...(probeProgress || { offers: {} }), finished: { error: (error && error.message) || String(error) } }
     paintProbeProgress()
-    toast(error?.message || String(error), true)
+    toast((error && error.message) || String(error), true)
     return null
   } finally {
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
     }
-    // 留 3 秒让人看清最后一条结果，然后收起进度条；重绘后 DOM 自然消失
-    setTimeout(() => {
+    // 留 3 秒让人看清每行的 ✓/✗，然后收起行内进度；重绘后 DOM 自然消失
+    if (probeProgressClearTimer) clearTimeout(probeProgressClearTimer)
+    probeProgressClearTimer = setTimeout(() => {
+      probeProgressClearTimer = null
       probeProgress = null
       if (activeTab === 'probes') paintProbeProgress()
     }, 3000)

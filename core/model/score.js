@@ -369,6 +369,10 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     let probeOk = 0
     let probeOutage = 0
     let probeUnavailable = 0
+    // 手动点的探测（Lite / 全量 / 单条）真打到生成层且失败（countsAsOutage）→ 算一次明确结论。
+    // 定时/轮巡探针仍按「样本 <3 的失败先算证据不足」的保守口径，避免 6 小时一轮的偶发失败挂红；
+    // 但用户手动点一次探测就是明确要证据——不能探完还回「证据不足」，那这一轮就白探了。
+    let manualOutage = false
     // 打在预检层（连不上 / Key 无效 / 入口坏）的记录：**没测到可用性**，
     // 因为生成层根本没跑。它们不能进可用率分母——否则「网关这侧连不上」
     // 会被写成「站点可用率 0%」。2026-11-07 实测：53 条供给的评分由预检失败
@@ -409,6 +413,7 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       }
       if (countsAsOutage) {
         probeOutage += 1
+        if (record.manual === true) manualOutage = true
         continue
       }
       probeUnavailable += 1
@@ -583,7 +588,7 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     const availabilityVerdict =
       availability !== null &&
       availability < THRESHOLDS.availability &&
-      totalSamples >= MIN_SAMPLES_FOR_VERDICT
+      (totalSamples >= MIN_SAMPLES_FOR_VERDICT || manualOutage)
 
     let status = 'unknown'
     // 一次证据都没有才是 unknown。**只看探针是错的**：只走真实流量、从没探过针的
@@ -606,6 +611,10 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       offerId,
       samples: probeSamples,
       trafficSamples: trafficOk + trafficFail,
+      // 参与可用率判定（也是「不稳定 / 证据不足」分界 MIN_SAMPLES_FOR_VERDICT）的**有效样本数**：
+      // 探针成功 + 真故障 + 真实调用成功/失败。预检失败（没打到生成层）与限流/额度冷却不算。
+      // 界面显示的 N 样本用这个数，避免「显示 3 样本却写证据不足（其实有效只有 2 个）」。
+      availabilitySamples: totalSamples,
       trafficUnavailable,
       // 真实响应的质量抽样（空回答 / 计费虚报）：样本不足时 badRate 为 null
       realQualitySamples: realSamples,

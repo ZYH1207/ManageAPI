@@ -85,17 +85,20 @@ console.log('— 3. 方案悬停卡 / 展示切换 / 弹层排版 —')
     '复选项文字在剩余宽度内省略，不撑破弹层')
   ok(/\.probe-filter-menu \.colmenu-pop \{[^}]*min-width: 340px/.test(css),
     '筛选弹层加宽，站名 / 模型名能显示完整')
-  ok(app.includes("esc(siteModeActive ? t('模型') : t('站点 / 模型'))"),
-    '模型模式下表格说明是站点 / 模型，不把跨站供给误叫模型')
+  ok(app.includes("esc(siteModeActive ? t('模型 / 分组') : t('站点 / 模型'))"),
+    '模型模式表头是站点 / 模型，站点模式表头是模型 / 分组')
   ok(/probe-site-line[^\n]{0,200}providerName\(offer\.providerId\)/.test(app) && /groupChipHtml\(offer\.providerId, offer\.group\)/.test(app),
     '模型行的第一列保留分组胶囊，并在分组上方写站点')
   ok(app.includes('<span class="probe-no-group">${esc(t(\'默认分组\'))}</span>'),
     '供给没填分组时在同一位置标默认分组')
+  ok(/<span class="probe-site-group">\$\{siteModeActive \? '' : `<span class="probe-site-line">/.test(app) &&
+     /probeRowProgressHtml\(offer\.id\)/.test(app),
+    '站点模式也显示分组胶囊（只省掉站点名，站点已在表头），分组不再看不到')
   ok(/\.probe-site-group \{[^}]*flex-direction: column; align-items: flex-end/.test(css) && /\.probe-site-line \{[^}]*font-size: 10\.5px/.test(css),
     '站点小字贴右并压在分组胶囊上方')
 }
 
-console.log('— 4. 探测进度按真实任务走到结束 —')
+console.log('— 4. 探测进度：每个被探测的模型行各自显示，结束后不残留 —')
 {
   const server = await readFile(join(ROOT, 'daemon/server.js'), 'utf8')
   const runner = await readFile(join(ROOT, 'daemon/probe-runner.js'), 'utf8')
@@ -105,10 +108,24 @@ console.log('— 4. 探测进度按真实任务走到结束 —')
     '服务端提供探测任务进度流')
   ok(runner.includes('onProgress = null') && runner.includes("stage: 'requests'") && runner.includes("stage: 'done'"),
     'runner 按预检 / 发请求 / 完成推真实阶段')
-  ok(app.includes('class="probe-progress') && /\.probe-progress-bar i/.test(css),
-    '页面有持续显示到结束的进度条')
-  ok(/addEventListener\(type, handle\)/.test(app) && /data\.type === 'done'/.test(app),
-    'done 事件会结束等待并展示最终成功数')
+  ok(app.includes('probeRowProgressHtml(offer.id)') && app.includes('class="probe-row-prog'),
+    '每个被探测的模型行内都有一个自己的进度块')
+  ok(/\.probe-row-prog-bar i/.test(css) && /\.probe-row-prog\.running/.test(css),
+    '行内进度条有样式（进行中 / 完成 / 失败）')
+  ok(app.includes('offers[data.offerId] = { stage: data.stage'), 'SSE 的 stage 事件按 offerId 落到各自的行')
+  ok(!app.includes('class="probe-progress'), '不再有那条看不出是谁在跑的总进度条')
+  ok(app.includes('const finish = (result) =>') && app.includes('try { source.close() }') && app.includes('resolve(result)'),
+    'watchProbeJob 定义了 finish：done/close 真的会结束等待（之前 finish 未定义 → 永远卡在「正在启动探测…」）')
+  ok(!app.includes('source.onmessage = handle'), '只监听具名 SSE 事件，同一帧不会进 handle 两次')
+  ok(/if \(job\.done\) closeStream\(\)/.test(server) && server.includes('if (!res.writableEnded) res.end()'),
+    '服务端推完 close 会结束响应；晚连上来的连接也能收尾')
+  ok(app.includes('probeProgressClearTimer = setTimeout') && app.includes('}, 3000)'),
+    '任务收尾后延迟收起行内进度，不残留在页面上')
+  ok(runner.includes("stage: 'done', ok: false, message: `预检未过（${pre.layer}）：${pre.error}`"),
+    '预检失败也会发 done 阶段收尾（行内进度不会一直卡在「连接站点 / 检查 Key」）')
+  ok(runner.includes("stage: 'done', ok: false, message: 'Key 解密失败'") && runner.includes("stage: 'done', ok: false, message: '站点不存在'"),
+    'Key 解密失败 / 站点不存在这些提前退出也发 done 收尾')
+  ok(app.includes('const tip = p.message || text'), '行内「探测失败」悬停能看到失败原因原文')
 }
 
 console.log('— 5. 无探针结论才用渠道状态做显示兜底 —')

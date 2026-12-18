@@ -5202,23 +5202,38 @@ route('GET', /^\/api\/probes\/stream\/([\w-]+)$/, async (ctx) => {
   })
   res.write('retry: 2000\n\n')
   const send = (event) => {
+    if (res.writableEnded) return
     // 同时写具名事件和无名 data 帧：具名便于前端按 type 绑定，
     // 无名让 EventSource.onmessage 也能接到，少一条就可能永远等不到结果。
     res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
     res.write(`data: ${JSON.stringify(event)}\n\n`)
   }
-  for (const event of job.events) send(event)
-  job.subscribers.add(send)
   const heartbeat = setInterval(() => {
+    if (res.writableEnded) return
     try { res.write(': ping\n\n') } catch { /* 连接已断 */ }
   }, 15_000)
   heartbeat.unref?.()
   const cleanup = () => {
     clearInterval(heartbeat)
-    job.subscribers.delete(send)
+    job.subscribers.delete(subscriber)
   }
+  // 推完 close 就把这条 SSE 响应结束掉：之前一直挂着不 end，EventSource 就一直重连，
+  // 晚连上来的客户端也永远收不到收尾。
+  const closeStream = () => {
+    try { send({ type: 'close' }) } catch { /* 已断 */ }
+    cleanup()
+    try { if (!res.writableEnded) res.end() } catch { /* 已断 */ }
+  }
+  const subscriber = (event) => {
+    if (event && event.type === 'close') closeStream()
+    else send(event)
+  }
+  for (const event of job.events) send(event)
+  job.subscribers.add(subscriber)
   req.on('close', cleanup)
   res.on('close', cleanup)
+  // 连上来时任务已经收了尾（done 也早就在 job.events 里重放过了）：立刻结束，不留空连接
+  if (job.done) closeStream()
   return undefined
 })
 
@@ -5236,6 +5251,7 @@ route('POST', /^\/api\/probes\/run$/, async (ctx) => {
       limit,
       lite: Boolean(ctx.body.lite),
       cache: ctx.body.cache === 'auto' ? 'auto' : 'always',
+      manual: true,
     })
     if (results.length === 0) {
       throw new HttpError(400, '没有可探测的目标：需要该站至少一个 Key，并已同步模型列表')
@@ -5261,6 +5277,7 @@ route('POST', /^\/api\/probes\/run$/, async (ctx) => {
         lite: Boolean(ctx.body.lite),
         cache: ctx.body.cache === 'auto' ? 'auto' : 'always',
         onProgress: emit,
+        manual: true,
       })
       const stateNow = await buildState()
       emit({

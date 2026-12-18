@@ -93,7 +93,7 @@ export function localNetworkOutageOf({ failed = [], recent = [], now = Date.now(
  *           下一次探测升级全量，其余发 2 发
  * @returns {Promise<Array>} 每个目标的探测结果
  */
-export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite = false, cache = 'always', onProgress = null } = {}) {
+export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite = false, cache = 'always', onProgress = null, manual = false } = {}) {
   const emit = (event) => {
     if (typeof onProgress !== 'function') return
     try { onProgress(event) } catch { /* 进度回调失败不影响探测 */ }
@@ -220,11 +220,16 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       const offer = targets[index]
       emit({ ...stage(index), stage: 'start', message: '开始探测' })
       const provider = db.providers.find((p) => p.id === offer.providerId)
-      if (!provider) continue
+      if (!provider) {
+        // 每条提前退出的路径都必须发一条 done 阶段：否则前端这一行会一直停在「连接站点 / 检查 Key」
+        emit({ ...stage(index), stage: 'done', ok: false, message: '站点不存在' })
+        continue
+      }
       const credential = credentialFor(offer)
       const apiKey = await inv.revealSecret(credential.id)
       if (!apiKey) {
         results[index] = { offerId: offer.id, providerId: offer.providerId, ok: false, error: 'Key 解密失败' }
+        emit({ ...stage(index), stage: 'done', ok: false, message: 'Key 解密失败' })
         continue
       }
       // L1/L2 预检（零 token）：DNS/TCP/TLS + /models。连不上或 Key 失效就不发
@@ -244,6 +249,9 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
           preflightLayer: pre.layer || 'unknown',
           spend: null,
         }
+        // 预检失败提前退出也要把这一行收尾（之前漏了：界面一直停在「连接站点 / 检查 Key」，
+        // 直到整轮探测结束 3 秒后直接消失，用户以为卡住了）
+        emit({ ...stage(index), stage: 'done', ok: false, message: `预检未过（${pre.layer}）：${pre.error}` })
         continue
       }
       const shape = shapeByOffer.get(offer.id) || { lite, withCache: true }
@@ -285,6 +293,9 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
     const { skipped, ...clean } = record
     await inv.recordProbe({
       ...clean,
+      // 手动点的探测（Lite / 全量 / 单条）：标出来，评分侧据此「这一轮失败就直接下结论」，
+      // 不用凑满 3 个样本（否则点一次只得到「证据不足」，这一轮探测等于白探）
+      ...(manual ? { manual: true } : {}),
       modelKey: targets.find((t) => t.id === record.offerId)?.modelKey,
     })
     await recordSpendOf(record)
