@@ -1102,8 +1102,7 @@
             </div>
             <div id="login-cred-hint" class="hint" hidden></div>
             <div class="login-actions">
-              <button type="submit" class="primary">登录并保存</button>
-              <button type="button" class="ghost" data-act="browser-login" title="有验证码时用：程序打开独立浏览器，自动填写上面的账号密码并等验证码通过">自动登录</button>
+              <button type="submit" class="primary" title="先自动用账号密码登录；需要验证码时程序自动打开后台浏览器，能自动过验证就直接过，不能就弹窗口让你过一次">登录并续期</button>
               <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止后台登录，令牌不会被改动">取消后台登录</button>
             </div>
             <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
@@ -1120,20 +1119,15 @@
               </label>
               <span class="hint" id="captcha-kind-hint"></span>
             </div>
-            <p class="login-tip">被验证码拦住时，点「自动登录」让程序开浏览器过验证。</p>
+            <p class="login-tip">点一下就够：能自动登录就直接登录；被验证码拦住时自动打开后台浏览器，能自动过验证的直接过，过不了的让你在窗口里完成验证。</p>
           </form>
         </section>
 
         <div class="login-more">
-          <button type="button" class="login-option" data-act="capture-login">
-            <b>用浏览器手动登录</b>
-            <span>适合图片 / 滑块验证码，不需要在这里填密码</span>
-          </button>
           <button type="button" class="login-option" data-act="toggle-token-import">
             <b>粘贴令牌导入</b>
             <span>已有 access_token 或长期令牌</span>
           </button>
-          <button type="button" class="ghost" data-act="cancel-capture-login" hidden>取消等待</button>
         </div>
 
         <details id="token-advanced" class="token-advanced token-advanced--hidden-summary">

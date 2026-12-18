@@ -522,6 +522,20 @@ function tokenExpiryInfo(p) {
   return { state: 'valid', label: '有效', cls: 'ok', when }
 }
 
+/**
+ * 刷新令牌的状态一句话：站点从不告诉我们 refresh_token 何时到期，
+ * 我们只能如实说「上次刷新成功」还是「已被拒绝」，不能编一个到期时间。
+ */
+function refreshTokenStateText(p) {
+  if (!p || !p.hasRefreshToken) return '没有（只能靠账号密码重登）'
+  const err = String((p && p.tokenRenewError) || '')
+  if (p.sessionDead || p.tokenStatus === 'invalid' || /invalid.?refresh|invalid_grant|HTTP 401|HTTP 403/i.test(err)) {
+    return '已失效（站点拒绝）'
+  }
+  const at = p.tokenRenewedAt ? fmtDateTime(p.tokenRenewedAt) : ''
+  return at ? `有效 · 上次刷新 ${at}` : '有效'
+}
+
 /** 上次续期：时间 + 方式 + 成功/失败；失败时错误原文整行显示 */
 function renewMethodText(method) {
   if (method === 'refresh') return '自动刷新'
@@ -729,33 +743,28 @@ function renewalTile(p) {
   const guide = renewalGuide(p)
   const title = guide.why ? `${guide.title}：${guide.why}` : guide.title
   if (!p.hasAdminToken) {
-    return `<span class="k" title="${esc(title)}">${t('自动续期')}</span>
-            <b style="flex-wrap:wrap;gap:4px">
-              <span class="badge">${t('未登录')}</span>
-            </b>
-            <span style="display:flex;gap:4px;flex-wrap:wrap">
-              <button class="ghost tiny" data-act="open-login" data-provider="${esc(p.id)}" title="${esc(t('登录站点账号'))}">${t('登录')}</button>
-            </span>`
+    return `<span class="k renewal-title" title="${esc(title)}">${t('自动续期')}</span>
+            <span class="badge">${t('未登录')}</span>
+            <button class="renewal-btn" data-act="open-login" data-provider="${esc(p.id)}" title="${esc(t('登录站点账号'))}">${t('登录')}<span class="renewal-btn-arrow" aria-hidden="true">›</span></button>`
   }
   const cls = guide.tone === 'ok' ? 'ok' : guide.tone === 'warn' ? 'warn' : guide.tone === 'bad' ? 'danger' : ''
   // 与续期弹窗同一个结论，只是缩短到卡片放得下
   const label = guide.title === '可持久续期' ? t('可持久')
     : guide.title === '待持久' ? t('待持久')
-      : guide.title === '不能持久续期' ? t('不能持久')
+      : guide.title === '自动续期（可能要验证码）' ? t('自动续期·需验证码')
+        : guide.title === '刷新令牌已失效' ? t('刷新已失效')
         : guide.title === '续期已失败' ? t('续期失败')
           : guide.title === '还没开启自动续期' ? t('未开启')
             : guide.title
   const left = p.tokenStatus === 'invalid' ? '' : timeLeftText(p.adminTokenExpiresAt)
   const leftText = left === '已过期' ? t('已过期') : left ? `${left}${t('到期')}` : ''
   const exactTip = p.adminTokenExpiresAt ? `${fmtDateTime(p.adminTokenExpiresAt)} ${t('到期')}${left ? `（${left}）` : ''}` : ''
-  return `<span class="k" title="${esc(title)}">${t('自动续期')}</span>
-            <b style="flex-wrap:wrap;gap:4px">
-              <span class="badge ${cls}" title="${esc(title)}">${esc(label)}</span>
-              ${leftText ? `<span class="of" title="${esc(exactTip)}">${esc(leftText)}</span>` : ''}
-            </b>
-            <span style="display:flex;gap:4px;flex-wrap:wrap">
-              <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="${esc(t('自动续期状态、到期时间与续期操作'))}">${t('续期')}</button>
-            </span>`
+  // 刷新令牌已失效但访问令牌还没过期：到期胶囊单独标一句，别让人以为还能自动续
+  const refreshDead = guide.title === '刷新令牌已失效'
+  return `<span class="k renewal-title" title="${esc(title)}">${t('自动续期')}</span>
+            <span class="badge ${cls}" title="${esc(title)}">${esc(label)}</span>
+            ${leftText ? `<span class="renewal-when${refreshDead ? ' is-dead' : ''}" title="${esc(exactTip)}">${esc(leftText)}</span>` : ''}
+            <button class="renewal-btn" data-act="open-longterm" data-provider="${esc(p.id)}" title="${esc(t('自动续期状态、到期时间与续期操作'))}">${t('续期')}<span class="renewal-btn-arrow" aria-hidden="true">›</span></button>`
 }
 
 /** 余额状态徽章：档位全站统一——探底（≤0.01）红「余额不足」且整站离场、
@@ -1060,11 +1069,6 @@ async function copyWithFeedback(text, okMessage, boxTitle = '手动复制') {
 
 /** 账号登录的硬超时：站点挂住时按钮不能永远转圈，45 秒就放弃并说明原因 */
 const LOGIN_REQUEST_TIMEOUT_MS = 45000
-/** 「打开站点完成验证并自动导入」：每 2 秒读一次是否已经抓到新令牌，最多等 3 分钟 */
-const CAPTURE_POLL_MS = 2000
-const CAPTURE_MAX_WAIT_MS = 180000
-/** 触发这一次捕获的超时：后端只是「开浏览器 + 开始盯」，不该慢；慢了也照样继续轮询 */
-const CAPTURE_START_TIMEOUT_MS = 30000
 /** 后台浏览器登录：真实 Chrome 要起来 + 等 Turnstile 出 token（实测 13.7s 起），给足 2 分钟 */
 const BROWSER_LOGIN_TIMEOUT_MS = 120000
 
@@ -3830,7 +3834,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           const guide = renewalGuide(p)
           const tileTitle = [guide.title, guide.why, captchaMark].filter(Boolean).join(' / ')
           return `<div class="prov-tiles">
-          <div class="lt-wide" title="${esc(tileTitle)}">
+          <div class="lt-wide renewal-tile" title="${esc(tileTitle)}">
             ${renewalTile(p)}
           </div>
         </div>`
@@ -4283,32 +4287,26 @@ function renewalGuide(p) {
     || /invalid.?refresh|invalid_grant|HTTP 401|HTTP 403/i.test(String((p && p.tokenRenewError) || ''))
   if (refreshFailed) {
     const needsCaptcha = captcha || turnstile
-    if (hasLogin && turnstile) {
-      return {
-        tone: 'warn',
-        title: '待持久',
-        why: expiry.when
-          ? `刷新令牌已失效（站点拒绝），但当前登录还能用到 ${expiry.when}；站点登录有 Turnstile，可用浏览器自动登录重新登录。`
-          : '刷新令牌已失效（站点拒绝）；站点登录有 Turnstile，可用浏览器自动登录重新登录。',
-        now: '点「自动登录」让程序在浏览器里过验证并重新登录，恢复后即可继续自动续期。',
-        before: '登录成功后会拿到新的刷新令牌，之后到期前会自动续期。',
-        fail: '自动登录过不去时，点「手动登录」自己过一次验证。',
-        primary: { act: 'browser-login', label: '自动登录' },
-        secondary: { act: 'open-login', label: '手动登录' },
-      }
-    }
+    // 刷新令牌已失效，但访问令牌还在有效期内：如实标成「刷新令牌已失效」而不是笼统的「续期已失败」，
+    // 并把还能用到什么时候写出来——这是当前唯一还能用的凭证。
+    const accessLeftMs = p.adminTokenExpiresAt ? Date.parse(p.adminTokenExpiresAt) - Date.now() : NaN
+    const accessStillValid = Number.isFinite(accessLeftMs) && accessLeftMs > 0
+    const accessLeftText = accessStillValid
+      ? `访问令牌还能用到 ${expiry.when}（${timeLeftText(p.adminTokenExpiresAt)}）`
+      : (expiry.when ? `访问令牌已在 ${expiry.when} 过期` : '访问令牌已过期')
+    const title = accessStillValid ? '刷新令牌已失效' : '续期已失败'
+    const reloginNow = needsCaptcha
+      ? '点「登录并续期」重新登录一次：程序会先直连，被验证码拦住就自动开后台浏览器，能自动过就直接过，过不了的让你在窗口里完成验证。'
+      : '点「登录并续期」重新登录一次，恢复后即可继续自动续期。'
+    const reloginFail = needsCaptcha ? '重新登录时需要你过一次验证码。' : '登录失败时按页面提示核对账号密码。'
     return {
-      tone: 'bad',
-      title: '续期已失败',
-      why: needsCaptcha
-        ? `刷新令牌已失效，站点登录又需要人机验证，程序不能自动重登${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`
-        : hasLogin
-          ? `刷新令牌已失效，账号密码自动登录也没成功${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`
-          : `刷新令牌已失效，且没有保存账号密码可以自动重登${expiry.when ? `；当前登录还能用到 ${expiry.when}` : ''}。`,
-      now: '点「登录」重新登录一次。',
-      before: '登录成功后，到期前会自动续期。',
-      fail: needsCaptcha ? '重新登录时需要你过一次验证码。' : '登录失败时按页面提示核对账号密码。',
-      primary: { act: 'open-login', label: needsCaptcha ? '登录（过验证）' : '登录 / 更换凭据' },
+      tone: accessStillValid ? 'warn' : 'bad',
+      title,
+      why: `${accessStillValid ? '刷新令牌已被站点拒绝（invalid refresh token），无法再自动续期；' : '刷新令牌已失效，'} ${accessLeftText}。`,
+      now: reloginNow,
+      before: '登录成功后会拿到新的刷新令牌，之后到期前会自动续期。',
+      fail: reloginFail,
+      primary: { act: 'open-login', label: '登录并续期' },
       secondary: { act: 'renew-chain', label: '立即续期' },
     }
   }
@@ -4353,13 +4351,13 @@ function renewalGuide(p) {
     if (hasLogin && hardCaptcha) {
       return {
         tone: 'warn',
-        title: '不能持久续期',
-        why: '站点登录必须人工过验证码，程序无法自动重登；刷新令牌有效期间会自动续期。',
-        now: '不用操作，当前已是这个站能做到的最佳状态。',
-        before: '到期前会自动用刷新令牌续期。',
-        fail: '刷新令牌失效后，点「登录（过验证码）」手动过一次验证码。',
+        title: '自动续期（可能要验证码）',
+        why: '刷新令牌有效期间，到期前会自动续期，不用你操作。只有刷新令牌本身失效或被站点拒绝时，重新登录需要人工过一次验证码。',
+        now: '不用操作，到期前会自动续上。',
+        before: '到期前会自动用刷新令牌续期，每次都会把有效期往后延。',
+        fail: '刷新令牌失效后，点「登录并续期」过一次验证码即可恢复自动续期。',
         primary: { act: 'renew-chain', label: '立即续期' },
-        secondary: { act: 'open-login', label: '登录（过验证码）' },
+        secondary: { act: 'open-login', label: '登录并续期' },
       }
     }
     if (hasLogin && turnstile) {
@@ -4416,11 +4414,11 @@ function renewalGuide(p) {
       tone: 'bad',
       title: '续期已失败',
       why: '续期暂时没成功；站点登录有 Turnstile，可用浏览器自动登录过验证。',
-      now: '点「自动登录」过验证并重新登录一次。',
+      now: '点「登录并续期」重新登录一次：能自动过验证就直接过，过不了的会让你在窗口里完成。',
       before: '登录成功后，到期前会自动续期。',
-      fail: '自动登录过不去时，点「手动登录」自己过一次验证。',
-      primary: { act: 'browser-login', label: '自动登录' },
-      secondary: { act: 'open-login', label: '手动登录' },
+      fail: '还是过不去时，再点一次「登录并续期」，在弹窗里按提示核对账号密码。',
+      primary: { act: 'open-login', label: '登录并续期' },
+      secondary: null,
     }
   }
   const why = captcha
@@ -4481,6 +4479,8 @@ function openLongTermModal(providerId) {
     <div class="lt-facts">
       <div><span class="lt-k">到期时间</span><b>${esc(expiryText)}</b></div>
       <div><span class="lt-k">上次续期</span><b>${esc(lastRenew || '暂无记录')}</b></div>
+      <div><span class="lt-k">刷新令牌</span><b>${esc(refreshTokenStateText(provider))}</b></div>
+      <div><span class="lt-k">续期方式</span><b>${esc(renewMethodText(provider.tokenRenewMethod) || '—')}</b></div>
     </div>
     <div class="lt-timeline">
       ${guide.why ? `<div><span class="lt-tl-k">为什么</span><span class="lt-tl-v">${esc(guide.why)}</span></div>` : ''}
@@ -4536,31 +4536,6 @@ function setCaptureLoginStatus(text, tone = '') {
 }
 
 /**
- * 问一次「抓到了没」：
- * 1) 优先问后端状态端点（capture-login/status），这是唯一的权威口径；
- * 2) 后端还没这个端点时退回 /api/state，比令牌指纹变了没有——
- *    后端抓到会写进 db，指纹一变就说明抓到了。
- * allowStateFallback 为 false 时只问状态端点（/api/state 比较重，别每 2 秒拉一次）。
- */
-async function pollCaptureLogin(providerId, baseline, allowStateFallback = true) {
-  try {
-    const status = await api('GET', `/api/providers/${providerId}/capture-login/status`, null, null, { timeoutMs: 5000 })
-    if (status && typeof status.phase === 'string') return status
-  } catch {
-    // 端点不存在 / 超时：走下面的兜底，不把内部错误抛给用户
-  }
-  if (!allowStateFallback) return { phase: 'waiting' }
-  const next = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
-  if (!next) return { phase: 'waiting' }
-  state = next
-  const provider = (state.providers || []).find((p) => p.id === providerId)
-  if (!provider) return { phase: 'waiting' }
-  return captureLoginFingerprint(provider) !== baseline
-    ? { phase: 'captured', provider }
-    : { phase: 'waiting', provider }
-}
-
-/**
  * 「自动登录（后台浏览器）」把人交给窗口之后的轮询。
  *
  * POST 返回 needs-manual 只代表「窗口已弹出、等你验证」；真正把令牌捡回来的是后端接管循环。
@@ -4612,7 +4587,7 @@ function startBrowserLoginPoll(providerId, baseline) {
   const tick = async () => {
     browserLoginPollTimer = null
     if (Date.now() - startedAt >= BROWSER_LOGIN_POLL_MAX_MS) {
-      setCaptureLoginStatus('10 分钟内没检测到验证完成，可再点一次「自动登录」', 'warn')
+      setCaptureLoginStatus('10 分钟内没检测到验证完成，可再点一次「登录并续期」', 'warn')
       return
     }
     const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
@@ -4649,7 +4624,7 @@ function startBrowserLoginPoll(providerId, baseline) {
       }
       if (bl.phase === 'failed' || bl.phase === 'timeout') {
         render()
-        setCaptureLoginStatus(`没拿到新令牌：${bl.detail || bl.reason || bl.phase}，可再点一次「自动登录」`, 'bad')
+        setCaptureLoginStatus(`没拿到新令牌：${bl.detail || bl.reason || bl.phase}，可再点一次「登录并续期」`, 'bad')
         return
       }
       const leftMin = Math.max(1, Math.ceil((BROWSER_LOGIN_POLL_MAX_MS - (Date.now() - startedAt)) / 60000))
@@ -4658,142 +4633,6 @@ function startBrowserLoginPoll(providerId, baseline) {
     browserLoginPollTimer = setTimeout(tick, BROWSER_LOGIN_POLL_MS)
   }
   browserLoginPollTimer = setTimeout(tick, BROWSER_LOGIN_POLL_MS)
-}
-
-/**
- * 一键验证捕获：开浏览器 → 你在浏览器里过人机验证并登录 → 读到新令牌自动导入并跑一次续期链。
- * 三态都要落到界面上（waiting / captured / timeout），且**无论哪条路径走出按钮都恢复**。
- * 关掉弹窗即视为取消：不再等、也不再写。
- */
-async function runCaptureLogin(providerId, button) {
-  if (!providerId || (button && button.disabled)) return
-  stopBrowserLoginPoll()
-  const provider = (state.providers || []).find((p) => p.id === providerId)
-  const baseline = captureLoginFingerprint(provider)
-  // 新面板里「用浏览器手动登录」是带 <b> + <span> 的卡片按钮：异步期间不能直接改 textContent
-  // 把子节点冲掉（收工时也只能还原成纯文本），保存 innerHTML、收工时原样还回去。
-  const originalLabel = button ? button.innerHTML : ''
-  if (button) {
-    button.disabled = true
-    button.classList.add('is-busy')
-    button.textContent = '等待你在浏览器完成验证…'
-  }
-  // 这条也要能停：3 分钟的等待循环同样给用户一个「取消等待」
-  const run = beginLongRun('capture-login', providerId)
-  const cancelledByButton = () => run.cancelled === true
-  const startedAt = Date.now()
-  let phase = null
-  let chain = null
-  let reason = null
-  let expiresAt = null
-  try {
-    setCaptureLoginStatus('正在读浏览器里的登录态…，没有可用令牌才会打开站点登录页。', 'warn')
-    try {
-      const started = await api('POST', `/api/providers/${providerId}/capture-login`, {}, null, { timeoutMs: CAPTURE_START_TIMEOUT_MS })
-      if (started?.phase === 'captured') {
-        phase = 'captured'
-        chain = started.chain || null
-        reason = started.reason || null
-        expiresAt = started.expiresAt || null
-      } else if (started?.phase === 'timeout') {
-        phase = 'timeout'
-        reason = started.reason || 'timeout'
-      }
-      // 后端还在等：把「浏览器里已经有有效令牌也照样算成功」之外的等待说清楚
-      if (!phase) setCaptureLoginStatus('已打开站点登录页：请在浏览器里完成人机验证并登录，最多等 3 分钟。', 'warn')
-    } catch (error) {
-      // 端点不存在要说清楚，别让用户守着永远不会来的结果
-      if (error?.status === 404) {
-        throw new Error('当前网关还没有「打开站点完成验证」这个能力（升级网关后可用）；可以先用上方「验证并导入登录凭据」粘贴登录响应。')
-      }
-      // 触发那一步超时不算失败：后端可能还在盯，继续用状态轮询兜
-      if (!error?.timeout) throw error
-    }
-    let tick = 0
-    while (!phase) {
-      if (Date.now() - startedAt >= CAPTURE_MAX_WAIT_MS) {
-        phase = 'timeout'
-        break
-      }
-      if ($('#login-modal')?.hidden || cancelledByButton()) {
-        phase = 'cancelled'
-        break
-      }
-      await new Promise((resolve) => setTimeout(resolve, CAPTURE_POLL_MS))
-      tick += 1
-      if ($('#login-modal')?.hidden || cancelledByButton()) {
-        phase = 'cancelled'
-        break
-      }
-      // 每 3 个 tick（约 6 秒）才允许回退拉一次 /api/state
-      const poll = await pollCaptureLogin(providerId, baseline, tick % 3 === 1)
-      if (poll?.chain) chain = poll.chain
-      if (poll?.reason) reason = poll.reason
-      if (poll?.expiresAt) expiresAt = poll.expiresAt
-      if (poll?.phase === 'captured') phase = 'captured'
-      else if (poll?.phase === 'timeout') phase = 'timeout'
-      if (!phase) {
-        const waited = Math.round((Date.now() - startedAt) / 1000)
-        setCaptureLoginStatus(`等待你在浏览器里完成验证并登录…已等 ${waited} 秒（最多 3 分钟）。`, 'warn')
-      }
-    }
-    if (phase === 'captured') {
-      const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
-      if (fresh) state = fresh
-      // 后端没顺手给链就补跑一次：档位/到期要当场更新，不能等下一次调度
-      if (!chain) {
-        chain = await api('POST', `/api/providers/${providerId}/renew-chain`, {}, null, { timeoutMs: 60000 }).catch(() => null)
-        if (chain && chain.state) state = chain.state
-      }
-      render()
-      const now = (state.providers || []).find((p) => p.id === providerId) || {}
-      // 到期时间三个来源依次回落：后端返回 → state 里的令牌到期 → tokenDeadline；
-      // 哪个都解析不出来就干脆不写这段，绝不显示「到期 —」
-      const expiresText = captureExpiryText(
-        expiresAt,
-        now.adminTokenExpiresAt,
-        now.tokenDeadline && now.tokenDeadline.expiresAt,
-        chain && chain.expiresAt,
-      )
-      const renewedTo = chain && chain.final === 'renewed' && chain.expiresAt
-        ? `，已自动续期到 ${fmtDateTime(chain.expiresAt)}`
-        : ''
-      const chainFailed = Boolean(chain && chain.final === 'failed')
-      // reason 是后端口径：already-valid=浏览器里本来就有可用令牌（没产生新令牌也算成功），
-      // new-token=读到了新导入的令牌；没有 reason 的老后端保持原来的说法。
-      // 一句话说完：到期时间 + 能不能自动续期，别让用户自己拼。
-      const line = reason === 'already-valid'
-        ? chainFailed
-          ? `浏览器登录态可用${expiresText || '（到期时间未知）'}，但不能自动续期——到期后请重登一次`
-          : `浏览器登录态已是最新${expiresText || '（到期时间未知）'}${renewedTo || '，令牌可用'}`
-        : reason === 'new-token'
-          ? `已抓到新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
-          : `已抓到浏览器里的新令牌并自动导入${expiresText || '（到期时间未知）'}${renewedTo}`
-      setCaptureLoginStatus(line, reason === 'already-valid' && chainFailed ? 'warn' : 'ok')
-      // 「打开站点完成验证」成功后同样收工：关框 + 一条悬浮提示
-      const capName = ((state.providers || []).find((p) => p.id === providerId) || {}).name || '这个站'
-      const capModal = $('#login-modal')
-      if (capModal && !capModal.hidden) {
-        capModal.hidden = true
-        delete capModal.dataset.provider
-      }
-      toast(`${capName} 登录成功，令牌已更新${expiresText || ''}`)
-    } else if (phase === 'timeout') {
-      setCaptureLoginStatus('没读到新令牌：确认你在浏览器里登录的是这个站（同一个账号、同一个浏览器），或改用上方「验证并导入登录凭据」粘贴登录响应。若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」。', 'bad')
-      toast('没读到新令牌，可以稍后重试', true)
-    } else if (phase === 'cancelled') {
-      setCaptureLoginStatus('已取消等待：不再读浏览器登录态。', '')
-    }
-  } catch (error) {
-    setCaptureLoginStatus(run.cancelled ? '已取消等待（没写库）' : error.message, 'bad')
-  } finally {
-    endLongRun('capture-login', run)
-    if (button) {
-      button.disabled = false
-      button.classList.remove('is-busy')
-      button.innerHTML = originalLabel
-    }
-  }
 }
 
 /**
@@ -4872,8 +4711,8 @@ const BALANCE_SYNC_MAX_MS = 40000
 function providerBalanceSignature(p) {
   if (!p) return ''
   const q = typeof p.quotaRemaining === 'number' ? p.quotaRemaining : 'na'
-  // 后端采集是异步的：余额、采集时间、令牌状态任一变了就算「已更新」
-  return `${q}|${p.balanceCheckedAt || p.balanceUpdatedAt || p.quotaCheckedAt || ''}|${p.tokenStatus || ''}`
+  // 只看余额字段：登录会改 tokenStatus，那不代表余额已经更新
+  return `${q}|${p.quotaUpdatedAt || p.balanceCheckedAt || p.balanceUpdatedAt || p.quotaCheckedAt || ''}|${p.balanceSyncError || ''}`
 }
 
 function balanceTextOf(p) {
@@ -4927,12 +4766,10 @@ async function syncBalanceAfterLogin(providerId, baselineSignature, run = null) 
 // 都是一次不可中断的长等待——用户误点或发现填错账号密码时必须能立刻停下。
 const longRunState = {
   'browser-login': null, // { providerId, cancelled }
-  'capture-login': null,
 }
 
 const LONG_RUN_CANCEL_ACT = {
   'browser-login': 'cancel-browser-login',
-  'capture-login': 'cancel-capture-login',
 }
 
 function setLongRunCancelVisible(kind, visible, providerId) {
@@ -4958,7 +4795,7 @@ function endLongRun(kind, run) {
   setLongRunCancelVisible(kind, false)
 }
 
-async function runBrowserLogin(providerId, button) {
+async function runBrowserLogin(providerId, button, options = {}) {
   if (!providerId || (button && button.disabled)) return
   // 再来一次就把上一轮的等待停掉，别让两个轮询同时改状态行
   stopBrowserLoginPoll()
@@ -5015,7 +4852,13 @@ async function runBrowserLogin(providerId, button) {
     setLongRunCancelVisible('browser-login', false)
   }
   try {
-    setCaptureLoginStatus('正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）', 'warn')
+    const fallbackNote = String(options.fallbackNote || '').trim()
+    setCaptureLoginStatus(
+      fallbackNote
+        ? `账号密码直连没成功（${fallbackNote}），正在启动后台浏览器…（后台进行，随时可以点「取消后台登录」）`
+        : '正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）',
+      'warn',
+    )
     let result = null
     let started = null
     try {
@@ -5023,10 +4866,10 @@ async function runBrowserLogin(providerId, button) {
       started = await api('POST', `/api/providers/${providerId}/browser-login`, typedCred || {}, null, { timeoutMs: BROWSER_LOGIN_START_TIMEOUT_MS })
     } catch (error) {
       if (error?.status === 404) {
-        throw new Error('当前网关还没有「自动登录（后台浏览器）」这个能力（升级网关后可用）；可以先点「打开站点完成验证并自动导入」手动过一次。')
+        throw new Error('当前网关还没有「后台浏览器登录」这个能力（升级网关后可用）；可以先展开下方「导入令牌」粘贴登录响应。')
       }
       if (error?.timeout) {
-        throw new Error('后台浏览器登录超时（2 分钟）：可能 Turnstile 没出 token，或 Chrome 起不来。请点「打开站点完成验证并自动导入」手动过一次。')
+        throw new Error('后台浏览器登录超时（2 分钟）：可能 Turnstile 没出 token，或 Chrome 起不来。请稍后再点一次「登录并续期」。')
       }
       throw error
     }
@@ -5106,17 +4949,11 @@ async function runBrowserLogin(providerId, button) {
       const keepOpen = result && result.keepOpen === true
       const line = keepOpen
         ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，最多 10 分钟${closedNote(now)}`
-        : `浏览器没能自动过验证：请改用「打开站点完成验证并自动导入」手动过一次（登录一次就行）${closedNote(now)}`
+        : `后台浏览器没能自动完成登录，窗口已关闭；请检查账号密码后再点一次「登录并续期」${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
-      if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '浏览器没能自动过验证，请手动过一次', true)
-      // 窗口留给人了：后端正在每 2 秒读令牌，前端必须自己发现它成功了
+      if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '后台浏览器没能自动完成登录，请检查账号密码后重试', true)
+      // 窗口留给人了：后端正在每 2 秒读 token，前端必须自己发现它成功了
       if (keepOpen) startBrowserLoginPoll(providerId, browserLoginBaseline)
-      if (!keepOpen) {
-        // 窗口没留：只有这种情况才把焦点引到手动入口
-        const manualBtn = document.querySelector('[data-act="capture-login"]')
-        manualBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-        manualBtn?.focus()
-      }
     } else if (phase === 'needs-credentials') {
       // 只有「输入框与库里都没有」才会到这里：后端不会为此启动任何浏览器
       const line = '请先填账号密码：输入框里没有，库里也没有保存过。'
@@ -5150,14 +4987,143 @@ async function runBrowserLogin(providerId, button) {
   }
 }
 
+/**
+ * 登录弹窗的唯一主按钮：先拿账号密码直连登录（能自动登录就当场成功并保存凭据）；
+ * 被验证码 / 风控拦住（或站点拒绝直连）就自动改用后台浏览器：
+ * 能在后台自动过验证的直接过，过不了的把窗口弹出来、填好账号密码让人过一次。
+ * 原先的「登录并保存」「自动登录」「用浏览器手动登录」三个入口合并成这一个动作。
+ */
+async function runUnifiedLogin(providerId, button) {
+  if (!providerId || (button && button.disabled)) return
+  const form = document.querySelector('#form-login')
+  const data = form ? Object.fromEntries(new FormData(form)) : {}
+  let user = String(data.user || '').trim()
+  let password = String(data.password || '') // 密码不做 trim：首尾空格可能是密码的一部分
+  const provider = (state.providers || []).find((p) => p.id === providerId) || null
+  const errBox = $('#token-login-error')
+  const showError = (text) => {
+    if (!errBox) return
+    errBox.hidden = false
+    errBox.textContent = withProxyHint(String(text || ''))
+    errBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+  if (errBox) {
+    errBox.hidden = true
+    errBox.textContent = ''
+  }
+  // 账号或密码框留空但库里存过：读回保存的那份再直连，别因为回填慢半拍就直接跳去开浏览器
+  if ((!user || !password) && provider?.hasLoginCred) {
+    try {
+      const saved = await api('GET', `/api/providers/${providerId}/login-credential`, null, null, { timeoutMs: 8000 })
+      if (!user && saved && saved.user) {
+        user = String(saved.user).trim()
+        if (form?.elements?.user && !form.elements.user.value) form.elements.user.value = user
+      }
+      if (!password && saved && typeof saved.password === 'string' && saved.password) {
+        password = saved.password
+        if (form?.elements?.password && !form.elements.password.value) form.elements.password.value = password
+      }
+    } catch { /* 读不到就交给后台浏览器用库里的凭据 */ }
+  }
+  if (!user) {
+    showError('账号和密码都不能为空')
+    form?.elements?.user?.focus()
+    return
+  }
+  if (!password && !provider?.hasLoginCred) {
+    showError('请先填账号密码：输入框里没有，库里也没有保存过。')
+    form?.elements?.password?.focus()
+    return
+  }
+  const baselineBalance = providerBalanceSignature(provider)
+  const originalLabel = button ? button.innerHTML : ''
+  const restoreButton = () => {
+    if (!button) return
+    button.disabled = false
+    button.classList.remove('is-busy')
+    button.innerHTML = originalLabel
+  }
+  const loginErrorText = (error) => error?.timeout
+    ? `登录超时：${Math.round(LOGIN_REQUEST_TIMEOUT_MS / 1000)} 秒内没收到站点响应，已取消。`
+    : error?.name === 'TypeError'
+      ? `网络请求失败：${error.message}`
+      : (error?.data?.error || error?.message || '登录失败')
+  let fallbackNote = ''
+  if (password) {
+    if (button) {
+      button.disabled = true
+      button.classList.add('is-busy')
+      button.textContent = '正在自动登录…'
+    }
+    const doLogin = (confirmUnknown = false) =>
+      api('POST', `/api/providers/${providerId}/login`, {
+        user,
+        password,
+        ...(confirmUnknown ? { confirmUnknown: true } : {}),
+      }, null, { timeoutMs: LOGIN_REQUEST_TIMEOUT_MS })
+    try {
+      let result
+      try {
+        result = await doLogin(false)
+      } catch (error) {
+        // 系别识别不出：先让用户确认双协议试探；用户取消就停在这里，不再开浏览器
+        if (!error?.timeout && error?.data?.needConfirm) {
+          if (!confirm(error.message)) {
+            showError(error.message)
+            return
+          }
+          result = await doLogin(true)
+        } else {
+          throw error
+        }
+      }
+      state = result
+      if (form?.elements?.password) form.elements.password.value = ''
+      closeLoginModal()
+      render()
+      // 系别在登录内部就探测过了（detectProviderKind），这里直接报结果——
+      // 卡片上的系别徽章同时会更新，不需要单独的「识别系别」按钮
+      const kind = state.loginResult?.kind
+      const kindLabel = ID_PROVIDER_KIND[kind]?.label || (kind === 'unknown' ? '未知系别' : String(kind || '未知系别'))
+      const via = state.loginResult?.via === 'sub2api' ? 'Sub2API' : 'OneAPI/NewAPI'
+      toast(`登录成功 · 识别为 ${kindLabel}（${via} 协议），令牌已自动获取并开始续期`)
+      lastLoginSuccessAt.set(providerId, Date.now())
+      const now = (state.providers || []).find((p) => p.id === providerId) || null
+      if (now && providerBalanceSignature(now) === baselineBalance) {
+        // 后端等余额没等到（慢站/接口失败）：后台继续盯到变化，不阻塞登录结果
+        syncBalanceAfterLogin(providerId, baselineBalance).then((synced) => {
+          if (synced && !LOGIN_MODAL_OPEN()) {
+            const text = balanceTextOf(synced)
+            toast(`${providerNameOf(providerId)} 余额已同步${text ? `：${text}` : ''}`)
+          }
+        }).catch(() => {})
+      }
+      return
+    } catch (error) {
+      // 网络不通 / 超时：浏览器同样打不开站点，直接留在弹窗里说清楚
+      if (error?.timeout || error?.name === 'TypeError') {
+        showError(loginErrorText(error))
+        return
+      }
+      // 其余失败（验证码、风控、账号密码被拒等）：自动改用后台浏览器，能自动过就直接过，过不了弹窗口让人登录
+      fallbackNote = String(loginErrorText(error)).slice(0, 160)
+    } finally {
+      restoreButton()
+    }
+  } else {
+    fallbackNote = '使用已保存的账号密码'
+  }
+  await runBrowserLogin(providerId, button, { fallbackNote })
+}
+
 // ── 验证码类型（人工标注）────────────────────────────────────
 // 用户第一次登录后就知道这站是什么类型，标一次，以后后台登录不再重复探测。
 const CAPTCHA_KIND_META = {
   '': { label: '自动探测', note: '还没标注：每次登录会先探一次类型（探错会白等，比如把图片验证认成没有）' },
   none: { label: '没有验证码', note: '已标注为没有验证码，登录不再探测' },
-  turnstile: { label: '等待即可自动过', note: '已标注为 Cloudflare Turnstile：后台浏览器等它自己过，全程不用你动手' },
-  image: { label: '图片 / 点选验证', note: '已标注为需要人过：点「自动登录」会直接打开窗口并填好账号密码，你过完验证就行' },
-  slider: { label: '滑块 / 拼图', note: '已标注为需要人过：点「自动登录」会直接打开窗口并填好账号密码，你拖一下就行' },
+  turnstile: { label: '等待即可自动过', note: '已标注为 Cloudflare Turnstile：登录时会先用账号密码直连，被拦时后台浏览器自动等它过，全程不用你动手' },
+  image: { label: '图片 / 点选验证', note: '已标注为需要人过：点「登录并续期」会直接打开窗口并填好账号密码，你过完验证就行' },
+  slider: { label: '滑块 / 拼图', note: '已标注为需要人过：点「登录并续期」会直接打开窗口并填好账号密码，你拖一下就行' },
   altcha: { label: 'ALTCHA 计算', note: '已标注为 ALTCHA：程序会自己算，算不出来才交给你' },
 }
 
@@ -5178,11 +5144,11 @@ function refreshCaptchaKindHint() {
   // 说明直接写在选择框下方；保存成功/失败的短反馈也复用这个节点
   const hint = $('#captcha-kind-hint')
   if (hint) hint.textContent = info.note || ''
-  const btn = $('#login-modal')?.querySelector('[data-act="browser-login"]')
+  const btn = $('#form-login')?.querySelector('button[type="submit"]')
   if (btn) {
     btn.title = captchaNeedsHuman(sel.value)
-      ? `已标注为「${info.label}」：点它会直接打开窗口并填好账号密码，等你过完验证（不再重复探测）`
-      : '在屏幕外起一个独立的 Chromium 内核浏览器（Chrome / Edge / Brave），自动填账号密码并等 Turnstile 自己过；成功就导入令牌并跑一次续期链'
+      ? `已标注为「${info.label}」：点「登录并续期」会直接打开窗口并填好账号密码，等你过完验证（不再重复探测）`
+      : '点「登录并续期」：先尝试账号密码直连；被验证码拦住时自动打开后台浏览器并等它自己过，过不了的让你在窗口里完成验证'
   }
 }
 
@@ -13164,6 +13130,7 @@ function feedCardsHtml(data) {
         <div class="monitor-flow-meta">
           <span>${esc(row.providerName || '')}</span>
           <span>${money(row.from)} → ${money(row.to)}</span>
+          ${row.priceSynced > 0 ? `<span class="badge ok">${t('已同步')}</span>` : ''}
           <span>${agoText(row.at)}</span>
         </div>
       </div>`
@@ -14725,7 +14692,9 @@ if (chartSiteBtn) {
       renderMonitor()
       translateDom($('#view-monitor') || document.body)
       const failed = (res.results || []).filter((row) => !row.ok)
+      const synced = (res.results || []).reduce((sum, row) => sum + (Number(row.priceSynced) || 0), 0)
       if (failed.length > 0) toast(t('同步完成，{n} 个站有问题：{error}', { n: failed.length, error: failed[0].error }), true)
+      else if (synced > 0) toast(t('同步完成，已按新倍率更新 {n} 条价格', { n: synced }))
       else toast('同步完成')
     })
     return
@@ -16164,26 +16133,10 @@ if (chartSiteBtn) {
     return
   }
 
-  if (action === 'cancel-capture-login') {
-    // 这条只是前端停止等待，不给后端发请求（它本来就是一个只读轮询）
-    const run = longRunState['capture-login']
-    if (run) run.cancelled = true
-    setLongRunCancelVisible('capture-login', false)
-    setCaptureLoginStatus('已取消等待（不再读浏览器登录态，也没写库）', '')
-    return
-  }
-
   if (action === 'browser-login') {
     // 长跑（最多 2 分钟），不套 withBusy：runBrowserLogin 自己在 finally 里恢复按钮
     const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
     if (providerId) await runBrowserLogin(providerId, actionButton)
-    return
-  }
-
-  if (action === 'capture-login') {
-    // 长跑（最多 3 分钟），不套 withBusy：runCaptureLogin 自己在 finally 里恢复按钮
-    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
-    if (providerId) await runCaptureLogin(providerId, actionButton)
     return
   }
 
@@ -16916,74 +16869,7 @@ document.addEventListener('submit', async (event) => {
     const submitBtn = loginForm.querySelector('button[type="submit"]')
     if (submitBtn?.disabled) return
     const providerId = loginForm.dataset.provider
-    const data = Object.fromEntries(new FormData(loginForm))
-    const errBox = $('#token-login-error')
-    // 按钮恢复必须在 finally 里：此前只有成功/部分错误恢复，请求挂住就永久灰着
-    const originalLabel = submitBtn ? submitBtn.textContent : ''
-    if (submitBtn) {
-      submitBtn.disabled = true
-      submitBtn.classList.add('is-busy')
-      submitBtn.textContent = '登录中…'
-    }
-    if (errBox) {
-      errBox.hidden = true
-      errBox.textContent = ''
-    }
-    // 密码留空 = 沿用已保存的密码，所以请求里干脆不带 password（别发空串覆盖掉）
-    const doLogin = (confirmUnknown = false) =>
-      api('POST', `/api/providers/${providerId}/login`, {
-        user: String(data.user || '').trim(),
-        ...(data.password ? { password: data.password } : {}),
-        ...(confirmUnknown ? { confirmUnknown: true } : {}),
-      }, null, { timeoutMs: LOGIN_REQUEST_TIMEOUT_MS })
-    try {
-      let result
-      try {
-        result = await doLogin(false)
-      } catch (error) {
-        // 超时不进「系别确认」分支：站点没响应，重发一次错误协议登录没有意义
-        if (error.timeout) throw error
-        // 系别识别不出：登录会向站点发一次错误协议的失败登录，先让用户确认
-        if (error.data?.needConfirm && confirm(error.message)) {
-          result = await doLogin(true)
-        } else {
-          throw error
-        }
-      }
-      state = result
-      closeLoginModal()
-      render()
-      // 系别在登录内部就探测过了（detectProviderKind），这里直接报结果——
-      // 卡片上的系别徽章同时会更新，不需要单独的「识别系别」按钮
-      const kind = state.loginResult?.kind
-      const kindLabel = ID_PROVIDER_KIND[kind]?.label || (kind === 'unknown' ? '未知系别' : String(kind || '未知系别'))
-      const via = state.loginResult?.via === 'sub2api' ? 'Sub2API' : 'OneAPI/NewAPI'
-      toast(`登录成功 · 识别为 ${kindLabel}（${via} 协议），令牌已自动获取并开始续期`)
-    } catch (error) {
-      const box = $('#token-login-error')
-      if (box) {
-        box.hidden = false
-        box.textContent = withProxyHint(
-          error.timeout
-            ? `登录超时：${Math.round(LOGIN_REQUEST_TIMEOUT_MS / 1000)} 秒内没收到站点响应，已取消。可能是站点不可达、被限流，或该站要求人机验证——可稍后重试，或改用上方「官网验证后导入」。`
-            : error.name === 'TypeError'
-              ? `网络请求失败：${error.message}（检查网络，或确认该站点现在能打开）`
-              : error.status
-                ? `站点返回 ${error.status}：${error.data?.error || error.message}`
-                : error.message,
-        )
-      }
-      if (error.data?.browserLoginRequired) {
-        loginForm.elements.password.value = ''
-        box?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-      }
-    } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false
-        submitBtn.classList.remove('is-busy')
-        submitBtn.textContent = originalLabel
-      }
-    }
+    if (providerId) await runUnifiedLogin(providerId, submitBtn)
     return
   }
 

@@ -1579,6 +1579,7 @@ Object.assign(EN, {
   '只采这个站': 'Collect this site',
   '无数据': 'no data',
   '最近倍率变动': 'Recent rate changes',
+  '同步完成，已按新倍率更新 {n} 条价格': 'Sync complete — {n} prices updated to the new rate',
   '还没有变动。第一次同步只记基线，之后才开始比较。':
     'No changes yet — the first collection only records a baseline.',
   '低于阈值 {amount}': 'below threshold {amount}',
@@ -2993,4 +2994,17 @@ Object.assign(EN, {
   "不可用": "Unavailable",
   "这次手动探测没有成功：{reason}。它不进可用率分母，但这一条供给此刻不可用": "This manual probe did not succeed: {reason}. It is excluded from the availability denominator, but this offer is unavailable right now",
   "探测中": "Probing"
+})
+Object.assign(EN, {
+  "登录并续期": "Log in & renew",
+  "自动续期·需验证码": "Auto-renew · captcha on relogin",
+  "刷新令牌已失效": "Refresh token invalid",
+  "刷新已失效": "Refresh invalid",
+  "自动续期（可能要验证码）": "Auto-renewal (captcha may be needed on relogin)",
+  "刷新令牌有效期间，到期前会自动续期，不用你操作。只有刷新令牌本身失效或被站点拒绝时，重新登录需要人工过一次验证码。": "While the refresh token is valid it renews automatically before expiry with no action needed. Only if the refresh token itself expires or is rejected does signing in again need a manual captcha.",
+  "点一下就够：能自动登录就直接登录；被验证码拦住时自动打开后台浏览器，能自动过验证的直接过，过不了的让你在窗口里完成验证。": "One click is enough: it signs in directly when possible; if a captcha blocks it, a background browser opens and passes it automatically, or lets you finish it in the window.",
+  "正在自动登录…": "Signing in…",
+  "后台浏览器登录中…": "Browser login…",
+  "同步余额中…": "Syncing balance…",
+  "登录成功 · 识别为 {kind}（{via} 协议），令牌已自动获取并开始续期": "Logged in · detected {kind} ({via} protocol); token acquired and auto-renewal started"
 })

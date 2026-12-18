@@ -399,34 +399,27 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('LOGIN_REQUEST_TIMEOUT_MS = 45000'), '登录请求有 45 秒硬超时')
   ok(/timeoutMs: LOGIN_REQUEST_TIMEOUT_MS/.test(app), '登录请求把超时传给 api()')
   ok(app.includes('const controller = timeoutMs > 0 ? new AbortController() : null'), 'api() 用 AbortController 实现超时')
-  ok(/submitBtn\.textContent = '登录中…'/.test(app), '提交期间按钮文案换成「登录中…」')
-  ok(/\} finally \{\s*if \(submitBtn\) \{\s*submitBtn\.disabled = false/.test(app),
+  ok(app.includes("button.textContent = '正在自动登录…'"), '提交期间按钮文案换成「正在自动登录…」')
+  ok(app.includes('const restoreButton = () => {') && app.includes('button.innerHTML = originalLabel'),
     'finally 里恢复按钮（成功/失败/超时/取消都恢复）')
-  ok(app.includes('submitBtn.textContent = originalLabel'), '恢复原按钮文案')
+  ok(app.includes('button.innerHTML = originalLabel'), '恢复原按钮文案')
   ok(app.includes('登录超时：'), '超时原因写进 #token-login-error')
   ok(app.includes('网络请求失败：'), '网络失败原因写进 #token-login-error')
 }
 
 // ── 一键验证捕获：打开站点 → 人机验证 → 自动导入（2026-12）──────────────
 {
-  ok(app.includes('/capture-login`'), 'POST 打到 /api/providers/:id/capture-login')
-  ok(app.includes('/capture-login/status'), '优先轮询后端状态端点（权威口径）')
-  ok(app.includes("api('GET', '/api/state'") && app.includes('allowStateFallback'), '状态端点缺失时用 /api/state 指纹兜底')
-  ok(app.includes('CAPTURE_POLL_MS = 2000'), '每 2 秒轮询一次')
-  ok(app.includes('CAPTURE_MAX_WAIT_MS = 180000'), '最多等 3 分钟（180s）就收手')
-  ok(app.includes("phase = 'captured'") && app.includes("phase = 'timeout'"), 'captured / timeout 两态都落到界面')
-  ok(/if \(\$\('#login-modal'\)\?\.hidden \|\| cancelledByButton\(\)\) \{\s*phase = 'cancelled'/.test(app), '关弹窗或点「取消等待」都终止循环（不再写）')
-  ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（成功/失败/超时/取消都恢复）')
-  ok(app.includes('没读到新令牌'), 'timeout 文案说清下一步怎么办')
-  ok(app.includes('已抓到浏览器里的新令牌并自动导入'), 'captured 文案说清结果与档位')
+  ok(!app.includes('data-act="capture-login"'), '旧「用浏览器手动登录」入口已并入「登录并续期」')
+  ok(app.includes('async function runUnifiedLogin('), '唯一主入口 runUnifiedLogin 先直连、失败再自动改用后台浏览器')
+  ok(!app.includes('/capture-login`') && !app.includes('/capture-login/status'), '前端不再调用已废弃的 capture-login 接口')
   ok(app.includes('function setCaptureLoginStatus') && html.includes('id="capture-login-status"'), '进度状态行容器存在')
   ok(app.includes('function captureLoginFingerprint'), '比较的是令牌指纹（不把令牌带进前端逻辑）')
-  ok(app.includes("action === 'capture-login'"), '按钮有处理器（点了不会没反应）')
-  // 后端新口径 reason：already-valid / new-token / timeout 三种说法
-  ok(app.includes("reason === 'already-valid'") && app.includes('浏览器登录态已是最新'), 'already-valid：说「已是最新，令牌可用」')
-  ok(app.includes("reason === 'new-token'") && app.includes('已抓到新令牌并自动导入'), 'new-token：说「已抓到新令牌并自动导入」')
-  ok(app.includes('但不能自动续期——到期后请重登一次'), '令牌能用但续期链失败时，如实说明「不能自动续期、到期要重登」而不是报失败')
-  ok(app.includes('expiresAt = started.expiresAt || null') && app.includes('const expiresText = captureExpiryText('), '到期时间优先取后端返回值，缺了才回落本地字段')
+  // 合并后的主按钮：直连失败自动降级到后台浏览器（保留原有四态）
+  const unifiedSrc = app.slice(app.indexOf('async function runUnifiedLogin('), app.indexOf('async function runUnifiedLogin(') + 5200)
+  ok(unifiedSrc.includes("api('POST', `/api/providers/${providerId}/login`"), '主入口先发 POST /api/providers/:id/login 直连登录')
+  ok(unifiedSrc.includes('await runBrowserLogin(providerId, button, { fallbackNote })'), '直连失败自动改用 runBrowserLogin（一个按钮走完全程）')
+  ok(unifiedSrc.includes('error?.timeout || error?.name === \'TypeError\''), '网络不通/超时不盲目开浏览器，直接报错')
+  ok(unifiedSrc.includes('confirmUnknown') && unifiedSrc.includes('confirm(error.message)'), '系别确认分支仍保留')
   // 详情弹窗的独立「立即同步」快捷入口
   {
     const start = app.indexOf('function openLongTermModal')
@@ -458,11 +451,12 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(/\.login-advanced-body textarea \{ width: 100%;/.test(cssLogin), '令牌输入框撑满分区宽度（样式统一管，不再写死 max-width）')
   // 冗长说明收敛
   ok(!html.includes('如何取得登录响应'), '「如何取得登录响应」整段删掉')
-  // 底部四个按钮仍在
-  for (const label of ['登录并保存', '自动登录', '取消后台登录', '用浏览器手动登录', '粘贴令牌导入']) {
+  // 底部按钮合并为一个主入口 + 取消 + 粘贴令牌导入
+  for (const label of ['登录并续期', '取消后台登录', '粘贴令牌导入']) {
     ok(capBlock.includes(label), `新面板按钮还在：${label}`)
   }
-  ok(app.includes("if (providerId) await runCaptureLogin(providerId, actionButton)") || app.includes('runCaptureLogin('), '验证入口仍走 capture-login')
+  ok(!capBlock.includes('>自动登录</button>') && !capBlock.includes('用浏览器手动登录'), '重复的「自动登录」「用浏览器手动登录」按钮已合并')
+  ok(app.includes('runUnifiedLogin('), '登录提交统一走 runUnifiedLogin')
 }
 
 // ── already-valid 文案：必须带到期时间，不许「到期 —」（2026-12）────────
@@ -485,9 +479,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   }
   const helperBody = (/function captureExpiryText\([\s\S]*?\n\}/.exec(app) || [''])[0]
   ok(/Number\.isFinite\(Date\.parse\(value\)\)/.test(helperBody), '助手先判可解析再拼 fmtDateTime（「到期 —」的根因）')
-  ok(app.includes('到期后请重登一次'), '续期链失败时说「到期后请重登一次」')
   ok(app.includes('已自动续期到'), '续期链成功时说「已自动续期到 X」')
-  ok(app.includes('const chainFailed'), '成功/失败两条文案分开写')
+  ok(app.includes('续期链失败') || app.includes('全链失败'), '续期链失败时有明确说法')
   ok(!app.includes('当前档位：${badge.label}'), '文案收短后不再拖「当前档位」等尾巴')
   // 同类的「到期 —」隐患一起收掉
   ok(!/result\.expiresAt \? `，新到期 \$\{fmtDateTime/.test(app), '续期探测也先判可解析')
@@ -496,8 +489,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
 
 // ── 自动登录（后台浏览器）按钮（2026-12）────────────────────────────────
 {
-  ok(html.includes('data-act="browser-login"'), '令牌弹窗有「自动登录（后台浏览器）」按钮')
-  ok(html.includes('>自动登录</button>'), '按钮文案就是用户看到的名字（自动登录）')
+  ok(html.includes('type="submit" class="primary"') && html.includes('登录并续期'), '令牌弹窗主按钮就是「登录并续期」（一个按钮走完全程）')
+  ok(!html.includes('data-act="browser-login"'), '不再单放一个「自动登录」按钮（功能已并入主按钮）')
   ok(app.includes("action === 'browser-login'"), '按钮有处理器')
   ok(app.includes('/browser-login`'), 'POST 打到 /api/providers/:id/browser-login')
   ok(app.includes('BROWSER_LOGIN_TIMEOUT_MS = 120000'), '请求超时给 120 秒（Turnstile 实测 13.7s 起）')
@@ -507,12 +500,11 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     'captured / needs-manual 两态各有分支')
   ok(app.includes("result?.phase || 'failed'"), '其它情况按 failed 处理（不给空白）')
   ok(app.includes('已自动登录并导入'), 'captured 文案「已自动登录并导入（到期 X）；续期链：…」')
-  ok(app.includes('浏览器没能自动过验证'), 'needs-manual 文案让用户手动过一次')
+  ok(app.includes('后台浏览器没能自动完成登录'), 'needs-manual（窗口没留）文案让用户检查账号密码后重试')
   ok(app.includes('升级网关后可用'), '后端 404 时提示「升级网关后可用」')
   ok(app.includes('自动登录失败：'), 'failed 时显示后端原文')
-  // needs-manual 要把焦点引到手动入口
-  ok(app.includes("querySelector('[data-act=\"capture-login\"]')") && app.includes('manualBtn?.focus()'),
-    'needs-manual 时焦点直接引到手动入口')
+  // 窗口没留时不再把人引向已删除的手动入口
+  ok(!app.includes("querySelector('[data-act=\"capture-login\"]')"), 'needs-manual 不再引向已合并的手动入口')
   // finally 恢复
   ok(/\} finally \{\s*if \(button\) \{\s*button\.disabled = false/.test(app), 'finally 恢复按钮（四态都恢复）')
   ok(app.includes('后台浏览器登录超时（2 分钟）') && app.includes('手动过一次'),
@@ -525,18 +517,16 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('result && result.keepOpen === true'), '按 keepOpen 严格判定窗口是否已弹出')
   ok(app.includes('窗口已弹出（标题含「ManageAPI 站点验证」）'), 'keepOpen：让用户在我们弹出的窗口里完成验证')
   ok(app.includes('最多 10 分钟'), 'keepOpen：说清有效时间')
-  ok(app.includes('请改用「打开站点完成验证并自动导入」手动过一次'), '无 keepOpen：才提示改用手动入口')
+  ok(app.includes('后台浏览器没能自动完成登录，窗口已关闭'), '无 keepOpen：如实说窗口已关、请检查账号密码后重试')
   {
-    // 只有「窗口没留」时才把焦点引到手动入口
     const iGuard = app.indexOf('if (!keepOpen) {')
-    const seg = app.slice(iGuard, iGuard + 320)
-    ok(iGuard > 0 && seg.includes("querySelector('[data-act=\"capture-login\"]')"), '焦点跳转被 !keepOpen 守住（keepOpen 时不误导）')
+    ok(iGuard < 0, '不再有指向旧手动入口的 !keepOpen 焦点分支')
   }
-  ok(app.includes('若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」'),
-    '站点验证超时补一句「会话存储读不到、改用自动登录」')
+  ok(!app.includes('若该站把令牌放在浏览器会话存储里，这里读不到，请改用「自动登录（后台浏览器）」'),
+    '旧「用浏览器手动登录」的补丁文案已随入口合并移除')
   // keepOpen 文案里不能出现指向「站点验证」的指引
   const iKeep = app.indexOf('窗口已弹出（标题含')
-  const iNext = app.indexOf(": `浏览器没能自动过验证", iKeep)
+  const iNext = app.indexOf(': `后台浏览器没能自动完成登录', iKeep)
   ok(iKeep > 0 && iNext > iKeep, '两条文案是三元分支（不是拼在一起）')
 }
 
@@ -587,8 +577,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
     ok(seg.includes('{ user: typedUser }'), '只填账号时只发 user（后端配已存密码）')
     ok(seg.includes('{ user: typedUser, password: typedPassword }'), '两样都填才带 password')
   }
-  ok(app.includes("...(data.password ? { password: data.password } : {})"), '「登录并启用续期」空密码时不发 password 字段')
-  ok(app.includes("user: String(data.user || '').trim()"), '登录请求的账号 trim 过')
+  ok(app.includes("let password = String(data.password || '')"), '密码原样取值（不 trim）')
+  ok(app.includes("let user = String(data.user || '').trim()"), '登录请求的账号 trim 过')
 }
 
 // ── 验证码类型人工标注（用户要求：人第一次登录就知道类型，标一次别再探）──
@@ -615,8 +605,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(app.includes('已标注为：${info.label}，后台登录不再探测'), '保存成功给一行短反馈')
 
   ok(app.includes('function captchaNeedsHuman(value)'), '有「只能人过」判定（image/slider/altcha）')
-  ok(app.includes('已标注为「${info.label}」：点它会直接打开窗口并填好账号密码'),
-    '标成需人过时，自动登录按钮 title 改成「直接打开窗口等你过验证」')
+  ok(app.includes('已标注为「${info.label}」：点「登录并续期」会直接打开窗口并填好账号密码'),
+    '标成需人过时，主按钮 title 改成「直接打开窗口等你过验证」')
   ok(app.includes("const captchaMark = p.captchaKind ?"), '已标注的站把类型并进卡片 title（不新增行，保持一行摘要）')
 }
 
@@ -630,10 +620,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   // ② 运行中把它显示出来，收尾时藏回去
   ok(app.includes('function setLongRunCancelVisible') && app.includes("btn.hidden = !visible"),
     '运行中显示取消按钮、结束后收起（改的是 hidden，不是新建按钮）')
-  ok(app.includes("const run = beginLongRun('browser-login', providerId)"), '自动登录一开始就登记「可取消」状态并放出取消按钮')
-  ok(app.includes("const run = beginLongRun('capture-login', providerId)"), '站点验证等待也登记可取消状态')
-  ok(app.includes("endLongRun('browser-login', run)") && app.includes("endLongRun('capture-login', run)"),
-    '两条长流程都在 finally 里收尾（成功/失败/取消/超时都恢复）')
+  ok(app.includes("const run = beginLongRun('browser-login', providerId)"), '登录一开始就登记「可取消」状态并放出取消按钮')
+  ok(app.includes("endLongRun('browser-login', run)"), '长流程在 finally 里收尾（成功/失败/取消/超时都恢复）')
 
   // ③ 点取消发的是 cancel 端点
   const handler = app.slice(app.indexOf("if (action === 'cancel-browser-login')"), app.indexOf("if (action === 'browser-login')"))
@@ -653,11 +641,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(/if \(run\.cancelled\)[\s\S]{0,120}已取消（后台浏览器已关，令牌没有改动）/.test(app),
     '取消导致那次 POST 抛错时也按「已取消」处理，不谎报失败')
 
-  // ⑤ 站点验证的等待循环能被按钮取消（且不写库）
-  ok(/if \(\$\('#login-modal'\)\?\.hidden \|\| cancelledByButton\(\)\) \{\s*phase = 'cancelled'/.test(app),
-    '站点验证等待循环：点「取消等待」立刻退出（不再读、不再写）')
-  const capCancel = app.slice(app.indexOf("if (action === 'cancel-capture-login')"), app.indexOf("if (action === 'browser-login')"))
-  ok(capCancel.includes('run.cancelled = true') && capCancel.includes('已取消等待'), '「取消等待」只翻本地标志、不发请求，并写明确文案')
+  // ⑤ 旧的手动验证等待已合并，不再保留第二套取消逻辑
+  ok(!app.includes("action === 'cancel-capture-login'"), '旧的「取消等待」处理器已随手动登录入口一起移除')
 
   // ⑥ 空凭据别开始：不发请求、直接把焦点给账号框
   const guardIdx = app.indexOf("if (!typedCred && !beforeLogin?.hasLoginCred)")
@@ -780,7 +765,8 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   const iSig = app.indexOf('function providerBalanceSignature(')
   const sigSrc = app.slice(iSig, iSig + 400)
   ok(sigSrc.includes('balanceCheckedAt'), '余额判据含 balanceCheckedAt（后端异步采集时间）')
-  ok(sigSrc.includes('tokenStatus'), '余额判据含 tokenStatus（令牌恢复也算已更新）')
+  const sigReturn = (sigSrc.match(/return `[^`]*`/) || [''])[0]
+  ok(sigReturn.includes('quotaUpdatedAt') && !sigReturn.includes('tokenStatus'), '余额判据只看余额字段（登录改 tokenStatus 不算余额已更新）')
 
   // ④ visibilitychange：关掉自动刷新时，刚登录过（5 分钟内）也补刷
   // 页面里有两处 visibilitychange：分组胶囊量高（靠前）与登录补刷（靠后）。
@@ -850,12 +836,9 @@ ok(/dot\.hidden = !ids\.has\(dot\.dataset\.drift\)/.test(app), '小点只在有�
   ok(!/login-modal'\)\?\.hidden\)\s*return/.test(app.slice(app.indexOf('async function waitBalanceSynced'), app.indexOf('async function waitBalanceSynced') + 1200)),
     '关框不会让余额轮询提前退出（不削弱上一轮的修复）')
 
-  // ⑥ 「打开站点完成验证」成功后同样收工
-  const iCap = app.indexOf('async function runCaptureLogin')
-  const iCapEnd = app.indexOf('\n// ── ', iCap)
-  const capSrc = app.slice(iCap, iCapEnd > iCap ? iCapEnd : iCap + 12000)
-  ok(capSrc.includes('capModal.hidden = true') && capSrc.includes('登录成功，令牌已更新'),
-    '站点验证成功后也关框 + 弹「登录成功，令牌已更新」')
+  // ⑥ 后台浏览器成功（含交人验证）同样走统一收工
+  ok(app.includes('finishLoginSuccess(providerId, captureExpiryText(provider.adminTokenExpiresAt))'),
+    '交人验证成功后同样走 finishLoginSuccess（关框 + 弹提示）')
 }
 
 // ── 批量忽略 / 通配 / 对外放行（模型一多了要能一次处理）──
@@ -1254,9 +1237,9 @@ console.log('\n[自动登录回归] 手动选验证码 + 已有登录态入口�
   ok(app.includes("if (hint) hint.textContent = info.note || ''"), '刷新提示时回填当前验证码类型说明')
   ok(app.includes("api('PATCH', `/api/providers/${providerId}`, { captchaKind: next || null })"), '下拉变更会持久化 captchaKind（空值恢复自动探测）')
   ok(app.includes('后台登录不再探测'), '保存成功提示明确「后台登录不再探测」')
-  ok(html.includes('data-act="capture-login"') && html.includes('data-act="cancel-capture-login"'), '手动完成验证并自动取令牌的入口与取消按钮都在')
-  ok(app.includes("if (action === 'capture-login')"), '手动验证入口有处理器（复用已有登录态/等新令牌）')
-  ok(app.includes('reason === \'already-valid\'') && app.includes('浏览器登录态已是最新'), '已有有效登录态直接提示「已是最新」，不再重复登录')
+  ok(!html.includes('data-act="capture-login"') && !html.includes('data-act="cancel-capture-login"'), '旧的手动验证入口已合并进「登录并续期」')
+  ok(app.includes('runUnifiedLogin('), '主按钮统一走 runUnifiedLogin')
+  ok(!app.includes('reason === \'already-valid\''), '旧的 capture-login already-valid 文案已随入口合并移除')
 }
 
 if (failed) {
