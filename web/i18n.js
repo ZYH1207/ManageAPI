@@ -2569,13 +2569,47 @@ Object.assign(EN, {
   '点进框里直接改名；点框外自动保存，Esc 取消': 'Click into the box to rename; click outside to save, Esc cancels',
 })
 
-// ---- 探针页：无探针结论时的渠道状态显示兜底（2026-12-17）
-// 只展示来源，不改探针评分、路由与准入；没有渠道状态就保持原样不标。
+// ---- 渠道状态应用到模型状态：探针页 / 智能决策页（2026-12-18）
+// 只展示来源与状态，不改探针评分、路由与准入；没有匹配渠道状态就保持原样不标。
 Object.assign(EN, {
   '渠道': 'Channel',
   '可用率 · 7 天': '7-day availability',
-  '来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入':
-    'From channel status, display fallback only: probe scoring, routing and admission are unchanged',
+  '不可用': 'Unavailable',
+  '降级': 'Degraded',
+  '渠道分组': 'Channel group',
+  '对应渠道分组': 'Matched channel group',
+  '状态：{label}': 'Status: {label}',
+  '探测模型': 'Probed model',
+  '渠道不可用': 'Channel unavailable',
+  '可能不可用': 'Possibly unavailable',
+  '同一分组的 {model} 在渠道状态里报错；此模型没有单独渠道记录，只提示可能不可用，不阻断准入':
+    'The sibling primary model {model} reports an error in channel status; this model has no separate channel record. Warning only and does not block admission',
+  '渠道提示（同分组主模型）': 'Channel notice (sibling of primary model)',
+  '对话延迟': 'Chat latency',
+  '旧探针': 'Stale probe',
+  '最近 {n} 小时前': '{n} hours ago',
+  '超过 5 分钟': 'older than 5 minutes',
+  '探针/流量': 'Probe/traffic',
+  '探针 + 真实流量的可用率': 'Availability from probes + real traffic',
+  '渠道状态更新于 {time}': 'Channel status updated at {time}',
+  '分组级记录': 'Group-level record',
+  '渠道状态（站点探测）': 'Channel status (site monitoring)',
+  '缓存命中率': 'Cache hit rate',
+  '平均输出': 'Avg output',
+  '渠道主模型探测报错，按准入失败处理': 'The channel\'s primary-model probe reports an error; treated as an admission failure',
+  '分组级渠道记录，仅提示，不阻断准入': 'Group-level channel record; informational only and does not block admission',
+  '探测成功但延迟偏高；只提示，不阻断准入': 'Probe succeeds but latency is high; warning only and does not block admission',
+  '近 {n} 次记录：正常 {ok} · 异常 {bad}': 'Last {n} records: {ok} OK · {bad} failed',
+  '每 30 秒自动更新': 'Auto-refreshes every 30s',
+  '可用率 · 1 小时': '1-hour availability',
+  '近 60 次探测（约 1 小时）的可用率': 'Availability over the last 60 probes (~1 hour)',
+  '站点监控没有给出时间线，退回 7 天可用率': 'Site did not provide a timeline; falling back to 7-day availability',
+  '低于 95% 算低可用率（按近 1 小时）；只筛渠道状态列表，不改网关派活':
+    'Below 95% counts as low availability (last hour); this only filters the channel list and does not change routing',
+  '读取中…': 'Loading…',
+  '站点响应较慢，后台仍在拉取，稍后自动刷新': 'Site is slow to respond; still loading in the background and will refresh automatically',
+  '来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分':
+    'From channel status: primary-model errors block admission; degraded is warning only; probe scoring is unchanged',
 })
 
 // ---- 登录 / 续期弹窗改版（随主线 ab70631 拉过来）----

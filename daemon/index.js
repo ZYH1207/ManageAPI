@@ -3,7 +3,14 @@
  * daemon 启动入口。
  * 用法：node daemon/index.js [--port 4319] [--open] [--lan [局域网地址]]
  */
-import { createAppServer, flushGatewayBuffers, setAutoProbe, setDriftWatcher, setLanHook } from './server.js'
+import {
+  createAppServer,
+  flushGatewayBuffers,
+  setAutoProbe,
+  setDriftWatcher,
+  setLanHook,
+  startChannelStatusPoller,
+} from './server.js'
 import { dataDir, readDb } from '../core/store/store.js'
 import { ensureGatewayKeys } from '../core/model/inventory.js'
 import { seedReferenceBenchmarks } from '../core/probe/benchmark.js'
@@ -228,6 +235,8 @@ try {
 }
 
 const stopBackups = startBackupScheduler({ logger: console })
+// 渠道状态后台轮询：站点后台约 60 秒更新一轮，这里每 30 秒拉一次，页面打开就有最新状态
+const stopChannelStatusPoller = startChannelStatusPoller({ logger: console })
 
 // 用量明细账本：启动时清一次过期文件（保留 30 天）。
 // 明细过期不影响任何总量——总量只从 usage.json 聚合算，这条链路见 core/ledger/usage.js
@@ -269,6 +278,7 @@ function shutdown(signal) {
   closing = true
   console.log(`\n  收到 ${signal}，正在停止…`)
   stopBackups()
+  stopChannelStatusPoller()
   // 攒批的决策日志/流量计数先冲一次；close 等待期间和强退前再各冲一次（幂等），
   // 不然最后 2-5 秒的成败样本凭空消失，参与评分的可用率会失真
   flushGatewayBuffers()

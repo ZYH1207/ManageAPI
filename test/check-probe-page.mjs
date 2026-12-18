@@ -131,27 +131,36 @@ console.log('— 4. 探测进度：每个被探测的模型行各自显示，结
   ok(app.includes('const tip = p.message || text'), '行内「探测失败」悬停能看到失败原因原文')
 }
 
-console.log('— 5. 无探针结论才用渠道状态做显示兜底 —')
+console.log('— 5. 渠道状态应用到模型状态：探针页 / 决策页只展示不改路由 —')
 {
   const server = await readFile(join(ROOT, 'daemon/server.js'), 'utf8')
   const i18n = await readFile(join(ROOT, 'web/i18n.js'), 'utf8')
   ok(/channelFallback: channelFallbackFor\(db, offerId, score\)/.test(server),
     '状态接口把渠道兜底挂在独立字段，不改 score.status / tags / admission')
+  ok(/channelStatus:\s*(?:score\.channelStatus \|\| )?channelStatusForOffer\(/.test(server) && /metrics, channelStatus \}/.test(server),
+    '评分与决策候选都携带独立 channelStatus，供两个页面打渠道状态徽章')
   ok(/\['unknown', 'inconclusive', 'stale'\]\.includes\(score\.status\)/.test(server),
-    '只有无当前探针结论（unknown / inconclusive / stale）才考虑兜底')
-  ok(/if \(!metric \|\| !metric\.status \|\| metric\.status === 'unknown'\) return null/.test(server),
+    'channelFallback 只在无当前探针结论（unknown / inconclusive / stale）时挂')
+  ok(server.includes('if (!status || !status.status || status.status === \'unknown\') return null'),
     '渠道状态不存在（含 unknown）就不标，不编造结论')
-  ok(server.includes('findChannelMetricForOffer(') && server.includes('source: \'channel\''),
-    '渠道匹配复用现有 helper，并标出来源')
-  ok(app.includes('score?.channelFallback') && app.includes('channelStatusOf(channel.status)'),
-    '探针页使用渠道兜底并复用渠道状态配色文案')
-  ok(app.includes('来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'),
-    '徽章提示明确只是显示兜底，不碰路由与准入')
-  ok(/\.probe-channel-src \{/.test(css), '徽章上有独立的「渠道」来源小标')
+  ok(server.includes('channelStatusForOffer(channelMetricsStore, offer)') && server.includes("source: 'channel'"),
+    '兜底复用严格模型归因 helper，并标出来源')
+  ok(server.includes('item?.primaryModel && names.has(channelNorm(item.primaryModel))'),
+    '渠道状态只归因到 primaryModel 对得上的模型，不按分组套给同组其它模型')
+  ok(app.includes('score?.channelStatus || score?.channelFallback') && app.includes('channelStatusBadge(channel)'),
+    '探针页使用 channelStatus 并复用统一渠道状态徽章')
+  ok(app.includes('channelModelStatusOf') && app.includes("error: { label: '不可用'") && app.includes("degraded: { label: '降级'"),
+    '渠道错误/失败/离线映射为不可用，降级映射为降级')
+  ok(app.includes('来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分'),
+    '徽章提示明确主模型报错接入准入、降级只提示')
+  ok(app.includes('channelGroupNote(channel)') && /channelStatusBadge\(channelStatus\)/.test(app),
+    '探针页与决策页都在无探针结论时标出对应渠道分组')
+  ok(/\.probe-channel-src \{/.test(css) && /\.probe-channel-group \{/.test(css),
+    '徽章上有独立的「渠道」来源小标与渠道分组标注样式')
   ok(app.includes("if (name === 'decision' || name === 'probes')") && app.includes('ensureDecisionChannelMetrics()'),
     '进探针页预热渠道状态后台缓存，再刷 state 才看得到兜底')
-  ok(i18n.includes("'来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'"),
-    '新增兜底说明有中英词典')
+  ok(i18n.includes("'来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分'"),
+    '新增渠道状态说明有中英词典')
   ok(!/scores\[offerId\] = \{[^}]*status: channel/.test(server),
     '没有把渠道状态写回探针评分状态字段')
 }

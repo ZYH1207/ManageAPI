@@ -401,7 +401,7 @@ async function readRawBody(req, { maxBytes = MAX_BODY } = {}) {
 
 /** 统一入口：探针 + 真实流量 + 时效。三处调用都用这一份，避免口径漂移。 */
 function scoresFor(db) {
-  return scoreOffers(db.probes, db.traffic, {
+  const scores = scoreOffers(db.probes, db.traffic, {
     maxAgeMs: (Number(db.settings.scoreMaxAgeHours) || 6) * 3600 * 1000,
     // 真实首字来源：与探针首字分开算（探针 45 token vs 真实 25 万上下文，
     // 混平均会让人以为站很快）。见 core/model/score.js#realTtftOf
@@ -410,6 +410,52 @@ function scoresFor(db) {
     // 记录一条没删（只存时间戳），删掉标记就能全部恢复。
     evidenceReset: db.evidenceReset || {},
   })
+  // 把渠道状态合进评分对象：探针/决策页直接读它显示徽章；匹配到主模型且渠道报错时
+  // 挂 channelUnavailable，让 admissionOf / 决策页「只显示可使用」/网关都按准入失败处理。
+  // 分组级渠道记录（match='group'）不阻断；渠道降级（degraded，只是慢）也不阻断。
+  const assignments = channelStatusAssignments(db.offers || [])
+  for (const offer of db.offers || []) {
+    if (!offer?.id) continue
+    const assignment = assignments.get(offer.id) || {}
+    const channel = assignment.channelStatus || null
+    const sibling = assignment.channelSiblingStatus || null
+    if (!channel && !sibling && !scores.has(offer.id)) continue
+    let score = scores.get(offer.id)
+    if (!score) {
+      // 一次没探过、也没有真实流量的供给原本不在评分表里；但有渠道状态时补一个
+      // 最小评分壳，页面才能显示渠道徽章，决策/网关也能把它按渠道状态拦下
+      score = {
+        status: 'unknown',
+        availability: null,
+        availabilitySamples: 0,
+        samples: 0,
+        trafficSamples: 0,
+        quality: null,
+        integrityFaults: [],
+        realTtftSamples: 0,
+        fingerprintRate: null,
+        truncationRate: null,
+        billingRate: null,
+        ttftMs: null,
+        lastProbeAt: null,
+        evidenceAt: null,
+        confidence: null,
+        blocked: null,
+        pendingRecovery: null,
+        billingOnly: false,
+        preflightOnly: false,
+      }
+      scores.set(offer.id, score)
+    }
+    if (channel) score.channelStatus = channel
+    if (sibling) score.channelSiblingStatus = sibling
+    const failure = channelAdmissionFailure(channel)
+    if (failure) {
+      score.channelUnavailable = true
+      score.channelFailureText = failure.text
+    }
+  }
+  return scores
 }
 
 /**
@@ -631,6 +677,12 @@ async function buildState({ light = false } = {}) {
       admission: admissionOf(gateRow),
       // 仅探针页展示用；没有匹配渠道状态就是 null，不显示任何渠道标记
       channelFallback: channelFallbackFor(db, offerId, score),
+      // 渠道状态独立挂在每个评分上：探针页/决策页都要根据它给模型打「不可用 / 降级」徽章。
+      // 只用于显示，不写回 score.status / tags / admission
+      channelStatus: score.channelStatus || channelStatusForOffer(
+        channelMetricsStore,
+        db.offers.find((offer) => offer.id === offerId) || null,
+      ),
     }
   }
 
@@ -862,6 +914,15 @@ async function buildState({ light = false } = {}) {
         channel: channelMetric,
         stats: decisionOfferStats.get(c.offerId) || null,
       })
+      const channelStatus = c.channelStatus || channelStatusForOffer(
+        channelMetricsStore,
+        offerRecord || {
+          providerId: c.providerId,
+          group: c.group || '',
+          upstreamName: c.upstreamName,
+          modelKey: c.modelKey,
+        },
+      )
       const candidateOut = rs
         ? {
             ...base,
@@ -873,7 +934,7 @@ async function buildState({ light = false } = {}) {
             balanceInfo: rs.balance,
           }
         : base
-      return { ...candidateOut, metrics }
+      return { ...candidateOut, metrics, channelStatus }
     })
     // 页面的行号必须与「网关会先派谁」一致，但**不能按 routeScore 重排** ——
     // routeScore 里价格权重恒为 0，按它排会让「价格」「首字速度」「流程度」
@@ -4123,18 +4184,64 @@ route('POST', /^\/api\/fx\/refresh$/, async () => {
  *
  * 数据源是 Sub2API 的 /api/v1/channel-monitors：每条渠道的当前状态、
  * 7 天可用率、对话延迟、缓存命中率、平均输出速度和最近 60 次探测时间线。
- * 30 秒缓存，避免每次刷新都打一遍站点；站点自己约 60 秒才更新一轮。
+ *
+ * 更新节奏：daemon 后台每 30 秒主动刷新一次（站点自己约 60 秒更新一轮），
+ * 页面进入时直接拿内存里的结果，不再等一次实时请求；超过 TTL 的缓存先返回旧值，
+ * 同时后台补新值（stale-while-revalidate），手动刷新带 refresh=1 才强制等新结果。
  */
+const CHANNEL_STATUS_TTL_MS = 20_000
+const CHANNEL_STATUS_POLL_MS = 30_000
+const CHANNEL_STATUS_DAYS = 7
 const channelStatusCache = new Map()
-// 渠道状态最近一次抓取结果的内存副本：智能决策页拿它当「渠道状态」这一层指标来源。
-// 用户打开渠道状态页或决策页时由同一个抓取路径填充，不额外打站点。
+// 同一个 provider + days 的抓取正在跑时复用同一个 Promise，避免定时轮询和页面请求同时打站点
+const channelStatusInflight = new Map()
+// 渠道状态最近一次抓取结果的内存副本：智能决策页拿它当「渠道状态」这一层指标来源，
+// 探针/决策页也拿它给模型打渠道状态徽章。后台定时刷新和页面请求共用同一份结果。
 const channelMetricsStore = new Map()
-/** 单测专用：渠道状态缓存 30 秒，测试要连续换 mock 响应时直接清掉。 */
+/** 单测专用：渠道状态缓存测试要连续换 mock 响应时直接清掉。 */
 export function __testResetChannelStatusCache() {
   channelStatusCache.clear()
+  channelStatusInflight.clear()
   channelMetricsStore.clear()
 }
 const channelNum = (value) => (value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null)
+// 时间线里算「可用」的状态：operational/healthy/ok 正常，degraded/warning 慢但还活着也算可用；
+// error/failed/offline/critical 与其它非 unknown 状态都按不可用计。
+const CHANNEL_TIMELINE_UP = new Set(['operational', 'healthy', 'ok', 'success', 'degraded', 'warning'])
+/**
+ * 从渠道的探测时间线计算近 1 小时统计：站点每条约 60 秒一条、最多 60 条，
+ * 用最新一条的时间戳往前推 60 分钟做窗口，避免时间线稀疏时把更早的记录也算进来。
+ * 返回的 availability 是 0–100 的百分数（与 availability_7d 同口径），没点就是 null。
+ */
+function channelTimelineStats(timeline) {
+  const list = Array.isArray(timeline) ? timeline : []
+  if (list.length === 0) return { ok: 0, bad: 0, total: 0, mixed: false, availability: null }
+  const times = list
+    .map((point) => Date.parse(point?.at || point?.checked_at || ''))
+    .filter(Number.isFinite)
+  const newest = times.length > 0 ? Math.max(...times) : null
+  const cutoff = newest !== null ? newest - 3_600_000 : null
+  let ok = 0
+  let bad = 0
+  for (const point of list) {
+    const key = String(point?.status || '').toLowerCase()
+    if (!key || key === 'unknown') continue
+    if (cutoff !== null) {
+      const ts = Date.parse(point?.at || point?.checked_at || '')
+      if (Number.isFinite(ts) && ts < cutoff) continue
+    }
+    if (CHANNEL_TIMELINE_UP.has(key)) ok += 1
+    else bad += 1
+  }
+  const total = ok + bad
+  return {
+    ok,
+    bad,
+    total,
+    mixed: ok > 0 && bad > 0,
+    availability: total > 0 ? Math.round((ok / total) * 10000) / 100 : null,
+  }
+}
 const SNAPSHOT_MAX_AGE_MS = 180_000
 const SNAPSHOT_MAX_FUTURE_MS = 60_000
 /** 与站点前端同口径：快照生成时间必须在 3 分钟内且不能超前超过 1 分钟。 */
@@ -4156,6 +4263,12 @@ function normalizeChannelMonitor(item) {
       item?.ttft_p50_ms ??
       usage?.ttft_p50_ms,
   )
+  const timeline = (Array.isArray(item?.timeline) ? item.timeline : []).slice(-60).map((point) => ({
+    status: point?.status || 'unknown',
+    latencyMs: channelNum(point?.latency_ms),
+    pingMs: channelNum(point?.ping_latency_ms),
+    at: point?.checked_at || null,
+  }))
   return {
     id: item?.id ?? null,
     name,
@@ -4166,6 +4279,8 @@ function normalizeChannelMonitor(item) {
     latencyMs: channelNum(item?.primary_latency_ms),
     pingMs: channelNum(item?.primary_ping_latency_ms),
     availability: channelNum(item?.availability_7d ?? item?.availability),
+    // 近 1 小时可用率由时间线现算（站点只给 7 天可用率，那个对「现在是不是挂了」太钝）
+    availability1h: channelTimelineStats(timeline).availability,
     // 新版站会在 usage_metrics 里给这两个数；老站（实测 rapid 等）只给探测数据，
     // 根本没有这段。不能把「字段不存在」和「命中率 0」混为一谈——前者是没数据，
     // 后者是明确的质量结论。rawUsagePresent 让前端把「—」解释成「站方没给」。
@@ -4191,12 +4306,7 @@ function normalizeChannelMonitor(item) {
     extraModels: Array.isArray(item?.extra_models)
       ? item.extra_models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean)
       : [],
-    timeline: (Array.isArray(item?.timeline) ? item.timeline : []).slice(-60).map((point) => ({
-      status: point?.status || 'unknown',
-      latencyMs: channelNum(point?.latency_ms),
-      pingMs: channelNum(point?.ping_latency_ms),
-      at: point?.checked_at || null,
-    })),
+    timeline,
     rate: rateMatch ? Number(rateMatch[1]) : null,
   }
 }
@@ -4278,31 +4388,143 @@ function channelMatrixRange(days) {
   return '30d'
 }
 
-/** 在渠道指标里按「站点 + 分组」找候选对应的那条；分组优先，模型兜底。 */
+const channelNorm = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/**
+ * 在渠道指标里找候选对应的那条：先按 primaryModel 匹配（渠道监控只探主模型，
+ * extraModels 没被单独探过，不能继承主模型的指标），同一模型有多个渠道时优先
+ * 分组也对得上的；只有不含 primaryModel 的分组级记录（V3 matrix 这类平台×分组
+ * 汇总）才按分组匹配。
+ *
+ * 不再「分组优先」：分组里往往有多个模型，而带 primaryModel 的渠道记录只代表
+ * 主探测模型那一个，按分组套给同组其它模型会把 Hydrogen 的可用率/首字套到 Neo 上。
+ */
 function findChannelMetricForOffer(store, providerId, group, names) {
   const entry = store.get(providerId)
   if (!entry) return null
   const items = Array.isArray(entry.items) ? entry.items : []
-  const norm = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase()
-  const targetGroup = norm(group)
-  if (targetGroup) {
-    const exact = items.find(
-      (item) => norm(item?.group) === targetGroup || norm(item?.name) === targetGroup,
-    )
-    if (exact) return exact
+  const targetGroup = channelNorm(group)
+  const nameSet = new Set((names || []).filter(Boolean).map(channelNorm))
+  if (nameSet.size > 0) {
+    const byModel = items.filter((item) => item?.primaryModel && nameSet.has(channelNorm(item.primaryModel)))
+    if (byModel.length > 0) {
+      if (targetGroup) {
+        const exact = byModel.find(
+          (item) => channelNorm(item?.group) === targetGroup || channelNorm(item?.name) === targetGroup,
+        )
+        if (exact) return exact
+      }
+      return byModel[0]
+    }
   }
-  const nameSet = new Set((names || []).filter(Boolean).map(norm))
-  if (nameSet.size === 0) return null
-  const byModel = items.find((item) => {
-    const modelNames = [item?.primaryModel, ...(item?.extraModels || [])]
-      .filter(Boolean)
-      .map(norm)
-    return modelNames.some((name) => nameSet.has(name))
-  })
-  if (!byModel) return null
-  const itemGroup = norm(byModel.group)
-  if (targetGroup && itemGroup && itemGroup !== targetGroup) return null
-  return byModel
+  if (targetGroup) {
+    const groupLevel = items.find(
+      (item) =>
+        !item?.primaryModel &&
+        (channelNorm(item?.group) === targetGroup || channelNorm(item?.name) === targetGroup),
+    )
+    if (groupLevel) return groupLevel
+  }
+  return null
+}
+
+/**
+ * 渠道状态 → 模型状态（只用于页面展示，不写回 score.status / tags / admission）。
+ *
+ * 为什么不能按分组把渠道状态套给同组所有模型：渠道监控的 primary_status 是
+ * 对 primary_model 那一个模型的探测结论，同组/同渠道的其它模型（例如同一个渠道
+ * 里 Hydrogen 挂了但 Neo 正常）并没有被这条记录单独证明异常。按分组硬套会把
+ * Neo 一起标成不可用。所以状态归因只认模型本身：
+ *   - 渠道记录带 primaryModel 时，只匹配 upstreamName/modelKey 等于 primaryModel 的供给；
+ *   - 没有 primaryModel 的渠道记录（V3 matrix 这类按平台×分组汇总的）才按分组匹配，
+ *     并标 match='group'，前端把它当分组级兜底。
+ * 同一条模型有多个渠道记录时取最严重的状态（有 error 就不会被另一条 operational 盖掉）。
+ */
+const CHANNEL_STATUS_SEVERITY = { operational: 0, unknown: 0, degraded: 1, warning: 1, error: 2, failed: 2, offline: 2, critical: 2 }
+// 渠道状态里算「明确坏了」、应作为准入失败的原始状态（degraded 只是慢，不算）
+const CHANNEL_BLOCK_STATUSES = new Set(['error', 'failed', 'offline', 'critical'])
+/**
+ * 渠道状态是否构成准入失败。
+ * 只有「匹配到 primary_model 的模型级记录」且原始状态是明确报错时才算；
+ * 分组级记录（match='group'）不阻断——不清楚组里具体哪个模型坏了。
+ */
+function channelAdmissionFailure(channel) {
+  if (!channel || channel.match !== 'model') return null
+  const status = String(channel.status || '').toLowerCase()
+  if (!CHANNEL_BLOCK_STATUSES.has(status)) return null
+  const who = channel.channelName || channel.group || '渠道'
+  const model = channel.model ? `主模型 ${channel.model}` : '主模型'
+  const avail =
+    channel.availability1h !== null && channel.availability1h !== undefined
+      ? `，近 1 小时可用率 ${Number(channel.availability1h).toFixed(1)}%`
+      : ''
+  return {
+    kind: 'channel',
+    text: `渠道状态不可用：${who} 的${model}探测报错${avail}`,
+  }
+}
+function channelStatusForOffer(store, offer) {
+  if (!offer) return null
+  const entry = store.get(offer.providerId)
+  if (!entry) return null
+  const items = Array.isArray(entry.items) ? entry.items : []
+  const names = new Set([offer.upstreamName, offer.modelKey].filter(Boolean).map(channelNorm))
+  if (names.size === 0) return null
+  let matches = items
+    .filter((item) => item?.primaryModel && names.has(channelNorm(item.primaryModel)))
+    .map((item) => ({ item, match: 'model' }))
+  if (matches.length > 1) {
+    const groupNorm = channelNorm(offer.group)
+    if (groupNorm) {
+      const byGroup = matches.filter(({ item }) => channelNorm(item.group) === groupNorm)
+      if (byGroup.length > 0) matches = byGroup
+    }
+  }
+  if (matches.length === 0 && offer.group) {
+    const groupNorm = channelNorm(offer.group)
+    matches = items
+      .filter((item) => !item?.primaryModel && channelNorm(item.group || item.name) === groupNorm)
+      .map((item) => ({ item, match: 'group' }))
+  }
+  if (matches.length === 0) return null
+  let best = null
+  for (const match of matches) {
+    const status = String(match.item.status || 'unknown').toLowerCase()
+    if (!status || status === 'unknown') continue
+    const severity = CHANNEL_STATUS_SEVERITY[status] ?? 1
+    if (!best || severity > best.severity) best = { ...match, status, severity }
+  }
+  if (!best) return null
+  const item = best.item
+  const summary = channelTimelineStats(item.timeline)
+  const availability1h =
+    item.availability1h !== null && item.availability1h !== undefined && Number.isFinite(Number(item.availability1h))
+      ? Number(item.availability1h)
+      : summary.availability
+  return {
+    status: best.status,
+    availability: channelNum(item.availability),
+    availability1h: channelNum(availability1h),
+    group: item.group || '',
+    channelName: item.name || '',
+    channelId: item.id ?? null,
+    providerId: offer.providerId,
+    model: item.primaryModel || '',
+    // 渠道测到的延迟/首字/缓存/输出速度：探针页把它们当作「探针口径」数据显示
+    latencyMs: channelNum(item.latencyMs),
+    pingMs: channelNum(item.pingMs),
+    firstTokenMs: channelNum(item.firstTokenMs),
+    firstTokenLabel: item.firstTokenLabel || null,
+    cacheHitRate: channelNum(item.cacheHitRate),
+    outputTps: channelNum(item.outputTps),
+    metricUpdatedAt: item.metricUpdatedAt || item.updatedAt || null,
+    updatedAt: item.metricUpdatedAt || item.updatedAt || (entry.at ? new Date(entry.at).toISOString() : null),
+    match: best.match,
+    timeline: summary.total > 0
+      ? { ok: summary.ok, bad: summary.bad, total: summary.total, mixed: summary.mixed }
+      : null,
+    source: 'channel',
+  }
 }
 
 const REAL_DECISION_WINDOW_MS = 48 * 3600 * 1000
@@ -4412,9 +4634,13 @@ function resolveDecisionMetrics({ score, channel, stats }) {
     { source: 'probe', value: score?.availability, samples: score?.samples ?? 0 },
     {
       source: 'channel',
-      value: channel?.availability !== null && channel?.availability !== undefined
-        ? Number(channel.availability) / 100
-        : null,
+      // 渠道状态兜底优先用近 1 小时可用率（时间线现算），没有时间线才退回 7 天值
+      value: (() => {
+        const oneHour = channel?.availability1h
+        const raw = oneHour !== null && oneHour !== undefined ? oneHour : channel?.availability
+        return raw !== null && raw !== undefined ? Number(raw) / 100 : null
+      })(),
+      window: channel?.availability1h !== null && channel?.availability1h !== undefined ? '1h' : '7d',
       ...chDetail,
     },
     { source: 'history', value: history?.availability, samples: history?.samples ?? 0 },
@@ -4433,37 +4659,92 @@ export function __testLookupChannelMetric(providerId, group, names = []) {
 // 它只是把后台已有的渠道状态摆在探针页，省得用户看见一片「未探测」什么线索都没有。
 // 只在探针状态确实没有结论时挂：unknown（一次都没探到可靠性证据）、
 // inconclusive（失败样本不够）、stale（证据过期）都算「没有当前可用的探针结论」。
-// healthy / degraded / unstable 是真结论，渠道状态永不覆盖。
+// healthy / degraded / unstable 是真结论，渠道状态不覆盖它（前端另外并排显示异常渠道徽章）。
 function channelFallbackFor(db, offerId, score) {
   if (!['unknown', 'inconclusive', 'stale'].includes(score.status)) return null
   const offer = (db.offers || []).find((item) => item.id === offerId)
   if (!offer) return null
-  const metric = findChannelMetricForOffer(
-    channelMetricsStore,
-    offer.providerId,
-    offer.group,
-    [offer.upstreamName, offer.modelKey],
-  )
-  if (!metric || !metric.status || metric.status === 'unknown') return null
+  const status = channelStatusForOffer(channelMetricsStore, offer)
+  if (!status || !status.status || status.status === 'unknown') return null
   return {
-    status: metric.status,
-    availability: Number.isFinite(Number(metric.availability)) ? Number(metric.availability) : null,
-    group: metric.group || metric.name || '',
-    updatedAt: metric.updatedAt || null,
+    status: status.status,
+    availability: status.availability,
+    availability1h: status.availability1h ?? null,
+    group: status.group || status.channelName || '',
+    channelName: status.channelName || '',
+    updatedAt: status.updatedAt || null,
     source: 'channel',
+    match: status.match,
+    timeline: status.timeline || null,
   }
 }
 /** 单测专用：复算一条供给的展示兜底，不经过整份 state。 */
 export function __testChannelFallbackFor(db, offer, score) {
   return channelFallbackFor(db, offer?.id, score)
 }
+export function __testChannelStatusForOffer(offer) {
+  return channelStatusForOffer(channelMetricsStore, offer)
+}
+export function __testChannelAdmissionFailure(channel) {
+  return channelAdmissionFailure(channel)
+}
+/**
+ * 给每个 offer 分配渠道状态：
+ *   channelStatus —— 自己就是渠道 primary_model 且状态明确（模型级匹配）
+ *   channelSiblingStatus —— 自己不是主模型、但同站点同分组里有一个主模型正被渠道判 error
+ *     时给出的「可能不可用」提示（不写 channelStatus、不触发准入失败）
+ * 分组级记录（match='group'）不参与推导同组提示，避免把不清楚的组级汇总扩散给所有模型。
+ */
+function channelStatusAssignments(offers = []) {
+  const own = new Map()
+  const affectedGroups = new Map()
+  for (const offer of offers) {
+    if (!offer?.id) continue
+    const status = channelStatusForOffer(channelMetricsStore, offer)
+    own.set(offer.id, status)
+    if (
+      status &&
+      status.match === 'model' &&
+      CHANNEL_BLOCK_STATUSES.has(String(status.status || '').toLowerCase()) &&
+      channelNorm(offer.group)
+    ) {
+      const key = `${offer.providerId}\u0001${channelNorm(offer.group)}`
+      if (!affectedGroups.has(key)) affectedGroups.set(key, status)
+    }
+  }
+  const out = new Map()
+  for (const offer of offers) {
+    if (!offer?.id) continue
+    const channelStatus = own.get(offer.id) || null
+    let channelSiblingStatus = null
+    if (!channelStatus && channelNorm(offer.group)) {
+      const source = affectedGroups.get(`${offer.providerId}\u0001${channelNorm(offer.group)}`)
+      if (source && channelNorm(source.model) !== channelNorm(offer.upstreamName || offer.modelKey)) {
+        channelSiblingStatus = {
+          status: 'possible-unavailable',
+          model: source.model || '',
+          group: source.group || '',
+          channelName: source.channelName || '',
+          channelId: source.channelId ?? null,
+          providerId: offer.providerId,
+          availability: source.availability ?? null,
+          availability1h: source.availability1h ?? null,
+          timeline: source.timeline || null,
+          updatedAt: source.updatedAt || null,
+          source: 'channel',
+          sibling: true,
+        }
+      }
+    }
+    out.set(offer.id, { channelStatus, channelSiblingStatus })
+  }
+  return out
+}
+export function __testChannelStatusAssignments(offers = []) {
+  return channelStatusAssignments(offers)
+}
 
-route('GET', /^\/api\/channels\/status$/, async (ctx) => {
-  const days = Math.min(Math.max(channelNum(ctx.query.get('days')) || 7, 1), 90)
-  const only = String(ctx.query.get('providerId') || '')
-  const db = await store.readDbCached()
-  const targets = db.providers.filter((p) => !p.paused && (!only || p.id === only))
-  const providersOut = []
+async function buildChannelLocalGroupUsage(days) {
   // 用本地真实用量给渠道状态做第二行提示。站点监控接口没给缓存/速度时，
   // 不能凭空编一个；但「这个站这个分组最近有没有真实流量」是本地台账能回答的。
   const localUsage = await usageSummary({ days }).catch(() => ({ byGroup: {} }))
@@ -4472,10 +4753,172 @@ route('GET', /^\/api\/channels\/status$/, async (ctx) => {
     if (!row?.providerId) continue
     localGroupUsage.set(`${row.providerId}\u0001${String(row.group || '')}`, row)
   }
+  return localGroupUsage
+}
+
+/** 拉一个 Sub2API 站点的渠道状态并写进缓存 + 指标内存表；同一个 provider+days 并发合流。 */
+async function refreshProviderChannelStatus(provider, { days, localGroupUsage }) {
+  const cacheKey = `${provider.id}:${days}`
+  const inflight = channelStatusInflight.get(cacheKey)
+  if (inflight) return inflight
+  const job = (async () => {
+    try {
+      let token = await inv.ensureAdminToken(provider.id)
+      // Rapid 这类站的缓存率/首字不在 /channel-monitors 里，而在公开静态快照；
+      // 与基础监控并发拉，失败静默回落，不拖慢也不影响主接口。
+      const snapshotPromise = providers.fetchChannelMetricSnapshot
+        ? providers.fetchChannelMetricSnapshot({ baseUrl: provider.baseUrl }).catch(() => null)
+        : Promise.resolve(null)
+      let items
+      try {
+        items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
+      } catch (error) {
+        if (!/40[13]/.test(String(error?.message || ''))) throw error
+        const relogin = await inv.autoRelogin(provider.id)
+        if (!relogin.ok) throw error
+        token = relogin.token
+        items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
+      }
+      // yyds 等 V3 站的基础 /channel-monitors 可能是空数组，真实指标在
+      // channel-monitor-v2/matrix 里；只在基础为空时补拉一次，老站不受影响。
+      if (items.length === 0 && providers.fetchChannelMonitorMatrix) {
+        try {
+          const matrix = await providers.fetchChannelMonitorMatrix({
+            baseUrl: provider.baseUrl,
+            adminToken: token,
+            range: channelMatrixRange(days),
+          })
+          if (matrix.items.length > 0) {
+            items = matrix.items.map(matrixItemToMonitor)
+          }
+        } catch {
+          /* 站点没有 V3 矩阵接口：保留空结果，由调用方显示站点没给数据 */
+        }
+      }
+      const snapshot = await snapshotPromise
+      const snapshotMap =
+        snapshot && channelSnapshotFresh(snapshot)
+          ? new Map(
+              snapshot.channels
+                .filter((channel) => channel && channel.id !== undefined && channel.id !== null)
+                .map((channel) => [String(channel.id), channel]),
+            )
+          : new Map()
+      const fetchedAt = new Date().toISOString()
+      const data = {
+        providerId: provider.id,
+        providerName: provider.name,
+        kind: provider.kind,
+        ok: true,
+        fetchedAt,
+        snapshotAt: snapshot && snapshotMap.size > 0 ? snapshot.generated_at || null : null,
+        items: items.map((item) => {
+          const baseRow = normalizeChannelMonitor(item)
+          const snapshotRow = snapshotMap.get(String(baseRow.id))
+          const row = snapshotRow ? applySnapshotMetrics(baseRow, snapshotRow, snapshot) : baseRow
+          const group = String(row.group || item?.group_name || '')
+          const local = localGroupUsage.get(`${provider.id}\u0001${group}`)
+          row.hasLocalUsage = Boolean(local && local.requests > 0)
+          if (!row.rawUsagePresent && local) {
+            row.localCacheHitRate = channelNum(local.cacheHitRate)
+            row.localOutputTps = channelNum(local.avgTps)
+            row.localRequests = Number(local.requests) || 0
+          }
+          return row
+        }),
+      }
+      channelStatusCache.set(cacheKey, { at: Date.now(), data })
+      channelMetricsStore.set(provider.id, { at: Date.now(), items: data.items })
+      return data
+    } catch (error) {
+      // 失败结果也缓存一个 TTL：否则慢站/401 每次页面请求都会重新等一遍超时；
+      // 指标内存表保留上一次成功结果，不因一次抓取失败清空已展示的渠道状态
+      const data = {
+        providerId: provider.id,
+        providerName: provider.name,
+        kind: provider.kind,
+        ok: false,
+        error: String(error?.message || error),
+        fetchedAt: new Date().toISOString(),
+        items: [],
+      }
+      channelStatusCache.set(cacheKey, { at: Date.now(), data })
+      return data
+    }
+  })().finally(() => {
+    channelStatusInflight.delete(cacheKey)
+  })
+  channelStatusInflight.set(cacheKey, job)
+  return job
+}
+
+/**
+ * 后台定时刷新所有在役 Sub2API 站点的渠道状态，让页面进入时直接有最新数据。
+ * 只读站点后台接口，不写库；失败只记日志，不影响其它站点。
+ */
+export async function refreshChannelStatusSnapshot({ days = CHANNEL_STATUS_DAYS, logger = console } = {}) {
+  const db = await store.readDbCached()
+  const targets = db.providers.filter((p) => !p.paused && p.kind === 'sub2api')
+  if (targets.length === 0) return { providers: 0 }
+  const localGroupUsage = await buildChannelLocalGroupUsage(days)
   await Promise.all(
     targets.map(async (provider) => {
+      try {
+        const data = await refreshProviderChannelStatus(provider, { days, localGroupUsage })
+        if (data?.ok === false) {
+          logger.warn?.(`[渠道状态] ${provider.name} 刷新失败：${data.error}`)
+        }
+      } catch (error) {
+        logger.warn?.(`[渠道状态] ${provider.name} 刷新失败：${error?.message || error}`)
+      }
+    }),
+  )
+  return { providers: targets.length }
+}
+
+/** 启动渠道状态后台轮询：默认每 30 秒刷新一轮，启动后很快先跑一次。返回停止函数。 */
+export function startChannelStatusPoller({
+  logger = console,
+  intervalMs = CHANNEL_STATUS_POLL_MS,
+  firstDelayMs = 800,
+} = {}) {
+  let stopped = false
+  let running = false
+  const run = async () => {
+    if (stopped || running) return
+    running = true
+    try {
+      await refreshChannelStatusSnapshot({ days: CHANNEL_STATUS_DAYS, logger })
+    } catch (error) {
+      logger.warn?.(`[渠道状态] 定时刷新失败：${error?.message || error}`)
+    } finally {
+      running = false
+    }
+  }
+  const timer = setInterval(() => void run(), Math.max(5_000, Number(intervalMs) || CHANNEL_STATUS_POLL_MS))
+  if (timer && typeof timer.unref === 'function') timer.unref()
+  const first = setTimeout(() => void run(), Math.max(0, Number(firstDelayMs) || 0))
+  if (first && typeof first.unref === 'function') first.unref()
+  return () => {
+    stopped = true
+    clearInterval(timer)
+    clearTimeout(first)
+  }
+}
+
+route('GET', /^\/api\/channels\/status$/, async (ctx) => {
+  const days = Math.min(Math.max(channelNum(ctx.query.get('days')) || 7, 1), 90)
+  const only = String(ctx.query.get('providerId') || '')
+  const force = ['1', 'true', 'yes'].includes(
+    String(ctx.query.get('refresh') || ctx.query.get('force') || '').toLowerCase(),
+  )
+  const db = await store.readDbCached()
+  const targets = db.providers.filter((p) => !p.paused && (!only || p.id === only))
+  const localGroupUsage = await buildChannelLocalGroupUsage(days)
+  const providersOut = await Promise.all(
+    targets.map(async (provider) => {
       if (provider.kind !== 'sub2api') {
-        providersOut.push({
+        return {
           providerId: provider.id,
           providerName: provider.name,
           kind: provider.kind,
@@ -4483,96 +4926,50 @@ route('GET', /^\/api\/channels\/status$/, async (ctx) => {
           unavailable: true,
           error: '这个系别没有渠道监控接口（目前只有 Sub2API 有 /channel-monitors）',
           items: [],
-        })
-        return
+        }
       }
       const cacheKey = `${provider.id}:${days}`
       const cached = channelStatusCache.get(cacheKey)
-      if (cached && Date.now() - cached.at < 30_000) {
-        providersOut.push(cached.data)
-        return
+      const age = cached ? Date.now() - cached.at : Infinity
+      if (!force && cached && age < CHANNEL_STATUS_TTL_MS) return cached.data
+      if (!force && cached) {
+        // 先返回旧快照，后台补新快照；页面下一次 15 秒轮询就会拿到新状态
+        void refreshProviderChannelStatus(provider, { days, localGroupUsage }).catch(() => {})
+        return { ...cached.data, stale: true }
       }
-      try {
-        let token = await inv.ensureAdminToken(provider.id)
-        // Rapid 这类站的缓存率/首字不在 /channel-monitors 里，而在公开静态快照；
-        // 与基础监控并发拉，失败静默回落，不拖慢也不影响主接口。
-        const snapshotPromise = providers.fetchChannelMetricSnapshot
-          ? providers.fetchChannelMetricSnapshot({ baseUrl: provider.baseUrl }).catch(() => null)
-          : Promise.resolve(null)
-        let items
-        try {
-          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
-        } catch (error) {
-          if (!/40[13]/.test(String(error?.message || ''))) throw error
-          const relogin = await inv.autoRelogin(provider.id)
-          if (!relogin.ok) throw error
-          token = relogin.token
-          items = await providers.fetchChannelMonitors({ baseUrl: provider.baseUrl, adminToken: token })
-        }
-        // yyds 等 V3 站的基础 /channel-monitors 可能是空数组，真实指标在
-        // channel-monitor-v2/matrix 里；只在基础为空时补拉一次，老站不受影响。
-        if (items.length === 0 && providers.fetchChannelMonitorMatrix) {
-          try {
-            const matrix = await providers.fetchChannelMonitorMatrix({
-              baseUrl: provider.baseUrl,
-              adminToken: token,
-              range: channelMatrixRange(days),
-            })
-            if (matrix.items.length > 0) {
-              items = matrix.items.map(matrixItemToMonitor)
-            }
-          } catch {
-            /* 站点没有 V3 矩阵接口：保留空结果，由调用方显示站点没给数据 */
-          }
-        }
-        const snapshot = await snapshotPromise
-        const snapshotMap =
-          snapshot && channelSnapshotFresh(snapshot)
-            ? new Map(
-                snapshot.channels
-                  .filter((channel) => channel && channel.id !== undefined && channel.id !== null)
-                  .map((channel) => [String(channel.id), channel]),
-              )
-            : new Map()
-        const data = {
-          providerId: provider.id,
-          providerName: provider.name,
-          kind: provider.kind,
-          ok: true,
-          snapshotAt:
-            snapshot && snapshotMap.size > 0 ? snapshot.generated_at || null : null,
-          items: items.map((item) => {
-            const baseRow = normalizeChannelMonitor(item)
-            const snapshotRow = snapshotMap.get(String(baseRow.id))
-            const row = snapshotRow ? applySnapshotMetrics(baseRow, snapshotRow, snapshot) : baseRow
-            const group = String(row.group || item?.group_name || '')
-            const local = localGroupUsage.get(`${provider.id}\u0001${group}`)
-            row.hasLocalUsage = Boolean(local && local.requests > 0)
-            if (!row.rawUsagePresent && local) {
-              row.localCacheHitRate = channelNum(local.cacheHitRate)
-              row.localOutputTps = channelNum(local.avgTps)
-              row.localRequests = Number(local.requests) || 0
-            }
-            return row
-          }),
-        }
-        channelStatusCache.set(cacheKey, { at: Date.now(), data })
-        channelMetricsStore.set(provider.id, { at: Date.now(), items: data.items })
-        providersOut.push(data)
-      } catch (error) {
-        providersOut.push({
-          providerId: provider.id,
-          providerName: provider.name,
-          kind: provider.kind,
-          ok: false,
-          error: String(error?.message || error),
-          items: [],
-        })
+      const job = refreshProviderChannelStatus(provider, { days, localGroupUsage }).catch((error) => ({
+        providerId: provider.id,
+        providerName: provider.name,
+        kind: provider.kind,
+        ok: false,
+        error: String(error?.message || error),
+        fetchedAt: new Date().toISOString(),
+        items: [],
+      }))
+      if (force) return job
+      // 首次没有缓存时最多等 2.5 秒：慢站（连不上或要等 15 秒超时）交给后台继续拉，
+      // 先回一个 pending 占位，页面 15 秒后自动拿到真实结果，不让整页卡在「正在读取」
+      const slow = new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+      const fast = await Promise.race([job, slow])
+      if (fast) return fast
+      return {
+        providerId: provider.id,
+        providerName: provider.name,
+        kind: provider.kind,
+        ok: true,
+        pending: true,
+        fetchedAt: new Date().toISOString(),
+        items: [],
       }
     }),
   )
   providersOut.sort((a, b) => String(a.providerName).localeCompare(String(b.providerName)))
-  return { days, providers: providersOut, at: new Date().toISOString() }
+  const fetchTimes = providersOut
+    .filter((p) => !p.pending)
+    .map((p) => Date.parse(p.fetchedAt || p.snapshotAt || ''))
+    .filter(Number.isFinite)
+  const at = fetchTimes.length ? new Date(Math.max(...fetchTimes)).toISOString() : new Date().toISOString()
+  return { days, providers: providersOut, at, stale: providersOut.some((p) => Boolean(p.stale)) }
 })
 
 route('GET', /^\/api\/monitor$/, async (ctx) => {

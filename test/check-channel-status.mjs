@@ -64,6 +64,8 @@ try {
   const inv = await import(join(ROOT, 'core/model/inventory.js'))
   const store = await import(join(ROOT, 'core/store/store.js'))
   const serverModule = await import(join(ROOT, 'daemon/server.js'))
+  const routerModule = await import(join(ROOT, 'core/gateway/router.js'))
+  const ladderModule = await import(join(ROOT, 'core/gateway/fallback-ladder.js'))
   const provider = await inv.createProvider({ name: '渠道站', baseUrl: `http://127.0.0.1:${sitePort}/v1` })
   const enc = await store.encryptSecret('admin-token')
   await store.mutate((db) => {
@@ -189,6 +191,147 @@ try {
   matrixPayload = null
   monitorItems = null
 
+  // 渠道状态按模型归因：同组里 Hydrogen 报错不能把 Neo 也标成不可用
+  monitorItems = [{
+    ...item,
+    id: 15,
+    name: '[专属] Gemini 3.8F 4H高智',
+    group_name: 'g-gemini',
+    primary_model: 'gemini-4-hydrogen',
+    extra_models: ['gemini-4-neon'],
+    primary_status: 'error',
+    timeline: [
+      { status: 'operational', checked_at: '2026-12-17T21:00:00Z' },
+      { status: 'operational', checked_at: '2026-12-18T00:00:00Z' },
+      { status: 'failed', checked_at: '2026-12-18T00:01:00Z' },
+      { status: 'operational', checked_at: '2026-12-18T00:02:00Z' },
+    ],
+  }]
+  const mixedBlock = await statusOf()
+  ok(Math.abs(Number(mixedBlock?.items?.[0]?.availability1h) - 66.67) < 0.01,
+    '1 小时可用率由时间线现算，并排除 1 小时之前的旧点（2 正常 / 1 异常 = 66.67%）',
+    JSON.stringify({ availability1h: mixedBlock?.items?.[0]?.availability1h }))
+  const hydrogen = serverModule.__testChannelStatusForOffer?.({
+    providerId: provider.id,
+    group: 'g-other',
+    upstreamName: 'gemini-4-hydrogen',
+    modelKey: 'gemini-4-hydrogen',
+  })
+  ok(hydrogen?.status === 'error' && hydrogen?.match === 'model' && hydrogen?.group === 'g-gemini',
+    '渠道状态只归因到 primary_model 匹配的模型', JSON.stringify(hydrogen))
+  ok(hydrogen?.timeline?.ok === 2 && hydrogen?.timeline?.bad === 1 && hydrogen?.timeline?.mixed === true,
+    '渠道时间线统计正常/异常次数，供悬浮提示说明间歇失败', JSON.stringify(hydrogen?.timeline))
+  ok(Math.abs(Number(hydrogen?.availability1h) - 66.67) < 0.01,
+    '模型上的渠道状态带出近 1 小时可用率', JSON.stringify({ availability1h: hydrogen?.availability1h }))
+  ok(hydrogen?.latencyMs === 1200 && hydrogen?.firstTokenMs === null,
+    '模型上的渠道状态带出渠道延迟；没有首字字段时保持 null，不把 null 变成 0ms',
+    JSON.stringify({ latencyMs: hydrogen?.latencyMs, firstTokenMs: hydrogen?.firstTokenMs }))
+  const neon = serverModule.__testChannelStatusForOffer?.({
+    providerId: provider.id,
+    group: 'g-gemini',
+    upstreamName: 'gemini-4-neon',
+    modelKey: 'gemini-4-neon',
+  })
+  ok(neon === null,
+    '同分组其它模型（即使出现在 extra_models）不继承 primary_model 的错误状态，避免把可用的 Neo 标成不可用')
+  ok(serverModule.__testLookupChannelMetric?.(provider.id, 'g-gemini', ['gemini-4-neon']) === null,
+    '渠道指标同样不按分组套给同组其它模型')
+  ok(serverModule.__testLookupChannelMetric?.(provider.id, 'g-gemini', ['gemini-4-hydrogen'])?.id === 15,
+    '渠道指标按模型命中对应记录')
+  const channelFailure = serverModule.__testChannelAdmissionFailure?.(hydrogen)
+  ok(channelFailure?.kind === 'channel' && /gemini-4-hydrogen/.test(channelFailure.text),
+    '主模型匹配且渠道报错 → 准入失败文案', JSON.stringify(channelFailure))
+  ok(serverModule.__testChannelAdmissionFailure?.({ ...hydrogen, status: 'degraded' }) === null,
+    '渠道降级（只是速度慢）不算准入失败')
+  ok(serverModule.__testChannelAdmissionFailure?.({ ...hydrogen, match: 'group' }) === null,
+    '分组级渠道记录不阻断准入')
+  const assignments = serverModule.__testChannelStatusAssignments?.([
+    { id: 'o_h2', providerId: provider.id, group: 'g-gemini', upstreamName: 'gemini-4-hydrogen', modelKey: 'gemini-4-hydrogen' },
+    { id: 'o_n2', providerId: provider.id, group: 'g-gemini', upstreamName: 'gemini-4-neon', modelKey: 'gemini-4-neon' },
+    { id: 'o_o2', providerId: provider.id, group: 'other-group', upstreamName: 'gemini-4-neon', modelKey: 'gemini-4-neon' },
+  ])
+  ok(assignments?.get('o_h2')?.channelStatus?.status === 'error' && !assignments?.get('o_h2')?.channelSiblingStatus,
+    '主模型自己拿渠道错误状态，不重复挂同组提示')
+  const siblingAssign = assignments?.get('o_n2')
+  ok(siblingAssign?.channelStatus === null && siblingAssign?.channelSiblingStatus?.sibling === true
+    && siblingAssign?.channelSiblingStatus?.model === 'gemini-4-hydrogen',
+    '同分组其他模型没有单独渠道记录时挂「可能不可用」提示（非错误状态、不触发准入失败）',
+    JSON.stringify(siblingAssign))
+  ok(assignments?.get('o_o2')?.channelSiblingStatus === null,
+    '不同分组的模型不继承同组主模型报错提示')
+  const channelAdmission = routerModule.admissionOf({
+    channelUnavailable: true,
+    channelFailureText: channelFailure?.text || '渠道状态不可用',
+  })
+  ok(channelAdmission.ok === false && channelAdmission.kind === 'channel',
+    'admissionOf 把渠道不可用判为准入失败', JSON.stringify(channelAdmission))
+  ok(routerModule.admissionOfScore?.({
+    status: 'healthy',
+    availability: 1,
+    samples: 5,
+    channelUnavailable: true,
+    channelFailureText: channelFailure?.text || '',
+  })?.kind === 'channel', 'admissionOfScore（调度器口径）同样识别渠道不可用')
+  ok(routerModule.admissionTags?.({ channelUnavailable: true })?.includes('channel-unavailable'),
+    'admissionTags 输出渠道不可用标签')
+  const channelLadder = ladderModule.tierOf?.({
+    channelUnavailable: true,
+    channelFailureText: channelFailure?.text || '',
+    admission: channelAdmission,
+  })
+  ok(channelLadder?.hard === true, '兜底阶梯把渠道不可用归为 hard fail，不进兜底链',
+    JSON.stringify(channelLadder))
+
+  // 只有渠道记录本身没有 primaryModel（V3 matrix 这类平台×分组汇总）时才按分组兜底
+  monitorItems = [{
+    ...item,
+    id: 16,
+    name: '[V3] 分组级监控',
+    group_name: 'group-level',
+    primary_model: '',
+    primary_status: 'degraded',
+    timeline: [],
+  }]
+  await statusOf()
+  const groupLevel = serverModule.__testChannelStatusForOffer?.({
+    providerId: provider.id,
+    group: 'group-level',
+    upstreamName: 'any-model',
+    modelKey: 'any-model',
+  })
+  ok(groupLevel?.status === 'degraded' && groupLevel?.match === 'group',
+    '无 primary_model 的分组级渠道记录按分组匹配并标明 match=group', JSON.stringify(groupLevel))
+  ok(serverModule.__testLookupChannelMetric?.(provider.id, 'group-level', ['any-model'])?.id === 16,
+    '渠道指标对无 primary_model 的分组级记录仍按分组匹配')
+  const groupOther = serverModule.__testChannelStatusForOffer?.({
+    providerId: provider.id,
+    group: 'other-group',
+    upstreamName: 'any-model',
+    modelKey: 'any-model',
+  })
+  ok(groupOther === null, '分组级渠道记录不会套到其它分组')
+
+  // 手动 refresh=1 绕过节流缓存；后台刷新函数直接更新内存快照
+  monitorItems = [{ ...item, id: 21, primary_status: 'operational' }]
+  serverModule.__testResetChannelStatusCache()
+  const first = await call('/api/channels/status?days=7')
+  const firstBlock = first.providers?.find((p) => p.providerId === provider.id)
+  ok(firstBlock?.items?.[0]?.status === 'operational' && Boolean(firstBlock?.fetchedAt) && Boolean(first?.at),
+    '状态接口带上服务端抓取时间，页面可显示真实更新时间', JSON.stringify({ at: first?.at, fetchedAt: firstBlock?.fetchedAt }))
+  monitorItems = [{ ...item, id: 21, primary_status: 'error' }]
+  const cached = await call('/api/channels/status?days=7')
+  ok(cached.providers?.find((p) => p.providerId === provider.id)?.items?.[0]?.status === 'operational',
+    '20 秒内重复请求直接返回缓存，不重复打站点')
+  const forced = await call('/api/channels/status?days=7&refresh=1')
+  ok(forced.providers?.find((p) => p.providerId === provider.id)?.items?.[0]?.status === 'error',
+    '手动刷新带 refresh=1 强制拿最新状态')
+  monitorItems = [{ ...item, id: 21, primary_status: 'degraded' }]
+  await serverModule.refreshChannelStatusSnapshot({ days: 7, logger: { warn() {} } })
+  const afterPoll = await call('/api/channels/status?days=7')
+  ok(afterPoll.providers?.find((p) => p.providerId === provider.id)?.items?.[0]?.status === 'degraded',
+    '后台定时刷新函数更新缓存与指标内存表，页面随后拿到新状态')
+  monitorItems = null
+
   // 智能决策来源优先级：实测 > 探针 > 渠道状态 > 既往平均历史
   const channelMetric = {
     firstTokenMs: 3100,
@@ -230,6 +373,14 @@ try {
   ok(mChannel.availability.source === 'channel' && Math.abs(mChannel.availability.value - 0.98) < 1e-9,
     '可用率：无实测/探针退回渠道状态')
   ok(mChannel.ttft.label === '首字 P50' && mChannel.ttft.sampleCount === 8, '渠道状态指标带出标签与样本数')
+  const mChannel1h = serverModule.__testResolveDecisionMetrics({
+    score: null,
+    channel: { ...channelMetric, availability1h: 80 },
+    stats: null,
+  })
+  ok(mChannel1h.availability.source === 'channel' && Math.abs(mChannel1h.availability.value - 0.8) < 1e-9
+    && mChannel1h.availability.window === '1h',
+    '可用率的渠道状态兜底优先用近 1 小时值，并标明窗口', JSON.stringify(mChannel1h.availability))
 
   const mHistory = serverModule.__testResolveDecisionMetrics({
     score: {},
@@ -242,11 +393,58 @@ try {
 
   const app = await import('node:fs/promises').then((fs) => fs.readFile('web/app.js', 'utf8'))
   const i18n = await import('node:fs/promises').then((fs) => fs.readFile('web/i18n.js', 'utf8'))
+  const serverSource = await import('node:fs/promises').then((fs) => fs.readFile('daemon/server.js', 'utf8'))
+  const routerSource = await import('node:fs/promises').then((fs) => fs.readFile('core/gateway/router.js', 'utf8'))
+  const ladderSource = await import('node:fs/promises').then((fs) => fs.readFile('core/gateway/fallback-ladder.js', 'utf8'))
+  const cssSource = await import('node:fs/promises').then((fs) => fs.readFile('web/style.css', 'utf8'))
   ok(app.includes('channelsAvailabilityFilter') && app.includes('ch-availability-filter'), '渠道状态页有可用率筛选')
   ok(/availability < 95/.test(app), '低可用率线明确为 95%')
   ok(app.indexOf('const allItems = filtered.flatMap') < app.indexOf('const lowCount = allItems.filter'),
     'lowCount 在 allItems 之后声明，避免 TDZ 崩溃')
   ok(app.includes('item.firstTokenMs') && app.includes('firstTokenLabel'), '渠道卡片按统一首字字段动态展示')
+  ok(app.includes('scheduleChannelsAutoRefresh') && app.includes('&refresh=1'),
+    '渠道状态页每 15 秒静默轮询，手动刷新带 refresh=1 强制绕过服务端缓存')
+  ok(serverSource.includes('startChannelStatusPoller') && app.includes('每 30 秒自动更新'),
+    'daemon 后台每 30 秒刷新渠道状态，页面显示自动更新说明')
+  ok(serverSource.includes('pending: true') && app.includes('if (p.pending)'),
+    '首次请求最多等 2.5 秒，慢站回 pending 占位由后台继续拉，避免整页卡住')
+  ok(serverSource.includes('channelStatusCache.set(cacheKey, { at: Date.now(), data })'),
+    '失败结果也写入 TTL 缓存，慢站/401 不会每次页面请求重新等超时')
+  ok(i18n.includes("'每 30 秒自动更新'") && i18n.includes("'渠道分组'") && i18n.includes("'探测模型'"),
+    '渠道状态自动更新、渠道分组与探测模型文案有中英词典')
+  ok(app.includes('availability1h') && app.includes('可用率 · 1 小时') && app.includes('channelAvailabilityOf'),
+    '渠道状态页与徽章优先显示近 1 小时可用率')
+  ok(app.includes('PROBE_RECENT_MS = 5 * 60 * 1000') && app.includes('function probeRowMetrics')
+    && app.includes('channelProbeDetailHtml'),
+    '探针页接入渠道优先指标与近 5 分钟探针窗口')
+  const probeFn = app.slice(app.indexOf('function probeRowMetrics'), app.indexOf('function channelProbeDetailHtml'))
+  ok(probeFn.indexOf('if (realTtft !== null)') > -1
+    && probeFn.indexOf('if (realTtft !== null)') < probeFn.indexOf('if (probeTtft !== null)')
+    && probeFn.indexOf('if (probeTtft !== null)') < probeFn.indexOf('if (chLatency !== null)'),
+    '探针页指标优先级：真实实测 > 探针 > 渠道状态（实测覆盖探针，探针覆盖渠道）')
+  ok(probeFn.indexOf('if (probeAvail !== null)') < probeFn.indexOf('if (chAvail !== null)'),
+    '可用率列同样是探针/流量优先，渠道可用率只在没有探针/流量时兜底')
+  ok(app.includes('probeMetrics.availability') && app.includes('probeMetrics.ttft') && app.includes('probeMetrics.evidenceNote'),
+    '探针表可用率、TTFT、最近证据列按新优先级渲染')
+  ok(app.includes("'channel-unavailable'") && serverSource.includes('channelUnavailable')
+    && routerSource.includes('channelUnavailable') && ladderSource.includes('channelUnavailable'),
+    '渠道不可用已接入评分标记、准入、兜底阶梯与页面标签')
+  ok(app.includes('channelSiblingBadge') && app.includes('channelSiblingDetailHtml')
+    && app.includes('siblingBadgeHtml') && app.includes('可能不可用') && i18n.includes("'可能不可用'"),
+    '同分组主模型报错时其他模型显示黄色「可能不可用 · 渠道」提示（探针页 + 决策页），且不阻断')
+  ok(routerSource.includes('channelSiblingStatus: score?.channelSiblingStatus') && serverSource.includes("channelSiblingStatus = {"),
+    '评分/决策候选传递同组提示字段，不参与 admission')
+  ok(i18n.includes("'渠道不可用'"), '渠道不可用标签有中英词典')
+  ok(cssSource.includes('--ok-bg') && cssSource.includes('--warn-bg') && cssSource.includes('--possible-bg')
+    && cssSource.includes('--danger-bg') && cssSource.includes('.badge.possible') && cssSource.includes('.ch-status.ok'),
+    '状态徽章四级色阶（绿/黄/橙/红）有独立配色与描边')
+  ok(cssSource.includes('.probe-table td:nth-child(2) .badge.ok::before')
+    && cssSource.includes('.dec-table td[data-col="status"] .badge.possible::before'),
+    '探针页与决策页状态列徽章前置色点，状态一眼可辨')
+  ok(app.includes("slow: { label: '慢速', cls: 'possible' }") && app.includes('class="badge possible"'),
+    '慢速与可能不可用使用橙色档，与黄色降级、红色不可用区分')
+  ok(i18n.includes("'可用率 · 1 小时'") && serverSource.includes('channelTimelineStats'),
+    '近 1 小时可用率计算与文案已接入')
   ok(app.includes('metricSourceLabel') && app.includes('ensureDecisionChannelMetrics'),
     '智能决策页接入渠道状态兜底并标来源')
   ok(app.includes('metrics?.ttft') && app.includes('metrics?.cache') && app.includes('metrics?.availability'),

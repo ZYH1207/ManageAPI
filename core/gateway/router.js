@@ -95,6 +95,12 @@ export function admissionOf(row) {
       text: `临时改道中${to ? `：当前走 ${to}` : ''}（原站每 20 分钟复检，正常了自动切回）`,
     }
   }
+  // 渠道状态明确报错（仅匹配到 primary_model 的模型级记录）：站点自己的探测已经
+  // 判定这条上游当前不可用，按准入硬拒，不受「放行可疑供给」影响。
+  // 分组级渠道记录不会置 channelUnavailable，不阻断；渠道 degraded 只是慢，不阻断。
+  if (row.channelUnavailable) {
+    return { ok: false, kind: 'channel', text: row.channelFailureText || '渠道状态不可用' }
+  }
   // 余额探底：站点卡已经读到没钱了，不再让真实请求去撞 403。
   // 与慢速同款待遇：留在候选表里挂红标，准入拒之门外；充值并刷新余额后自动回场
   if (row.balanceDepleted) {
@@ -243,6 +249,8 @@ export function admissionOfScore(score, opts = {}) {
     ttftMs: score.ttftMs ?? null,
     tooSlow,
     balanceDepleted: Boolean(opts.balanceDepleted),
+    channelUnavailable: Boolean(score.channelUnavailable || opts.channelUnavailable),
+    channelFailureText: score.channelFailureText || opts.channelFailureText || null,
     detour: opts.detour || null,
     allowUntrusted: Boolean(opts.allowUntrusted),
     emptyRecent: Number(opts.emptyRecent) || 0,
@@ -278,6 +286,8 @@ export function admissionTags(row) {
   if (row.tooSlow) tags.push('slow')
   // 临时改道：空回合守卫把它挂起了（和「坏站」是两件事，单独一个标签）
   if (row.detour) tags.push('detoured')
+  // 渠道主模型探测报错：硬准入失败，只挂红标不进兜底
+  if (row.channelUnavailable) tags.push('channel-unavailable')
   // 余额探底：整站离场但留在表里挂红标（与慢速同款，不是从数据口删掉）
   if (row.balanceDepleted) tags.push('depleted')
   // 结果可疑：指纹不符 / 输出截断 / 用量虚报，单次即可定性（同 score.js 的 degraded）
@@ -475,7 +485,9 @@ export function admissionFailure(candidates, { model = '', maxTtftMs = 0 } = {})
   }
   // 最后一句必须是「我能做什么」。只报原因不给出路，用户照样看不懂
   const kinds = new Set(candidates.map((c) => c.admission?.kind).filter(Boolean))
-  const advice = kinds.has('depleted')
+  const advice = kinds.has('channel')
+    ? '有供给的渠道主模型探测报错（证据来自站点渠道状态）：换一条供给，或等渠道恢复后再试'
+    : kinds.has('depleted')
     ? '有站点余额探底已离场：去充值后点「刷新余额」就回来，或看剩下来的供给'
     : kinds.has('blocked')
       ? '按括号里的提示处理（充值 / 等冷却 / 换分组），或到「智能决策」页换一条供给'
@@ -586,6 +598,8 @@ export function selectCandidates({
     // 太慢的直接排除，但仍保留在候选列表里——决策日志要能看出「为什么没选它」。
     // 口径在 isTooSlow：评分过期不算慢（首字是旧证据）
     const tooSlow = isTooSlow(score, maxTtftMs)
+    // 渠道主模型探测报错：硬准入失败（只对匹配到 primary_model 的模型生效）
+    const channelUnavailable = Boolean(score?.channelUnavailable)
     // 余额探底：整站离场（准入拒、不参选、不探测），但留在表里挂红标
 
     // 把「为什么不可用」拆成人话，决策页直接显示。
@@ -594,6 +608,8 @@ export function selectCandidates({
     const reasons = []
     // 徽章已经写着「慢速」，理由只补数字：差多少、门槛多少
     if (tooSlow) reasons.push(`首字 ${ttftMs}ms > 门槛 ${maxTtftMs}ms`)
+    // 渠道主模型探测报错：站点自己的探测已判定不可用，明确写出来为什么没派它
+    if (channelUnavailable) reasons.push(score?.channelFailureText || '渠道状态不可用')
     // 余额探底：不是 403 冷却（那要等上游拒），是站点卡读出来的，提前离场
     if (depleted) reasons.push(`余额不足：只剩 ${provider.quotaRemaining}，整站离场`)
     // 冷却中 / 待复测：这是「刚才上游明确说不行」，必须让人看得出为什么没派它
@@ -639,8 +655,14 @@ export function selectCandidates({
       // probeOk 是探针的原始判定；routable 是「这一单会不会优先考虑它」。
       // 余额探底同样沉底：准入已拒，routable 不该再给它「优先考虑」的资格
       probeOk: isRoutable(score),
-      routable: (allowUntrusted || isRoutable(score)) && !tooSlow && !depleted,
+      routable: (allowUntrusted || isRoutable(score)) && !tooSlow && !depleted && !channelUnavailable,
       tooSlow,
+      // 渠道状态与准入失败标记：admissionOf 据此硬拒（仅模型级匹配、仅 error 类）
+      channelStatus: score?.channelStatus || null,
+      // 同分组主模型渠道报错时给其他模型的中性提示（不参与准入）
+      channelSiblingStatus: score?.channelSiblingStatus || null,
+      channelUnavailable,
+      channelFailureText: score?.channelFailureText || null,
       // 余额探底：admissionOf 据此硬拒并挂「余额不足」标签
       balanceDepleted: depleted,
       // effective 是展示口径（人民币）；排序用 effectiveUsd，见上
@@ -814,6 +836,11 @@ export function explain(candidates) {
     // 外部监控上报的真实故障（故障转移标记，红色徽标）：
     // 探针看着再健康，监控报了故障就是真故障——先用起来，证据细情看 failover 字段
     faulted: Boolean(c.faulted),
+    // 渠道状态（展示徽章）与渠道准入失败标记（模型级匹配 & 渠道报错）
+    channelStatus: c.channelStatus || null,
+    channelSiblingStatus: c.channelSiblingStatus || null,
+    channelUnavailable: Boolean(c.channelUnavailable),
+    channelFailureText: c.channelFailureText || null,
     ttftMs: c.ttftMs,
     // 真实流量首字与样本数：决策页首字列按「真实优先、探针兜底」的规则显示
     realTtftMs: c.realTtftMs,

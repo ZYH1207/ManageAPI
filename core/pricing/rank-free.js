@@ -47,6 +47,7 @@ function dailyBurn(quota, now) {
  */
 function gateOf(score, quota, depleted = false) {
   if (depleted) return { code: 'depleted', label: '余额不足' }
+  if (score?.channelUnavailable) return { code: 'channel', label: '渠道不可用' }
   if (quota) {
     if (Number(quota.used) > Number(quota.limit)) {
       return { code: 'quota_capped', label: '超出配额' }

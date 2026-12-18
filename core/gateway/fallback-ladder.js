@@ -95,12 +95,21 @@ export function tierOf(row, { triedAlready = false } = {}) {
     return { tier: TIER.HARD_FAIL, reason: '余额为 0，上游必然拒单', hard: true }
   }
 
+  // 渠道主模型探测报错：站点自己已判定不可用，不算「可能通」的软降级，不进兜底
+  if (row.channelUnavailable) {
+    return { tier: TIER.HARD_FAIL, reason: row.channelFailureText || '渠道状态不可用', hard: true }
+  }
+
   const admission = row.admission || {}
   if (admission.ok) {
     return { tier: TIER.ADMITTED, reason: '', hard: false }
   }
 
   switch (admission.kind) {
+    // 渠道状态不可用：硬失败
+    case 'channel':
+      return { tier: TIER.HARD_FAIL, reason: admission.text || '渠道状态不可用', hard: true }
+
     // 慢：能通，只是慢
     case 'slow':
       return { tier: TIER.SLOW, reason: admission.text || '偏慢', hard: false }

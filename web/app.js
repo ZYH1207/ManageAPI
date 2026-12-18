@@ -6962,6 +6962,7 @@ document.addEventListener('visibilitychange', () => {
   // 回到前台立刻补一次，别让人盯着切走前的旧数据
   if (autoRefresh) {
     void refreshState({ silent: true })
+    if (activeTab === 'channels') void loadChannels({ silent: true })
     return
   }
   // 关掉自动刷新时：刚登录过（5 分钟内）也要补一次——那次的余额是后端后到的
@@ -7557,7 +7558,7 @@ function blockedLabel(blocked, { pending = false } = {}) {
 // 判定不留第二份，否则两个页面迟早对不上。
 // 一条供给可能同时有好几条毛病（又慢又掉包），所以状态是一串标签，不是单选。
 const STATUS_TAG = {
-  slow: { label: '慢速', cls: 'danger' },
+  slow: { label: '慢速', cls: 'possible' },
   degraded: { label: '结果可疑', cls: 'warn' },
   unstable: { label: '不稳定', cls: 'danger' },
   'no-evidence': { label: '没有可信样本', cls: 'warn' },
@@ -7582,6 +7583,8 @@ const STATUS_TAG = {
   // 空回复：近 1 小时发生过空回合（含补全救回来的）。只是给人看的提醒，
   // 本地补全还在正常给出结果，不因此改道
   'empty-reply': { label: '空回复', cls: 'warn' },
+  // 渠道主模型探测报错，接入准入失败：已带「渠道」来源徽章时前端不再重复画这枚通用标签
+  'channel-unavailable': { label: '渠道不可用', cls: 'danger' },
   ok: { label: '可用', cls: 'ok' },
 }
 
@@ -7771,10 +7774,31 @@ function renderDecision() {
       // 评分过期：首字是旧证据，不作数——列里不给数字，给一个灰色「评分过期」，
       // 免得人拿一个过期值当现状（准入是放行的，真实调用本身就是刷新证据）
       const stale = candidate.status === 'stale'
-      const badges = statusBadges(candidate.tags, {
+      // 渠道状态：只作显示，不改 candidate.tags / admission。渠道报错→不可用、降级→降级，
+      // 探针没有结论（unknown / inconclusive / stale）时用渠道状态顶替主状态并标出渠道分组。
+      const channelStatus = candidate.channelStatus || null
+      const channelSpec = channelStatus ? channelModelStatusOf(channelStatus.status) : null
+      const probeConcluded = ['healthy', 'degraded', 'unstable'].includes(candidate.status)
+      const channelAsPrimary = Boolean(channelSpec) && !probeConcluded
+      const channelAbnormal = Boolean(channelSpec && (channelSpec.cls === 'danger' || channelSpec.cls === 'warn'))
+      const channelBadgeHtml = channelSpec && (channelAsPrimary || channelAbnormal)
+        ? channelStatusBadge(channelStatus)
+        : ''
+      const siblingStatus = candidate.channelSiblingStatus || null
+      const siblingBadgeHtml = channelSiblingBadge(siblingStatus)
+      const hasChannelBadge = Boolean(channelBadgeHtml)
+      const tagsForBadges = (candidate.tags || []).filter((kind) => {
+        // 渠道徽章已经带完整来源和悬浮说明，通用的准入失败标签不再重复画一遍
+        if (hasChannelBadge && kind === 'channel-unavailable') return false
+        if (channelSpec && channelAsPrimary && (kind === 'fallback' || kind === 'ok')) return false
+        return true
+      })
+      const badges = statusBadges(tagsForBadges, {
         blocked: candidate.blocked || candidate.pendingRecovery,
         reason: candidate.statusReason || '',
       })
+      const statusBadgeHtml = [badges, channelBadgeHtml, siblingBadgeHtml].filter(Boolean).join(' ')
+      const channelGroupHtml = channelAsPrimary ? channelGroupNote(channelStatus) : ''
       const isChosen = candidate.offerId === decision.chosenOfferId
       // 官方参照：本行价格是原厂有效成本的几折。
       //
@@ -7980,6 +8004,9 @@ function renderDecision() {
       const availTip = availOk
         ? [
             metricSourceLabel(availMetric.source),
+            availMetric.source === 'channel' && availMetric.window
+              ? t(availMetric.window === '7d' ? '可用率 · 7 天' : '可用率 · 1 小时')
+              : '',
             availMetric.updatedAt ? t('更新于 {time}', { time: fmtDateTime(availMetric.updatedAt) }) : '',
             Number.isFinite(Number(availMetric.sampleCount)) && availMetric.source === 'channel'
               ? t('样本 {n}', { n: availMetric.sampleCount })
@@ -8042,7 +8069,7 @@ function renderDecision() {
               : `<div class="cell-subline" title="${esc(candidate.priceSource === 'ledger' ? t('账单实测口径，不含缓存') : t('估算口径，不含缓存'))}">${t('原厂')} ${officialPctText}</div>`
           }</td>
           <td data-col="score">${scoreCell(candidate)}${basisCell(candidate)}</td>
-          <td data-col="status">${badges}${
+          <td data-col="status">${statusBadgeHtml}${channelGroupHtml}${
             availOk
               ? `<div class="cell-subline" title="${esc(availTip)}">${esc(availText)}</div>`
               : ''
@@ -8712,10 +8739,187 @@ function relTime(iso) {
   return `${Math.floor(diff / 86400000)} 天前`
 }
 
+const PROBE_RECENT_MS = 5 * 60 * 1000
+/**
+ * 探针页一行的指标来源优先级（2026-12-18 用户澄清）：
+ *   1. 本地真实实测数据（realTtftMs / realTtftSamples）—— 真实用过好用，优先级最高
+ *   2. 探针数据 —— 自己探出来能用，比渠道说不能用更靠谱
+ *   3. 渠道状态数据（站点渠道监控）—— 没有实测/探针时才用渠道的延迟与可用率兜底
+ * 实测覆盖探针，探针覆盖渠道。渠道数据仍会在徽章和展开详情里完整呈现。
+ */
+function probeRowMetrics(score) {
+  const channel = score?.channelStatus || score?.channelFallback || null
+  const chLatencyRaw =
+    channel?.firstTokenMs !== null && channel?.firstTokenMs !== undefined
+      ? channel.firstTokenMs
+      : channel?.latencyMs
+  const chLatency =
+    chLatencyRaw !== null && chLatencyRaw !== undefined && Number.isFinite(Number(chLatencyRaw))
+      ? Number(chLatencyRaw)
+      : null
+  const chLabel =
+    channel?.firstTokenLabel ||
+    (channel?.firstTokenMs !== null && channel?.firstTokenMs !== undefined
+      ? t('首字延迟')
+      : t('对话延迟'))
+  const chAvailRaw =
+    channel?.availability1h !== null && channel?.availability1h !== undefined
+      ? channel.availability1h
+      : channel?.availability
+  const chAvail =
+    chAvailRaw !== null && chAvailRaw !== undefined && Number.isFinite(Number(chAvailRaw))
+      ? Number(chAvailRaw) / 100
+      : null
+  const lastProbeTs = Date.parse(score?.lastProbeAt || score?.lastProbe?.ts || '')
+  const probeFresh =
+    Number.isFinite(lastProbeTs) &&
+    Date.now() - lastProbeTs <= PROBE_RECENT_MS &&
+    (Number(score?.samples) || 0) > 0
+  const probeTtft = Number.isFinite(Number(score?.ttftMs)) && score?.ttftMs !== null ? Number(score.ttftMs) : null
+  const realTtft =
+    Number(score?.realTtftSamples) > 0 && score?.realTtftMs !== null && Number.isFinite(Number(score?.realTtftMs))
+      ? Number(score.realTtftMs)
+      : null
+  const ttft = (() => {
+    if (realTtft !== null) {
+      return {
+        value: realTtft,
+        source: 'real',
+        sourceLabel: t('实测'),
+        note: [
+          t('来自本地真实流量'),
+          t('样本 {n}', { n: score.realTtftSamples }),
+          score?.realTtftHoursAgo !== null && score?.realTtftHoursAgo !== undefined
+            ? t('最近 {n} 小时前', { n: score.realTtftHoursAgo })
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    }
+    if (probeTtft !== null) {
+      return {
+        value: probeTtft,
+        source: 'probe',
+        sourceLabel: t('探针'),
+        note: `${t('探针')}：${relTime(score?.lastProbeAt)}${probeFresh ? '' : ` · ${t('超过 5 分钟')}`}`,
+      }
+    }
+    if (chLatency !== null) {
+      return {
+        value: chLatency,
+        source: 'channel',
+        sourceLabel: t('渠道'),
+        note: [
+          t('来自渠道状态（{label}）', { label: chLabel }),
+          channel?.channelName || '',
+          channel?.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    }
+    return { value: null, source: null, sourceLabel: '', note: '' }
+  })()
+  const availability = (() => {
+    const probeAvail =
+      score?.availability !== null && score?.availability !== undefined && Number.isFinite(Number(score.availability))
+        ? Number(score.availability)
+        : null
+    if (probeAvail !== null) {
+      return {
+        value: probeAvail,
+        source: probeFresh ? 'probe' : 'mixed',
+        sourceLabel: probeFresh ? t('探针') : t('探针/流量'),
+        note: probeFresh
+          ? `${t('探针')}：${relTime(score?.lastProbeAt)}`
+          : t('探针 + 真实流量的可用率'),
+      }
+    }
+    if (chAvail !== null) {
+      return {
+        value: chAvail,
+        source: 'channel',
+        sourceLabel: t('渠道'),
+        note: [
+          t('渠道状态'),
+          t('可用率 · 1 小时'),
+          channel?.channelName || '',
+          channel?.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    }
+    return { value: null, source: null, sourceLabel: '', note: '' }
+  })()
+  const evidenceTime = score?.evidenceAt || channel?.updatedAt || null
+  const evidenceNote = score?.evidenceAt
+    ? `${t('探针：')}${relTime(score?.lastProbeAt)}`
+    : channel?.updatedAt
+      ? t('渠道状态更新于 {time}', { time: fmtDateTime(channel.updatedAt) })
+      : ''
+  return { channel, channelLatency: chLatency, channelLabel: chLabel, availability, ttft, evidenceTime, evidenceNote }
+}
+
+function channelProbeDetailHtml(channel) {
+  if (!channel) return ''
+  const spec = channelModelStatusOf(channel.status)
+  const hasFirst = channel.firstTokenMs !== null && channel.firstTokenMs !== undefined
+  const latencyRaw = hasFirst ? channel.firstTokenMs : channel.latencyMs
+  const latencyText =
+    latencyRaw !== null && latencyRaw !== undefined && Number.isFinite(Number(latencyRaw))
+      ? `${Math.round(Number(latencyRaw))} ms`
+      : '—'
+  const availInfo = channelAvailabilityOf(channel)
+  const lines = [
+    `<div class="detail-line">渠道状态 <b>${esc(spec ? t(spec.label) : channel.status || '—')}</b>${
+      channel.model ? ` · 探测模型 <span class="mono">${esc(channel.model)}</span>` : ''
+    }${channel.match === 'group' ? ` · ${esc(t('分组级记录'))}` : ''}</div>`,
+    `<div class="detail-line">${esc(hasFirst ? channel.firstTokenLabel || t('首字延迟') : t('对话延迟'))} <b>${esc(latencyText)}</b>${
+      availInfo.value !== null
+        ? ` · ${esc(channelAvailabilityLabel(availInfo.window))} <b>${esc(channelPct(availInfo.value))}</b>`
+        : ''
+    }${channel.cacheHitRate !== null && channel.cacheHitRate !== undefined ? ` · ${esc(t('缓存命中率'))} <b>${esc(channelPct(channel.cacheHitRate))}</b>` : ''}${
+      channel.outputTps !== null && channel.outputTps !== undefined
+        ? ` · ${esc(t('平均输出'))} <b>${Number(channel.outputTps).toFixed(1)} Token/s</b>`
+        : ''
+    }</div>`,
+    channel.channelName || channel.group
+      ? `<div class="detail-line dim">${[
+          channel.channelName ? `${t('渠道')}：${channel.channelName}` : '',
+          channel.group ? `${t('渠道分组')}：${groupDisplay(channel.providerId || '', channel.group)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}</div>`
+      : '',
+    channel.timeline && channel.timeline.total
+      ? `<div class="detail-line dim">${esc(
+          t('近 {n} 次记录：正常 {ok} · 异常 {bad}', {
+            n: channel.timeline.total,
+            ok: channel.timeline.ok,
+            bad: channel.timeline.bad,
+          }),
+        )}</div>`
+      : '',
+    channel.updatedAt
+      ? `<div class="detail-line dim">${esc(t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }))}</div>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('')
+  return `<div class="detail-title">${esc(t('渠道状态（站点探测）'))}</div>${lines}`
+}
+
 /** 展开行：把「质量怎么算的」和「为什么判它可疑」摊开给人看。 */
 function probeDetailHtml(score) {
-  if (!score || score.samples === 0) {
+  const channel = score?.channelStatus || score?.channelFallback || null
+  const sibling = score?.channelSiblingStatus || null
+  if (!score || (score.samples === 0 && !channel && !sibling)) {
     return '<div class="detail-grid"><div class="detail-line dim">还没探测过，点右侧「探测」跑一次。</div></div>'
+  }
+  if (!score || score.samples === 0) {
+    return `<div class="detail-grid"><div>${channelProbeDetailHtml(channel)}${channelSiblingDetailHtml(sibling)}<div class="detail-line dim">还没探测过，点右侧「探测」跑一次。</div></div></div>`
   }
   const p = score.lastProbe || {}
   const fmt = (v) => (v === null || v === undefined ? '—' : v.toFixed(2))
@@ -8748,6 +8952,8 @@ function probeDetailHtml(score) {
           最近一次 ${relTime(score.evidenceAt)} · 置信度 ${confidenceLabel(score.confidence)}</span></div>
       </div>
       <div>
+        ${channelProbeDetailHtml(channel)}
+        ${channelSiblingDetailHtml(sibling)}
         <div class="detail-title">最近一次探测的证据</div>
         ${reasons.length
           ? reasons.map((r) => `<div class="detail-line danger">· ${esc(r)}</div>`).join('')
@@ -9433,31 +9639,36 @@ function renderProbes() {
     const offers = group.offers
     const rows = offers.map((offer) => {
       const score = state.scores[offer.id]
+      const probeMetrics = probeRowMetrics(score)
       const lastProbe = score?.lastProbe || score?.last || null
       const manualUnavailable = Boolean(score?.manualFailureReason) &&
         (lastProbe === null || lastProbe?.ok === false || lastProbe?.error)
       const status = manualUnavailable
         ? { label: '不可用', cls: 'danger' }
         : PROBE_STATUS[score?.status || 'unknown']
-      const hasDetail = score && score.samples > 0
+      const hasDetail = Boolean(
+        score &&
+          (score.samples > 0 ||
+            score.channelStatus ||
+            score.channelFallback ||
+            score.channelSiblingStatus),
+      )
       // 冷却中（额度不足/限流/模型不在分组）单独标出来：可用率看不出问题，
       // 但路由会跳过它。冷却到期但还没探到成功也一样（待复测），两种都标
       const cool = score?.blocked || score?.pendingRecovery || null
-      // 渠道状态只在「探针没有当前结论」时顶上显示：后台有这条渠道状态才显示，
-      // 没有就保持原来那枚「未探测 / 证据不足 / 评分过期」。它不进 score.status、
-      // 不改 tags / admission / routable，网关该不该派活仍只听探针与真实流量。
-      const channel = score?.channelFallback
-      const channelSpec = channel ? channelStatusOf(channel.status) : null
-      const channelTip = channel
-        ? [
-            t('来自渠道状态，仅作显示兜底：不改变探针评分、路由与准入'),
-            channel.group ? `${t('渠道')}：${channel.group}` : '',
-            channel.availability === null || channel.availability === undefined
-              ? ''
-              : `${t('可用率 · 7 天')}：${channelPct(channel.availability)}`,
-            channel.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
-          ].filter(Boolean).join(' · ')
-        : ''
+      // 渠道状态：有探针结论时只补一枚异常渠道徽章（渠道错误→不可用、降级→降级）；
+      // 没有探针结论（unknown / inconclusive / stale）时用渠道状态当主状态，并在徽章下
+      // 标出对应的渠道分组。渠道状态不进 score.status / tags / admission / routable，
+      // 网关该不该派活仍只听探针与真实流量。
+      const channel = score?.channelStatus || score?.channelFallback || null
+      const channelSpec = channel ? channelModelStatusOf(channel.status) : null
+      const probeConcluded = ['healthy', 'degraded', 'unstable'].includes(score?.status)
+      const channelAsPrimary = Boolean(channelSpec) && !probeConcluded
+      const channelAbnormal = Boolean(channelSpec && (channelSpec.cls === 'danger' || channelSpec.cls === 'warn'))
+      const channelBadge = channelSpec ? channelStatusBadge(channel) : ''
+      const channelGroupHtml = channelAsPrimary ? channelGroupNote(channel) : ''
+      const siblingStatus = score?.channelSiblingStatus || null
+      const siblingBadge = channelSiblingBadge(siblingStatus)
       // 「样本」口径：有效样本 = 探针成功 + 真故障 + 近 1 小时真实调用成功/失败
       // （Lite 一轮 2 个请求、全量一轮 4 个请求都合记 1 条；预检未过 / 限流冷却不算）。
       // 「不稳定 / 证据不足」那 3 个样本的分界线用的就是这个数，界面显示的也必须是同一个数，
@@ -9474,7 +9685,7 @@ function renderProbes() {
         ? `${t('最近一次探针失败')}：${String(score.lastProbe.error).slice(0, 160)}`
         : (score?.lastError ? `${t('最近失败')}：${String(score.lastError).slice(0, 160)}` : '')
       // 最近探针都停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不该显示成「未探测」
-      const preflightOnlyNow = Boolean(score?.preflightOnly) && !cool && !channelSpec && (score?.status === 'unknown' || score?.status === 'inconclusive')
+      const preflightOnlyNow = Boolean(score?.preflightOnly) && !cool && !channelAsPrimary && (score?.status === 'unknown' || score?.status === 'inconclusive')
       const badgeTitle = [
         score?.preflightOnly ? t('最近探针停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不是模型本身失败') : '',
         (manualUnavailable || score?.status === 'inconclusive') ? statusTip : '',
@@ -9483,23 +9694,43 @@ function renderProbes() {
       const sampleSub = score && score.confidence !== 'high' && sampleCount > 0
         ? `<div class="sub" title="${esc(sampleTip)}">${sampleCount} ${t('样本')}</div>`
         : ''
+      const channelBadgeInline = channelAbnormal && !channelAsPrimary ? ` ${channelBadge}` : ''
+      const probeBadgeHtml = `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>`
+      const channelBlocking = Boolean(
+        channel && channel.match === 'model' &&
+        ['error', 'failed', 'offline', 'critical'].includes(String(channel.status || '').toLowerCase()),
+      )
+      const siblingInline = siblingBadge ? ` ${siblingBadge}` : ''
+      const channelBadgeCell = channelAbnormal ? ` ${channelBadge}` : ''
       const statusCell = manualUnavailable
-        ? `<span class="badge danger" title="${esc(badgeTitle)}">${esc(t(status.label))}</span>${sampleSub}`
+        ? `<span class="badge danger" title="${esc(badgeTitle)}">${esc(t(status.label))}</span>${channelBadgeCell}${siblingInline}${channelGroupHtml}${sampleSub}`
         : cool
-          ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>`
-          : channelSpec
-            ? `<span class="badge ${channelSpec.cls}" title="${esc(channelTip)}">${esc(t(channelSpec.label))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>${sampleSub}`
-            : `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>${sampleSub}`
+          ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>${channelBadgeCell}${siblingInline}${channelGroupHtml}${sampleSub}`
+          : channelAsPrimary
+            ? `${channelBadge}${siblingInline}${channelGroupHtml}${sampleSub}`
+            : channelBlocking
+              ? `${channelBadge} ${probeBadgeHtml}${siblingInline}${sampleSub}`
+              : `${probeBadgeHtml}${channelBadgeInline}${siblingInline}${sampleSub}`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
           <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span><span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
           <td>${statusCell}</td>
-          <td class="num">${pctCell(score?.availability)}</td>
+          <td class="num" title="${esc(probeMetrics.availability.note || '')}">${pctCell(probeMetrics.availability.value)}${
+            probeMetrics.availability.sourceLabel
+              ? `<div class="sub">${esc(probeMetrics.availability.sourceLabel)}</div>`
+              : ''
+          }</td>
           <td class="num">${pctCell(score?.fingerprintRate)}</td>
           <td class="num">${pctCell(score?.truncationRate)}</td>
           <td class="num">${pctCell(score?.billingRate)}</td>
-          <td class="num">${score?.ttftMs ? `${score.ttftMs}ms` : '—'}</td>
-          <td style="color:var(--faint)" title="${esc(t('探针：'))}${relTime(score?.lastProbeAt)}">${relTime(score?.evidenceAt)}</td>
+          <td class="num" title="${esc(probeMetrics.ttft.note || '')}">${
+            probeMetrics.ttft.value === null ? '—' : `${Math.round(probeMetrics.ttft.value)}ms`
+          }${
+            probeMetrics.ttft.sourceLabel
+              ? `<div class="sub">${esc(probeMetrics.ttft.sourceLabel)}</div>`
+              : ''
+          }</td>
+          <td style="color:var(--faint)" title="${esc(probeMetrics.evidenceNote || '')}">${relTime(probeMetrics.evidenceTime)}</td>
           <td class="num">${probeActionHtml(offer.id)}</td>
         </tr>
         <tr class="detail-row" data-detail-for="${esc(offer.id)}" ${new URLSearchParams(location.search).has('expand') ? '' : 'hidden'}>
@@ -10661,7 +10892,11 @@ function hitCell(rate) {
 
 let channelsData = null
 let channelsLoading = false
+let channelsRefreshing = false
 let channelsError = ''
+let channelsFetchedAt = 0
+let channelsPendingStale = false
+let channelsAutoTimer = null
 let channelsDays = 7
 let channelsProvider = ''
 let channelsQuery = ''
@@ -10680,6 +10915,121 @@ const CHANNEL_STATUS = {
 function channelStatusOf(status) {
   return CHANNEL_STATUS[String(status || 'unknown').toLowerCase()] || { label: status, cls: '' }
 }
+// 渠道状态应用到「模型「状态」列」时的口径：渠道报错/失败/离线统一显示「不可用」，
+// 降级显示「降级」。站点那张卡片上仍保留「错误 / 失败 / 离线」更细的原始标签。
+const CHANNEL_MODEL_STATUS = {
+  operational: { label: '正常', cls: 'ok' },
+  healthy: { label: '正常', cls: 'ok' },
+  degraded: { label: '降级', cls: 'warn' },
+  warning: { label: '降级', cls: 'warn' },
+  error: { label: '不可用', cls: 'danger' },
+  failed: { label: '不可用', cls: 'danger' },
+  offline: { label: '不可用', cls: 'danger' },
+  critical: { label: '不可用', cls: 'danger' },
+}
+function channelModelStatusOf(status) {
+  return CHANNEL_MODEL_STATUS[String(status || 'unknown').toLowerCase()] || null
+}
+/** 渠道状态徽章的悬浮说明：来源、渠道名、对应渠道分组、7 天可用率、近期时间线与更新时间。 */
+function channelStatusTip(channel) {
+  if (!channel) return ''
+  const spec = channelModelStatusOf(channel.status)
+  const raw = String(channel.status || '').toLowerCase()
+  const note = ['error', 'failed', 'offline', 'critical'].includes(raw)
+    ? (channel.match === 'group'
+      ? t('分组级渠道记录，仅提示，不阻断准入')
+      : t('渠道主模型探测报错，按准入失败处理'))
+    : ['degraded', 'warning'].includes(raw)
+      ? t('探测成功但延迟偏高；只提示，不阻断准入')
+      : ''
+  return [
+    t('来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分'),
+    spec ? t('状态：{label}', { label: t(spec.label) }) : '',
+    note,
+    channel.channelName ? `${t('渠道')}：${channel.channelName}` : '',
+    channel.model ? `${t('探测模型')}：${channel.model}` : '',
+    channel.group
+      ? `${t('渠道分组')}：${groupDisplay(channel.providerId || '', channel.group)}`
+      : '',
+    (() => {
+      const info = channelAvailabilityOf(channel)
+      if (info.value === null) return ''
+      return `${channelAvailabilityLabel(info.window)}：${channelPct(info.value)}`
+    })(),
+    channel.timeline && channel.timeline.total
+      ? t('近 {n} 次记录：正常 {ok} · 异常 {bad}', {
+          n: channel.timeline.total,
+          ok: channel.timeline.ok,
+          bad: channel.timeline.bad,
+        })
+      : '',
+    channel.updatedAt ? t('更新于 {time}', { time: fmtDateTime(channel.updatedAt) }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+/** 模型行上的渠道状态徽章：渠道报错→不可用、降级→降级、正常→正常，旁标「渠道」来源。 */
+function channelStatusBadge(channel) {
+  const spec = channel ? channelModelStatusOf(channel.status) : null
+  if (!spec) return ''
+  const tip = channelStatusTip(channel)
+  const src = channel.match === 'group' ? t('渠道分组') : t('渠道')
+  return `<span class="badge ${spec.cls}" title="${esc(tip)}">${esc(t(spec.label))}<span class="probe-channel-src">${esc(src)}</span></span>`
+}
+/** 无探针结论、用渠道状态顶替主状态时，把对应的渠道分组明文标在徽章下方。 */
+function channelGroupNote(channel) {
+  if (!channel || !channel.group) return ''
+  const label = groupDisplay(channel.providerId || '', channel.group)
+  return `<div class="sub probe-channel-group" title="${esc(t('对应渠道分组'))}">${esc(t('渠道分组'))}：${esc(label)}</div>`
+}
+/**
+ * 同分组其他模型的渠道提示：主模型渠道报错，但这个模型没有单独渠道记录。
+ * 只给黄色「可能不可用」提示，不写准入、不影响决策是否可用。
+ */
+function channelSiblingTip(info) {
+  if (!info) return ''
+  const avail = channelAvailabilityOf(info)
+  return [
+    t('同一分组的 {model} 在渠道状态里报错；此模型没有单独渠道记录，只提示可能不可用，不阻断准入', {
+      model: info.model || '—',
+    }),
+    info.channelName ? `${t('渠道')}：${info.channelName}` : '',
+    info.group ? `${t('渠道分组')}：${groupDisplay(info.providerId || '', info.group)}` : '',
+    avail.value === null ? '' : `${channelAvailabilityLabel(avail.window)}：${channelPct(avail.value)}`,
+    info.timeline && info.timeline.total
+      ? t('近 {n} 次记录：正常 {ok} · 异常 {bad}', {
+          n: info.timeline.total,
+          ok: info.timeline.ok,
+          bad: info.timeline.bad,
+        })
+      : '',
+    info.updatedAt ? t('更新于 {time}', { time: fmtDateTime(info.updatedAt) }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+function channelSiblingBadge(info) {
+  if (!info) return ''
+  return `<span class="badge possible" title="${esc(channelSiblingTip(info))}">${esc(t('可能不可用'))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>`
+}
+function channelSiblingDetailHtml(info) {
+  if (!info) return ''
+  const avail = channelAvailabilityOf(info)
+  return `<div class="detail-title">${esc(t('渠道提示（同分组主模型）'))}</div>
+    <div class="detail-line">主模型 <b class="mono">${esc(info.model || '—')}</b> 在渠道状态里报错；此模型未单独探测，<b>可能不可用</b>（仅提示，不阻断准入）</div>
+    ${
+      info.channelName || info.group
+        ? `<div class="detail-line dim">${[
+            info.channelName ? `${t('渠道')}：${info.channelName}` : '',
+            info.group ? `${t('渠道分组')}：${groupDisplay(info.providerId || '', info.group)}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}</div>`
+        : ''
+    }
+    ${avail.value === null ? '' : `<div class="detail-line dim">${esc(channelAvailabilityLabel(avail.window))}：${esc(channelPct(avail.value))}</div>`}
+    ${info.updatedAt ? `<div class="detail-line dim">${esc(t('更新于 {time}', { time: fmtDateTime(info.updatedAt) }))}</div>` : ''}`
+}
 /** 渠道接口给的是百分数（97.81），个别站给 0-1；两种都归一成带 % 的文本 */
 function channelPct(value) {
   if (value === null || value === undefined) return '—'
@@ -10687,31 +11037,78 @@ function channelPct(value) {
   if (!Number.isFinite(n)) return '—'
   return `${(n <= 1 ? n * 100 : n).toFixed(1)}%`
 }
+/** 可用率统一口径：优先站点时间线现算的近 1 小时可用率，没有时间线才退回 7 天值。 */
+function channelAvailabilityOf(item) {
+  const oneHour = item?.availability1h
+  if (oneHour !== null && oneHour !== undefined && Number.isFinite(Number(oneHour))) {
+    return { value: Number(oneHour), window: '1h' }
+  }
+  const sevenDay = item?.availability
+  if (sevenDay !== null && sevenDay !== undefined && Number.isFinite(Number(sevenDay))) {
+    return { value: Number(sevenDay), window: '7d' }
+  }
+  return { value: null, window: null }
+}
+function channelAvailabilityLabel(win) {
+  return win === '7d' ? t('可用率 · 7 天') : t('可用率 · 1 小时')
+}
 function channelDisplayName(name) {
   return String(name || '').replace(/^【[0-9]+(?:\.[0-9]+)?】/, '')
 }
 
-async function loadChannels({ force = false } = {}) {
+/** 正在输入/展开下拉时先不重绘渠道页，免得自动刷新把光标和下拉打断。 */
+function channelsViewEditing() {
+  const view = $('#view-channels')
+  const el = document.activeElement
+  return Boolean(view && el && view.contains(el) && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName))
+}
+
+async function loadChannels({ force = false, silent = false } = {}) {
   if (channelsLoading) return
   channelsLoading = true
-  renderChannels()
+  channelsRefreshing = true
+  if (!silent || !channelsData) renderChannels()
   try {
-    const res = await api('GET', `/api/channels/status?days=${channelsDays}`)
+    // 手动刷新 / 切换范围带 refresh=1 让服务端绕过节流缓存；自动轮询拿内存快照，
+    // 服务端会在后台补新值，下一次轮询自然看到最新状态
+    const res = await api('GET', `/api/channels/status?days=${channelsDays}${force ? '&refresh=1' : ''}`)
     channelsData = res
     channelsError = ''
+    channelsFetchedAt = Date.now()
   } catch (error) {
-    channelsData = null
-    channelsError = error.message || String(error)
+    if (!channelsData) channelsError = error.message || String(error)
+    else if (!silent) toast(error.message || String(error), true)
   } finally {
     channelsLoading = false
-    renderChannels()
-    translateDom($('#view-channels') || document.body)
+    channelsRefreshing = false
+    if (silent && channelsViewEditing()) {
+      channelsPendingStale = true
+    } else {
+      channelsPendingStale = false
+      renderChannels()
+      translateDom($('#view-channels') || document.body)
+    }
   }
 }
 
+/** 渠道状态页每 15 秒自动拉一次；切到别的页或页面隐藏时跳过。 */
+function scheduleChannelsAutoRefresh() {
+  if (channelsAutoTimer) return
+  channelsAutoTimer = setInterval(() => {
+    if (activeTab !== 'channels' || document.hidden || channelsLoading) return
+    if (channelsPendingStale && !channelsViewEditing()) {
+      channelsPendingStale = false
+      renderChannels()
+      translateDom($('#view-channels') || document.body)
+    }
+    if (channelsData && Date.now() - channelsFetchedAt < 10_000) return
+    void loadChannels({ silent: true })
+  }, 15_000)
+}
+
 // 智能决策页要用渠道状态补「未实测模型」的指标，但 /api/state 自己不打站点。
-// 进决策页时后台拉一次渠道状态（服务端 30 秒缓存）填充后端内存，再刷一次 state
-// 就能在表格里看到渠道状态/历史平均这两层兜底。失败静默，不影响决策本身。
+// daemon 后台每 30 秒刷新渠道状态，这里进页再 warm 一次（共用服务端缓存/内存表），
+// 再刷一次 state 就能在表格里看到渠道状态/历史平均这两层兜底。失败静默，不影响决策本身。
 // 探针页的无探针显示兜底走同一条 warm 路径，别各写一份抓取逻辑。
 let decisionChannelFetchAt = 0
 let decisionChannelFetching = false
@@ -10742,8 +11139,8 @@ function renderChannels() {
     .map((p) => ({
       ...p,
       items: (p.items || []).filter((item) => {
-        const availability = Number(item.availability)
-        const low = Number.isFinite(availability) && availability < 95
+        const availability = channelAvailabilityOf(item).value
+        const low = availability !== null && availability < 95
         if (channelsAvailabilityFilter === 'low' && !low) return false
         if (channelsAvailabilityFilter === 'ok' && low) return false
         if (!q) return true
@@ -10754,9 +11151,10 @@ function renderChannels() {
       }),
     }))
   const allItems = filtered.flatMap((p) => p.items)
-  const lowCount = allItems.filter(
-    (item) => Number.isFinite(Number(item.availability)) && Number(item.availability) < 95,
-  ).length
+  const lowCount = allItems.filter((item) => {
+    const availability = channelAvailabilityOf(item).value
+    return availability !== null && availability < 95
+  }).length
   const healthy = allItems.filter((item) => channelStatusOf(item.status).cls === 'ok').length
   const bad = allItems.filter((item) => channelStatusOf(item.status).cls === 'danger').length
   const updated = data?.at ? fmtDateTime(data.at) : ''
@@ -10779,7 +11177,7 @@ function renderChannels() {
           <input id="ch-search" class="search" type="search" placeholder="${t('搜分组 / 渠道 / 模型…')}" value="${esc(channelsQuery)}" />
         </label>
         <label class="gwf-field"><span>${t('可用率')}</span>
-          <select id="ch-availability-filter" title="${esc(t('低于 95% 算低可用率；只筛渠道状态列表，不改网关派活'))}">
+          <select id="ch-availability-filter" title="${esc(t('低于 95% 算低可用率（按近 1 小时）；只筛渠道状态列表，不改网关派活'))}">
             <option value="all" ${channelsAvailabilityFilter === 'all' ? 'selected' : ''}>${t('全部')}</option>
             <option value="low" ${channelsAvailabilityFilter === 'low' ? 'selected' : ''}>${t('低于 95%')}</option>
             <option value="ok" ${channelsAvailabilityFilter === 'ok' ? 'selected' : ''}>${t('95% 以上')}</option>
@@ -10787,7 +11185,7 @@ function renderChannels() {
         </label>
         <span class="grow"></span>
         <div class="ch-toolbar-actions">
-          <span class="hint">${t('{ok} 正常 · {bad} 错误 · {low} 低可用率 · 共 {n} 条', { ok: healthy, bad, low: lowCount, n: allItems.length })}${updated ? ` · ${t('更新于 {time}', { time: updated })}` : ''}</span>
+          <span class="hint">${t('{ok} 正常 · {bad} 错误 · {low} 低可用率 · 共 {n} 条', { ok: healthy, bad, low: lowCount, n: allItems.length })}${updated ? ` · ${t('更新于 {time}', { time: updated })}` : ''}${channelsRefreshing ? ` · ${t('正在刷新…')}` : ''} · ${t('每 30 秒自动更新')}</span>
           <button class="ghost tiny with-icon" data-act="channels-refresh">${icon('refresh')}${t('刷新')}</button>
         </div>
       </div>
@@ -10797,13 +11195,19 @@ function renderChannels() {
     if (channelsLoading && !data) return `<div class="empty"><h3>${t('正在读取各站渠道状态…')}</h3><p>${t('需要站点后台令牌；第一次打开会逐站拉一次。')}</p></div>`
     if (channelsError) return `<div class="empty"><h3>${t('读取失败')}</h3><p>${esc(channelsError)}</p><button class="primary" data-act="channels-refresh">${t('重试')}</button></div>`
     if (!data) return ''
-    if (!filtered.some((p) => p.items.length || p.error)) return `<div class="empty"><h3>${t('没有匹配的渠道')}</h3></div>`
+    if (!filtered.some((p) => p.items.length || p.error || p.pending)) return `<div class="empty"><h3>${t('没有匹配的渠道')}</h3></div>`
     return filtered
       .map((p) => {
         if (!p.ok) {
           return `<div class="card ch-site-block">
             <div class="card-head"><h3>${esc(p.providerName)}</h3><span class="badge warn">${p.unavailable ? t('不支持') : t('读取失败')}</span></div>
             <p class="hint" style="margin:0">${esc(p.error || '')}</p>
+          </div>`
+        }
+        if (p.pending) {
+          return `<div class="card ch-site-block">
+            <div class="card-head"><h3>${esc(p.providerName)}</h3><span class="badge">${t('读取中…')}</span></div>
+            <p class="hint" style="margin:0">${esc(t('站点响应较慢，后台仍在拉取，稍后自动刷新'))}</p>
           </div>`
         }
         const cards = p.items
@@ -10817,6 +11221,11 @@ function renderChannels() {
               })
               .join('')
             const showRate = Number.isFinite(Number(item.rate)) && Number(item.rate) > 0
+            const availInfo = channelAvailabilityOf(item)
+            const availLabel = channelAvailabilityLabel(availInfo.window)
+            const availTip = availInfo.window === '1h'
+              ? t('近 60 次探测（约 1 小时）的可用率')
+              : t('站点监控没有给出时间线，退回 7 天可用率')
             const metricTime = item.metricUpdatedAt || item.updatedAt || null
             const hasFirstToken = item.firstTokenMs !== null && item.firstTokenMs !== undefined && Number.isFinite(Number(item.firstTokenMs))
             const firstTokenLabel = item.firstTokenLabel || t('首字延迟')
@@ -10864,7 +11273,7 @@ function renderChannels() {
               <div class="ch-model mono">${esc(item.provider || '—')} · ${esc(item.primaryModel || '—')}${(item.extraModels || []).length ? ` <span class="badge">+${item.extraModels.length}</span>` : ''}</div>
               <div class="ch-stats">
                 <div title="${esc(hasFirstToken ? firstTokenTip : t('站点没有给出首字延迟，退回基础探测延迟'))}"><span>${esc(hasFirstToken ? firstTokenLabel : t('对话延迟'))}</span><b>${hasFirstToken ? esc(firstTokenText) : esc(fallbackLatencyText)}</b></div>
-                <div><span>${t('可用率 · 7 天')}</span><b>${channelPct(item.availability)}</b></div>
+                <div title="${esc(availTip)}"><span>${esc(availLabel)}</span><b>${availInfo.value === null ? '—' : channelPct(availInfo.value)}</b></div>
                 <div title="${esc(outputTip)}"><span>${t('平均输出')}</span><b>${item.outputTps === null || item.outputTps === undefined ? '—' : `${Number(item.outputTps).toFixed(1)} <small>Token/s</small>`}</b></div>
                 <div title="${esc(cacheTip)}"><span>${t('缓存命中率')}</span><b>${channelPct(item.cacheHitRate)}</b></div>
               </div>
@@ -13280,7 +13689,13 @@ function setTab(name) {
     }
   }
   if (name === 'channels') {
-    if (!channelsData && !channelsLoading) void loadChannels()
+    scheduleChannelsAutoRefresh()
+    if (!channelsData) {
+      if (!channelsLoading) void loadChannels()
+    } else if (!channelsLoading && Date.now() - channelsFetchedAt > 10_000) {
+      // 已有上一轮数据先画出来，再静默拉一次最新；不把整页换成「正在读取」
+      void loadChannels({ silent: true })
+    }
     renderChannels()
     translateDom($('#view-channels') || document.body)
   }
