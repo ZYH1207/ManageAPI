@@ -2389,8 +2389,10 @@ route('POST', /^\/api\/providers\/([\w-]+)\/login$/, async (ctx) => {
       confirmUnknown: confirmUnknown === true,
     })
     invalidatePricing(ctx.params[0])
-    // 令牌刚恢复可用：顺手跑一轮该站采集（余额 / 公告 / 分组倍率），
-    // 不用等 30 分钟调度——用户看到登录成功时，数据也应该跟着回来
+    // 登录成功立刻读一次余额并等它写库：返回的 state 直接带新余额，
+    // 页面一关框就是新数字，不用等后台采集或手动刷新
+    await awaitLoginBalance(ctx.params[0])
+    // 令牌刚恢复可用：其余采集（公告 / 分组倍率 / 账单）与续期链继续在后台跑
     collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
     // 手动登录过一次之后要按「现在到底能不能自己续下去」重新判档，而不是沿用旧结论
     renewAndProbe(ctx.params[0])
@@ -2463,9 +2465,12 @@ route('DELETE', /^\/api\/providers\/([\w-]+)\/browser-profile$/, async (ctx) => 
  */
 const browserLoginJobs = new Map()
 
-/** 捕获成功后顺手同步余额/分组（用户实测「登录完显示余额未同步」） */
+/** 捕获成功后先把余额刷出来（页面轮询马上看到），其余采集随后在后台跑 */
 function capturedHook(providerId) {
-  return () => collectProviderSnapshots({ providerId }).catch(() => {})
+  return async () => {
+    await awaitLoginBalance(providerId)
+    collectProviderSnapshots({ providerId }).catch(() => {})
+  }
 }
 
 /** 起一轮后台登录，结果写回登记表；同一站并发由 runBrowserLogin / 调用方拦。 */
@@ -2621,6 +2626,8 @@ route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
     throw new HttpError(400, error.message)
   }
   invalidatePricing(ctx.params[0])
+  // 导入会话同样立刻把余额刷出来，页面不用再手动同步
+  await awaitLoginBalance(ctx.params[0])
   collectProviderSnapshots({ providerId: ctx.params[0] }).catch(() => {})
   renewAndProbe(ctx.params[0])
   // 导入会话后：异步识别验证码类型（只填空，不覆盖用户标注）
@@ -4145,6 +4152,28 @@ async function readBalanceFor(providerId) {
     await persistBalance(provider.id, result)
   }
   return result
+}
+
+/** 登录成功后最多等这么久把余额读回来；超时也不影响登录，后台采集会继续补 */
+const LOGIN_BALANCE_WAIT_MS = 5000
+
+/**
+ * 登录/导入会话成功后立刻把余额读回并写库：页面拿到返回的 state 时卡片就是新余额。
+ * 慢站最多等 LOGIN_BALANCE_WAIT_MS，等不到交给后台采集；读不到不影响登录本身。
+ */
+async function awaitLoginBalance(providerId) {
+  let timer = null
+  try {
+    await Promise.race([
+      readBalanceFor(providerId).catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, LOGIN_BALANCE_WAIT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 route('POST', /^\/api\/providers\/([\w-]+)\/balance$/, async (ctx) => {
