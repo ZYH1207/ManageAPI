@@ -84,6 +84,43 @@ export function localNetworkOutageOf({ failed = [], recent = [], now = Date.now(
   })
 }
 
+/** 每个站点最多同时探测几条供给。站点是限流的最小单位，跨站互不影响。 */
+export const PROBE_PER_PROVIDER_CONCURRENCY = 4
+
+/**
+ * 按站点分池执行：同一个 providerId 的供给最多 concurrency 条同时跑，
+ * 不同站之间完全并行（没有全局上限）。
+ *
+ * 抽成纯调度函数，便于单测直接验证「同站限 4、跨站不排队」。
+ *
+ * @param {Array<{providerId?:string}>} targets
+ * @param {number} concurrency
+ * @param {(index:number)=>Promise<void>} task
+ */
+export async function runPerProvider(targets, concurrency, task) {
+  const pools = new Map()
+  for (let index = 0; index < targets.length; index += 1) {
+    const key = targets[index].providerId || `offer:${index}`
+    if (!pools.has(key)) pools.set(key, [])
+    pools.get(key).push(index)
+  }
+  await Promise.all(
+    [...pools.values()].map(async (indexes) => {
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < indexes.length) {
+          const index = indexes[cursor]
+          cursor += 1
+          await task(index)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, indexes.length) }, () => worker()),
+      )
+    }),
+  )
+}
+
 /**
  * @param {{providerId?:string, offerId?:string, offerIds?:string[], limit?:number, lite?:boolean, cache?:'always'|'auto', onProgress?:Function}} options
  *   lite —— 调用方期望的轻量形态（自动路由轮巡用）；cache:'auto' 时若赶上
@@ -179,12 +216,12 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
     }
   }
 
-  // 4 路并发：一轮 10 个目标串行跑满 45 秒超时时要 7 分钟以上，
-  // 站点会在这期间持续处于「探针过期」而掉出路由池。写盘仍由 mutate 串行，
-  // 并发只影响网络等待，不影响数据一致性
-  const CONCURRENCY = 4
+  // 并发口径：**每个站点 4 路，不设全局上限**。
+  // 站点是限流的最小单位——同一个站的多条供给共享账号和 IP 配额，单站开太大
+  // 只会互相打出 429；而站与站之间没有共享配额，就没必要让它们排队。
+  // 以前是全局 4 路：站多的时候要一波波等，站少的时候 4 路又空着。
+  // 现在按 providerId 分池，每个池最多 4 条同时跑，不同站互不等待。
   const results = new Array(targets.length)
-  let cursor = 0
 
   // 探针花费记账：只按**这一轮自己发的请求**的 usage × 该供给自己的价格算，
   // 口径和概览图的花费同一套（monitor.usageRowCost）。绝不拿站点账单差额
@@ -213,65 +250,62 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       priced,
     }).catch(() => {})
   }
-  const worker = async () => {
-    while (cursor < targets.length) {
-      const index = cursor
-      cursor += 1
-      const offer = targets[index]
-      emit({ ...stage(index), stage: 'start', message: '开始探测' })
-      const provider = db.providers.find((p) => p.id === offer.providerId)
-      if (!provider) {
-        // 每条提前退出的路径都必须发一条 done 阶段：否则前端这一行会一直停在「连接站点 / 检查 Key」
-        emit({ ...stage(index), stage: 'done', ok: false, message: '站点不存在' })
-        continue
-      }
-      const credential = credentialFor(offer)
-      const apiKey = await inv.revealSecret(credential.id)
-      if (!apiKey) {
-        results[index] = { offerId: offer.id, providerId: offer.providerId, ok: false, error: 'Key 解密失败' }
-        emit({ ...stage(index), stage: 'done', ok: false, message: 'Key 解密失败' })
-        continue
-      }
-      // L1/L2 预检（零 token）：DNS/TCP/TLS + /models。连不上或 Key 失效就不发
-      // 对话请求——那种站既拿不到结论，又要占满 45 秒并发槽（codexpert 站实测
-      // 一轮被拖七分钟）。预检通过才进 L3（真花钱的对话探测）
-      emit({ ...stage(index), stage: 'preflight', message: '连接站点 / 检查 Key' })
-      const pre = await preflight({ baseUrl: provider.baseUrl, apiKey })
-      if (!pre.ok) {
-        results[index] = {
-          offerId: offer.id,
-          providerId: offer.providerId,
-          ok: false,
-          error: `预检未过（${pre.layer}）：${pre.error}`,
-          preflight: { layer: pre.layer, ms: pre.ms, modelCount: pre.modelCount },
-          // 被打断在预检层 = 这次**没测到可用性**（生成层根本没跑）。
-          // 记下来，score.js 才不会把「连不上」当成「站点不可用」算进分母。
-          preflightLayer: pre.layer || 'unknown',
-          spend: null,
-        }
-        // 预检失败提前退出也要把这一行收尾（之前漏了：界面一直停在「连接站点 / 检查 Key」，
-        // 直到整轮探测结束 3 秒后直接消失，用户以为卡住了）
-        emit({ ...stage(index), stage: 'done', ok: false, message: `预检未过（${pre.layer}）：${pre.error}` })
-        continue
-      }
-      const shape = shapeByOffer.get(offer.id) || { lite, withCache: true }
-      emit({ ...stage(index), stage: 'requests', message: lite ? '发 2 个请求：指纹/计费、截断' : '发 4 个请求：指纹/计费、截断、缓存×2' })
-      const record = await probeModel({
-        baseUrl: provider.baseUrl,
-        apiKey,
-        model: offer.upstreamName,
-        timeoutMs: db.settings.probeTimeoutMs || 45000,
-        ...shape,
-      })
-      record.preflight = { layer: null, ms: pre.ms, modelCount: pre.modelCount }
-      // 先只收集结果，落盘在批量网络异常判断之后（见下）
-      results[index] = { offerId: offer.id, providerId: offer.providerId, ...record }
-      emit({ ...stage(index), stage: 'done', ok: Boolean(record.ok), message: record.ok ? '探测完成' : (record.error || '探测失败') })
+  const probeOffer = async (index) => {
+    const offer = targets[index]
+    emit({ ...stage(index), stage: 'start', message: '开始探测' })
+    const provider = db.providers.find((p) => p.id === offer.providerId)
+    if (!provider) {
+      // 每条提前退出的路径都必须发一条 done 阶段：否则前端这一行会一直停在「连接站点 / 检查 Key」
+      emit({ ...stage(index), stage: 'done', ok: false, message: '站点不存在' })
+      return
     }
+    const credential = credentialFor(offer)
+    const apiKey = await inv.revealSecret(credential.id)
+    if (!apiKey) {
+      results[index] = { offerId: offer.id, providerId: offer.providerId, ok: false, error: 'Key 解密失败' }
+      emit({ ...stage(index), stage: 'done', ok: false, message: 'Key 解密失败' })
+      return
+    }
+    // L1/L2 预检（零 token）：DNS/TCP/TLS + /models。连不上或 Key 失效就不发
+    // 对话请求——那种站既拿不到结论，又要占满 45 秒并发槽（codexpert 站实测
+    // 一轮被拖七分钟）。预检通过才进 L3（真花钱的对话探测）
+    emit({ ...stage(index), stage: 'preflight', message: '连接站点 / 检查 Key' })
+    const pre = await preflight({ baseUrl: provider.baseUrl, apiKey })
+    if (!pre.ok) {
+      results[index] = {
+        offerId: offer.id,
+        providerId: offer.providerId,
+        ok: false,
+        error: `预检未过（${pre.layer}）：${pre.error}`,
+        preflight: { layer: pre.layer, ms: pre.ms, modelCount: pre.modelCount },
+        // 被打断在预检层 = 这次**没测到可用性**（生成层根本没跑）。
+        // 记下来，score.js 才不会把「连不上」当成「站点不可用」算进分母。
+        preflightLayer: pre.layer || 'unknown',
+        spend: null,
+      }
+      // 预检失败提前退出也要把这一行收尾（之前漏了：界面一直停在「连接站点 / 检查 Key」，
+      // 直到整轮探测结束 3 秒后直接消失，用户以为卡住了）
+      emit({ ...stage(index), stage: 'done', ok: false, message: `预检未过（${pre.layer}）：${pre.error}` })
+      return
+    }
+    const shape = shapeByOffer.get(offer.id) || { lite, withCache: true }
+    emit({ ...stage(index), stage: 'requests', message: lite ? '发 2 个请求：指纹/计费、截断' : '发 4 个请求：指纹/计费、截断、缓存×2' })
+    const record = await probeModel({
+      baseUrl: provider.baseUrl,
+      apiKey,
+      model: offer.upstreamName,
+      timeoutMs: db.settings.probeTimeoutMs || 45000,
+      ...shape,
+    })
+    record.preflight = { layer: null, ms: pre.ms, modelCount: pre.modelCount }
+    // 先只收集结果，落盘在批量网络异常判断之后（见下）
+    results[index] = { offerId: offer.id, providerId: offer.providerId, ...record }
+    emit({ ...stage(index), stage: 'done', ok: Boolean(record.ok), message: record.ok ? '探测完成' : (record.error || '探测失败') })
   }
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()),
-  )
+
+  // 按站点分池：每条队伍只跑自己站的供给，池内最多 4 条。
+  // 这里不再有全局 cursor——不同站同时开始、同时探测。
+  await runPerProvider(targets, PROBE_PER_PROVIDER_CONCURRENCY, probeOffer)
 
   // ---- 批量网络异常防护：本机断网/代理挂了时，一轮探测会「所有站一起失败」。
   // 那不是站点的问题，写进评分会让几十条供给同时变红（真实踩过：代理断线
