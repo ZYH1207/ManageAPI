@@ -2589,7 +2589,7 @@ Object.assign(EN, {
   '对话延迟': 'Chat latency',
   '旧探针': 'Stale probe',
   '最近 {n} 小时前': '{n} hours ago',
-  '超过 5 分钟': 'older than 5 minutes',
+  '超过 1 小时': 'older than 1 hour',
   '探针/流量': 'Probe/traffic',
   '探针 + 真实流量的可用率': 'Availability from probes + real traffic',
   '渠道状态更新于 {time}': 'Channel status updated at {time}',

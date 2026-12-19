@@ -414,9 +414,9 @@ try {
     '渠道状态自动更新、渠道分组与探测模型文案有中英词典')
   ok(app.includes('availability1h') && app.includes('可用率 · 1 小时') && app.includes('channelAvailabilityOf'),
     '渠道状态页与徽章优先显示近 1 小时可用率')
-  ok(app.includes('PROBE_RECENT_MS = 5 * 60 * 1000') && app.includes('function probeRowMetrics')
-    && app.includes('channelProbeDetailHtml'),
-    '探针页接入渠道优先指标与近 5 分钟探针窗口')
+  ok(app.includes('PROBE_RECENT_MS = 60 * 60 * 1000') && app.includes('function probeIsFresh')
+    && app.includes('function probeRowMetrics') && app.includes('channelProbeDetailHtml'),
+    '探针页接入渠道优先指标与 1 小时探针窗口')
   const probeFn = app.slice(app.indexOf('function probeRowMetrics'), app.indexOf('function channelProbeDetailHtml'))
   ok(probeFn.indexOf('if (realTtft !== null)') > -1
     && probeFn.indexOf('if (realTtft !== null)') < probeFn.indexOf('if (probeTtft !== null)')
@@ -435,14 +435,16 @@ try {
   ok(routerSource.includes('channelSiblingStatus: score?.channelSiblingStatus') && serverSource.includes("channelSiblingStatus = {"),
     '评分/决策候选传递同组提示字段，不参与 admission')
   ok(i18n.includes("'渠道不可用'"), '渠道不可用标签有中英词典')
-  ok(cssSource.includes('--ok-bg') && cssSource.includes('--warn-bg') && cssSource.includes('--possible-bg')
-    && cssSource.includes('--danger-bg') && cssSource.includes('.badge.possible') && cssSource.includes('.ch-status.ok'),
-    '状态徽章四级色阶（绿/黄/橙/红）有独立配色与描边')
-  ok(cssSource.includes('.probe-table td:nth-child(2) .badge.ok::before')
-    && cssSource.includes('.dec-table td[data-col="status"] .badge.possible::before'),
-    '探针页与决策页状态列徽章前置色点，状态一眼可辨')
-  ok(app.includes("slow: { label: '慢速', cls: 'possible' }") && app.includes('class="badge possible"'),
-    '慢速与可能不可用使用橙色档，与黄色降级、红色不可用区分')
+  ok(cssSource.includes('.badge.ok { background: var(--accent-soft); color: var(--accent); }')
+    && cssSource.includes('.badge.warn { background: var(--warn-soft); color: var(--warn); }')
+    && cssSource.includes('.badge.danger { background: var(--danger-soft); color: var(--danger); }')
+    && cssSource.includes('.badge.possible') && cssSource.includes('.ch-status.ok'),
+    '状态徽章恢复 dd0efa5 之前的浅底配色（无描边），可能不可用保留橙色档')
+  ok(!cssSource.includes('.probe-table td:nth-child(2) .badge.ok::before')
+    && !cssSource.includes('.dec-table td[data-col="status"] .badge.possible::before'),
+    '状态列不再加前置色点（按钮式观感已还原）')
+  ok(app.includes("slow: { label: '慢速', cls: 'danger' }") && app.includes('class="badge possible"'),
+    '慢速恢复红色档，可能不可用仍是橙色档')
   ok(i18n.includes("'可用率 · 1 小时'") && serverSource.includes('channelTimelineStats'),
     '近 1 小时可用率计算与文案已接入')
   ok(app.includes('metricSourceLabel') && app.includes('ensureDecisionChannelMetrics'),
