@@ -47,11 +47,16 @@ const upstream = createServer(async (req, res) => {
     body = {}
   }
   const prompt = body.messages?.[0]?.content || ''
-  const answer = prompt.includes('1 to 120')
-    ? Array.from({ length: 120 }, (_, i) => i + 1).join(',')
-    : prompt.includes('7Q2K')
-      ? '{"fp":"7Q2K","calc":391}'
-      : 'ok'
+  const fpMatch = prompt.match(/fp["']?\s*[:=]\s*["']?([A-Z0-9]{4})/)
+  let answer = 'ok'
+  if (prompt.includes('1 to 120')) {
+    answer = Array.from({ length: 120 }, (_, i) => i + 1).join(',')
+  } else if (fpMatch) {
+    const calcMatch = prompt.match(/calc["']?\s*[:=]\s*["']?(\d+)\+(\d+)/)
+    const out = { fp: fpMatch[1] }
+    if (calcMatch) out.calc = Number(calcMatch[1]) + Number(calcMatch[2])
+    answer = JSON.stringify(out)
+  }
   const usage = {
     prompt_tokens: PROMPT_TOKENS,
     completion_tokens: COMPLETION_TOKENS,

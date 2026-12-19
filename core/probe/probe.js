@@ -11,12 +11,53 @@
 
 import { estimateTokens } from '../fault/quality-signals.js'
 
-const FINGERPRINT_PROMPT =
-  'Reply with exactly this JSON and nothing else, no markdown code fence, no explanation:\n' +
-  '{"fp":"7Q2K","calc":391}'
-
 const TRUNCATION_PROMPT =
   'Count from 1 to 120. Output only the numbers separated by commas, nothing else.'
+
+/** 指纹码用的字符集：去掉了 0/O、1/I 这类容易读错的。 */
+const FP_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+const REVERSE_WORDS = ['kite', 'lamp', 'moss', 'fern', 'reef', 'dune', 'haze', 'pine', 'wave', 'cove']
+
+const randInt = (min, max, rng) => min + Math.floor(rng() * (max - min + 1))
+
+/**
+ * 生成这一次的探测题。
+ *
+ * 为什么不再用固定提示词：固定提示词和固定答案都写在开源代码里，站点只要认出
+ * 这句话就能直接回一个「正确答案」，真实流量照样换成便宜模型。现在每次随机
+ * 生成指纹码和算式，答案必须现算；全量模式再加 3 道有唯一答案的短题，
+ * 用来抓「同一个模型被量化/阉割」这种指纹测不出来的退化。
+ *
+ * @param {{withReasoning?:boolean, rng?:()=>number}} [options]
+ * @returns {{prompt:string, answers:object, withReasoning:boolean}}
+ */
+export function buildProbeTask({ withReasoning = false, rng = Math.random } = {}) {
+  const code = Array.from({ length: 4 }, () => FP_CHARS[Math.floor(rng() * FP_CHARS.length)]).join('')
+  const a = randInt(137, 983, rng)
+  const b = randInt(113, 877, rng)
+  const c = randInt(11, 29, rng)
+  const d = randInt(7, 19, rng)
+  let e = randInt(10, 99, rng)
+  let f = randInt(10, 99, rng)
+  let g = randInt(10, 99, rng)
+  while (f === e) f = randInt(10, 99, rng)
+  while (g === e || g === f) g = randInt(10, 99, rng)
+  const word = REVERSE_WORDS[Math.floor(rng() * REVERSE_WORDS.length)]
+  const answers = {
+    fp: code,
+    calc: a + b,
+    q1: c * d,
+    q2: Math.max(e, f, g),
+    q3: word.split('').reverse().join(''),
+  }
+  const prompt = withReasoning
+    ? 'Reply with exactly one JSON object and nothing else, no markdown code fence, no explanation. Compute every value yourself.\n' +
+      `Input: fp=${code}; calc=${a}+${b}; q1=${c}*${d}; q2=max(${e}, ${f}, ${g}); q3=reverse("${word}").\n` +
+      'Output exactly this shape: {"fp":"<code>","calc":<sum>,"q1":<product>,"q2":<largest>,"q3":"<reversed>"}'
+    : 'Reply with exactly this JSON and nothing else, no markdown code fence, no explanation:\n' +
+      `{"fp":"${code}","calc":${a}+${b}}`
+  return { prompt, answers, withReasoning }
+}
 
 /**
  * 缓存检测用的长前缀。多数上游的 prompt cache 有最小长度门槛（常见 1024 token），
@@ -25,9 +66,7 @@ const TRUNCATION_PROMPT =
 const CACHE_FILLER = 'The quick brown fox jumps over the lazy dog. '.repeat(120)
 const CACHE_PROMPT = `${CACHE_FILLER}\n\nReply with the single word: OK`
 
-const FINGERPRINT_EXPECT = { fp: '7Q2K', calc: 391 }
-
-/** 指纹请求的提示词大约 45 token，超过这个倍数就可疑。 */
+/** 指纹请求的提示词至少按 45 token 估，超过这个倍数的上报就可疑。 */
 const BILLING_TOLERANCE = 3
 const BILLING_EXPECTED_PROMPT_TOKENS = 45
 
@@ -101,6 +140,7 @@ async function chatOnce({ baseUrl, apiKey, model, prompt, maxTokens = 300, timeo
       const choice = payload?.choices?.[0]
       return {
         text: choice?.message?.content || '',
+        reasoning: choice?.message?.reasoning_content || choice?.message?.reasoning || '',
         usage: payload?.usage || null,
         finishReason: choice?.finish_reason || null,
         ttftMs: null,
@@ -110,16 +150,20 @@ async function chatOnce({ baseUrl, apiKey, model, prompt, maxTokens = 300, timeo
     }
 
     let text = ''
+    let reasoning = ''
     let usage = null
     let finishReason = null
     const { firstEventAt } = await readSse(response, (event) => {
       const choice = event?.choices?.[0]
       if (choice?.delta?.content) text += choice.delta.content
+      if (choice?.delta?.reasoning_content) reasoning += choice.delta.reasoning_content
+      else if (choice?.delta?.reasoning) reasoning += choice.delta.reasoning
       if (choice?.finish_reason) finishReason = choice.finish_reason
       if (event?.usage) usage = event.usage
     })
     return {
       text,
+      reasoning,
       usage,
       finishReason,
       ttftMs: firstEventAt === null ? null : firstEventAt - started,
@@ -230,6 +274,11 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
     ttftMs: null,
     fingerprintOk: null,
     fingerprintRaw: null,
+    reasoningOk: null,
+    reasoningScore: null,
+    reasoningTotal: null,
+    reasoningDetail: null,
+    reasoningTokens: null,
     truncated: null,
     truncationDetail: null,
     billingInflated: null,
@@ -254,14 +303,17 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
     return response
   }
 
+  // 全量模式在指纹请求里顺带做 3 道随机短题；Lite 只保留指纹+计费，
+  // 不额外增加请求，也不把轻量轮巡变贵。
+  const task = buildProbeTask({ withReasoning: !lite })
   let first
   try {
     first = await chat({
       baseUrl,
       apiKey,
       model,
-      prompt: FINGERPRINT_PROMPT,
-      maxTokens: 200,
+      prompt: task.prompt,
+      maxTokens: task.withReasoning ? 1000 : 200,
       timeoutMs,
     })
   } catch (error) {
@@ -275,9 +327,15 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
   result.finishReason = first.finishReason
   // 本地估算的 prompt token：和下面上游报的 promptTokens 一起构成「计费核验」的
   // 对照组——站点虚报时两者会明显背离（这是唯一不依赖站点自报数字的证据）
-  result.requestTokens = estimateTokens(FINGERPRINT_PROMPT)
+  result.requestTokens = estimateTokens(task.prompt)
+  result.reasoningTokens =
+    Number(
+      first.usage?.completion_tokens_details?.reasoning_tokens ??
+        first.usage?.completion_tokens_details?.reasoning ??
+        0,
+    ) || null
 
-  // ---- 指纹：输出是否精确匹配
+  // ---- 指纹 + 推理：字段级判定，互不污染
   const cleaned = stripFence(first.text)
   let parsed = null
   try {
@@ -292,41 +350,97 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
       }
     }
   }
-  result.fingerprintOk =
-    Boolean(parsed) &&
-    String(parsed.fp ?? '') === FINGERPRINT_EXPECT.fp &&
-    Number(parsed.calc) === FINGERPRINT_EXPECT.calc
-  if (!result.fingerprintOk) result.fingerprintRaw = cleaned.slice(0, 200)
+  const numOf = (value) => {
+    const n = Number(String(value ?? '').replace(/[^\d.-]/g, ''))
+    return Number.isFinite(n) ? n : null
+  }
+  const strOf = (value) => String(value ?? '').trim().toLowerCase()
+  if (parsed && typeof parsed === 'object') {
+    result.fingerprintOk =
+      String(parsed.fp ?? '').trim().toUpperCase() === task.answers.fp &&
+      numOf(parsed.calc) === task.answers.calc
+  } else if (first.finishReason === 'length') {
+    // 输出预算被推理吃满、连 JSON 都没留下：这是「没测出来」，不是「掉包」。
+    // 以前这里直接判 false，推理型模型会被误标成「结果可疑」。
+    result.fingerprintOk = null
+  } else {
+    result.fingerprintOk = false
+  }
+  if (result.fingerprintOk === false) result.fingerprintRaw = cleaned.slice(0, 200)
+
+  if (task.withReasoning) {
+    result.reasoningTotal = 3
+    if (parsed && typeof parsed === 'object') {
+      const checks = [
+        ['q1', numOf(parsed.q1) === task.answers.q1],
+        ['q2', numOf(parsed.q2) === task.answers.q2],
+        ['q3', strOf(parsed.q3) === strOf(task.answers.q3)],
+      ]
+      result.reasoningScore = checks.filter(([, pass]) => pass).length
+      result.reasoningOk = result.reasoningScore >= 2
+      result.reasoningDetail = checks.map(([key, pass]) => `${key}${pass ? '✓' : '✗'}`).join(' ')
+    } else if (first.finishReason !== 'length') {
+      result.reasoningScore = 0
+      result.reasoningOk = false
+      result.reasoningDetail = '没有返回可解析的 JSON'
+    } else {
+      result.reasoningDetail = `推理占满本轮预算（completion_tokens=${first.usage?.completion_tokens ?? '?'}），未测出`
+    }
+  }
 
   // ---- 虚报：usage 是否远大于实际请求规模
   const promptTokens = first.usage?.prompt_tokens ?? null
   result.promptTokens = promptTokens
   result.completionTokens = first.usage?.completion_tokens ?? null
   if (typeof promptTokens === 'number') {
-    result.billingInflated = promptTokens > BILLING_EXPECTED_PROMPT_TOKENS * BILLING_TOLERANCE
+    const baseline = Math.max(BILLING_EXPECTED_PROMPT_TOKENS, estimateTokens(task.prompt))
+    result.billingInflated = promptTokens > baseline * BILLING_TOLERANCE
   }
 
   // ---- 截断：要求数到 120，看是否被提前掐断
   try {
+    // 预算给到 3000：推理型模型会把大量 token 花在看不见的思考上，1500 经常
+    // 在数完 120 之前就耗尽，看起来像「被截断」，其实是我们自己的预算不够。
+    const TRUNCATION_MAX_TOKENS = 3000
     const second = await chat({
       baseUrl,
       apiKey,
       model,
       prompt: TRUNCATION_PROMPT,
-      maxTokens: 1500,
+      maxTokens: TRUNCATION_MAX_TOKENS,
       timeoutMs,
     })
     const numbers = (second.text.match(/\d+/g) || []).map(Number)
     const highest = numbers.length ? Math.max(...numbers) : 0
     const reportedTokens = second.usage?.completion_tokens ?? null
-    // 两种截断信号（与 README 的判定依据一致）：
+    const reasoningTokens =
+      Number(
+        second.usage?.completion_tokens_details?.reasoning_tokens ??
+          second.usage?.completion_tokens_details?.reasoning ??
+          0,
+      ) || 0
+    // 两种截断信号：
     // 1. 数字没数到 120——正常模型会数完，被砍就到不了
-    // 2. finish_reason=length 但吐出的 token 远低于请求的 1500——站偷偷压了 max_tokens。
-    //    （此前的 cutByLength 条件被 1 完全包含，是重复判断）
+    // 2. finish_reason=length 但吐出的 token 远低于请求的 3000——站偷偷压了 max_tokens
     const cutByQuota =
-      second.finishReason === 'length' && typeof reportedTokens === 'number' && reportedTokens < 1500 * 0.4
-    result.truncated = highest < 120 || cutByQuota
-    result.truncationDetail = `最高数字 ${highest}，finish_reason=${second.finishReason ?? '未知'}，completion_tokens=${reportedTokens ?? '未返回'}`
+      second.finishReason === 'length' &&
+      typeof reportedTokens === 'number' &&
+      reportedTokens < TRUNCATION_MAX_TOKENS * 0.4
+    // 思考吃满预算：输出长度已经顶到我们给的上限，且确实有推理内容。
+    // 这时 visible 部分没数完不能算站点的错——是我们没给够预算，记「未测出」。
+    const thinkingAteBudget =
+      second.finishReason === 'length' &&
+      typeof reportedTokens === 'number' &&
+      reportedTokens >= TRUNCATION_MAX_TOKENS * 0.95 &&
+      (reasoningTokens > 0 || String(second.reasoning || '').length > 0)
+    result.truncated = highest >= 120 ? false : thinkingAteBudget ? null : (highest < 120 || cutByQuota)
+    const notes = [highest >= 120 ? '' : thinkingAteBudget ? '推理占满预算，未测出截断' : '']
+      .filter(Boolean)
+      .join('；')
+    result.truncationDetail =
+      `最高数字 ${highest}，finish_reason=${second.finishReason ?? '未知'}，completion_tokens=${reportedTokens ?? '未返回'}` +
+      (reasoningTokens ? `，推理 token=${reasoningTokens}` : '') +
+      (notes ? `（${notes}）` : '')
   } catch (error) {
     result.truncationDetail = `截断检测失败：${error?.message || error}`
     result.truncated = null

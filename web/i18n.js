@@ -3008,3 +3008,13 @@ Object.assign(EN, {
   "同步余额中…": "Syncing balance…",
   "登录成功 · 识别为 {kind}（{via} 协议），令牌已自动获取并开始续期": "Logged in · detected {kind} ({via} protocol); token acquired and auto-renewal started"
 })
+
+Object.assign(EN, {
+  "可疑原因": "Suspicion reason",
+  "推理不达标": "Reasoning check failed",
+  "输出截断": "Output truncated",
+  "指纹不符": "Fingerprint mismatch",
+  "用量虚报": "Usage inflated",
+  "真实响应异常": "Bad real responses",
+  "推理测试不达标：随机短题答错 2 道以上，模型可能被降智/量化": "Reasoning check failed: 2+ randomized short questions were wrong — the model may be quantized or downgraded"
+})

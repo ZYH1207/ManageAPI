@@ -259,9 +259,11 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     const fpChecks = recent.filter((r) => has(r, 'fingerprintOk'))
     const trChecks = recent.filter((r) => has(r, 'truncated'))
     const blChecks = recent.filter((r) => has(r, 'billingInflated'))
+    const rsnChecks = recent.filter((r) => typeof r.reasoningScore === 'number')
     const fpPass = fpChecks.filter((r) => r.fingerprintOk).length
     const trPass = trChecks.filter((r) => r.truncated === false).length
     const blPass = blChecks.filter((r) => r.billingInflated === false).length
+    const rsnPass = rsnChecks.filter((r) => r.reasoningScore >= 2).length
 
     // ── 平滑通过率（2026-11-02 改：从「先验 1 次」改成「先验按权重给」）──────
     //
@@ -287,6 +289,7 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     const fingerprintRate = smooth(fpPass, fpChecks.length, 0.5)
     const truncationRate = smooth(trPass, trChecks.length, 1.5)
     const billingRate = smooth(blPass, blChecks.length, 2)
+    const reasoningRate = smooth(rsnPass, rsnChecks.length, 1.5)
 
     // 真实流量取窗口内的那一份。放在质量分之前算：质量分要用它的响应质量
     // （逐单累计的空回答/虚报比率），这是「除质量」能有分辨率的关键输入。
@@ -351,6 +354,9 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
     if (fpChecks.length > 0 && fpPass < fpChecks.length) integrityFaults.push('指纹不符')
     if (trChecks.length >= 2 && trPass / trChecks.length < THRESHOLDS.integrity) integrityFaults.push('输出截断')
     if (blChecks.length >= 2 && blPass / blChecks.length < THRESHOLDS.integrity) integrityFaults.push('用量虚报')
+    // 推理题单次答错可能是格式或采样偶然；和截断/虚报一样，至少 2 个样本、
+    // 且通过率不到一半才定性，避免把偶尔一次算错挂成「结果可疑」。
+    if (rsnChecks.length >= 2 && rsnPass / rsnChecks.length < 0.5) integrityFaults.push('推理不达标')
 
     // 可用率合并探针与真实流量：探针样本少，真实请求更能反映实际状况。
     // 流量只认窗口内的（1 小时），过期的失败不能一直压着站点。
@@ -672,6 +678,8 @@ export function scoreOffers(probes, traffic = {}, options = {}) {
       fingerprintRate,
       truncationRate,
       billingRate,
+      reasoningRate,
+      reasoningSamples: rsnChecks.length,
       integrity,
       // 具体是哪一项不合格（指纹不符 / 输出截断 / 用量虚报），界面直接展示
       integrityFaults,
