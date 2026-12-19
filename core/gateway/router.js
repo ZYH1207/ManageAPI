@@ -669,6 +669,9 @@ export function selectCandidates({
       effective: effectiveCost(price, quality),
       effectiveUsd: effectiveCost(priceUsd, quality),
       status: score?.status || 'unknown',
+      // 最近一次探针时间：决策页状态列按「1 小时内探过就以探针为准，否则以渠道状态为准」
+      // 互斥展示，必须带上它才能判断探针是否还在新鲜窗口内
+      lastProbeAt: score?.lastProbeAt || null,
       // 证据量与置信度：1 个样本的「健康」和 10 个样本的「健康」确定性差很多，
       // 界面必须能看出来，否则用户会以为 healthy 等于「已验证可靠」
       samples: (score?.samples || 0) + (score?.trafficSamples || 0),
@@ -851,6 +854,7 @@ export function explain(candidates) {
     // 真实口径才代表你的实际体感。两者混着看会得出相反的结论。
     speedBasis: c.realTtftMs != null ? 'real' : (c.ttftMs != null ? 'probe' : 'none'),
     status: c.status,
+    lastProbeAt: c.lastProbeAt || null,
     samples: c.samples,
     confidence: c.confidence,
     // 冷却中（额度不足/限流/模型不在分组）：决策页用它显示「额度不足 · 冷却中」，

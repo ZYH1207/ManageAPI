@@ -7524,7 +7524,7 @@ function blockedLabel(blocked, { pending = false } = {}) {
 // 判定不留第二份，否则两个页面迟早对不上。
 // 一条供给可能同时有好几条毛病（又慢又掉包），所以状态是一串标签，不是单选。
 const STATUS_TAG = {
-  slow: { label: '慢速', cls: 'possible' },
+  slow: { label: '慢速', cls: 'danger' },
   degraded: { label: '结果可疑', cls: 'warn' },
   unstable: { label: '不稳定', cls: 'danger' },
   'no-evidence': { label: '没有可信样本', cls: 'warn' },
@@ -7740,23 +7740,29 @@ function renderDecision() {
       // 评分过期：首字是旧证据，不作数——列里不给数字，给一个灰色「评分过期」，
       // 免得人拿一个过期值当现状（准入是放行的，真实调用本身就是刷新证据）
       const stale = candidate.status === 'stale'
-      // 渠道状态：只作显示，不改 candidate.tags / admission。渠道报错→不可用、降级→降级，
-      // 探针没有结论（unknown / inconclusive / stale）时用渠道状态顶替主状态并标出渠道分组。
+      // 渠道状态：只作显示，不改 candidate.tags / admission。状态来源互斥（2026-12-19）：
+      // 1 小时内探过 → 只认探针，渠道徽章不出现；1 小时内没探过 → 只认渠道状态。
       const channelStatus = candidate.channelStatus || null
       const channelSpec = channelStatus ? channelModelStatusOf(channelStatus.status) : null
-      const probeConcluded = ['healthy', 'degraded', 'unstable'].includes(candidate.status)
-      const channelAsPrimary = Boolean(channelSpec) && !probeConcluded
-      const channelAbnormal = Boolean(channelSpec && (channelSpec.cls === 'danger' || channelSpec.cls === 'warn'))
-      const channelBadgeHtml = channelSpec && (channelAsPrimary || channelAbnormal)
-        ? channelStatusBadge(channelStatus)
-        : ''
-      const siblingStatus = candidate.channelSiblingStatus || null
+      const probeFresh = probeIsFresh(candidate)
+      const channelAsPrimary = Boolean(channelSpec) && !probeFresh
+      const channelBadgeHtml = channelAsPrimary ? channelStatusBadge(channelStatus) : ''
+      const siblingStatus = probeFresh ? null : (candidate.channelSiblingStatus || null)
       const siblingBadgeHtml = channelSiblingBadge(siblingStatus)
-      const hasChannelBadge = Boolean(channelBadgeHtml)
+      const hasChannelBadge = Boolean(channelBadgeHtml || siblingBadgeHtml)
+      const channelOnly = !probeFresh && Boolean(channelSpec || siblingStatus)
+      // 探针侧的状态标签：渠道为主状态时不叠这些（互斥，不同时出现探针与渠道状态）
+      const PROBE_SIDE_TAGS = new Set([
+        'fallback', 'ok', 'unstable', 'degraded', 'no-evidence', 'slow',
+        'preflight-only', 'blocked', 'awaiting-recovery', 'half-open', 'inconclusive', 'unverified',
+      ])
       const tagsForBadges = (candidate.tags || []).filter((kind) => {
         // 渠道徽章已经带完整来源和悬浮说明，通用的准入失败标签不再重复画一遍
         if (hasChannelBadge && kind === 'channel-unavailable') return false
-        if (channelSpec && channelAsPrimary && (kind === 'fallback' || kind === 'ok')) return false
+        // 1 小时内没探过 → 状态列只认渠道：探针侧标签不叠上去
+        if (channelOnly && PROBE_SIDE_TAGS.has(kind)) return false
+        // 探针新鲜时以探针为准：渠道不可用标签也不重复画（避免渠道状态混进探针状态）
+        if (probeFresh && kind === 'channel-unavailable') return false
         return true
       })
       const badges = statusBadges(tagsForBadges, {
@@ -8076,7 +8082,7 @@ function renderDecision() {
             <th class="num" data-col="cachehit" style="width:10%" title="${esc(t('缓存命中率。有实测用实测，没有依次退回探针、渠道状态、既往平均历史；小字标明来源'))}">${t('命中率')}<div class="sub">${t('缓存')}</div></th>
             <th class="num" data-col="effective" style="width:10%">${t('有效成本')}</th>
             <th data-col="score" style="width:12%" title="${esc(t('自动路由真正用来排序的分数，越小越优先；小字写明它是怎么算出来的'))}">${t('排序依据')}</th>
-            <th data-col="status" style="width:9%">状态</th>
+            <th data-col="status" style="width:12%">状态</th>
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>`}
@@ -8705,7 +8711,13 @@ function relTime(iso) {
   return `${Math.floor(diff / 86400000)} 天前`
 }
 
-const PROBE_RECENT_MS = 5 * 60 * 1000
+// 探针数据的新鲜窗口：1 小时内探过就以探针为准，超过 1 小时以渠道状态为准
+const PROBE_RECENT_MS = 60 * 60 * 1000
+/** 这条供给 1 小时内做过探针（有探针记录）——状态列与指标列共用这一份判断。 */
+function probeIsFresh(score) {
+  const ts = Date.parse(score?.lastProbeAt || score?.lastProbe?.ts || '')
+  return Number.isFinite(ts) && Date.now() - ts <= PROBE_RECENT_MS
+}
 /**
  * 探针页一行的指标来源优先级（2026-12-18 用户澄清）：
  *   1. 本地真实实测数据（realTtftMs / realTtftSamples）—— 真实用过好用，优先级最高
@@ -8736,11 +8748,7 @@ function probeRowMetrics(score) {
     chAvailRaw !== null && chAvailRaw !== undefined && Number.isFinite(Number(chAvailRaw))
       ? Number(chAvailRaw) / 100
       : null
-  const lastProbeTs = Date.parse(score?.lastProbeAt || score?.lastProbe?.ts || '')
-  const probeFresh =
-    Number.isFinite(lastProbeTs) &&
-    Date.now() - lastProbeTs <= PROBE_RECENT_MS &&
-    (Number(score?.samples) || 0) > 0
+  const probeFresh = probeIsFresh(score) && (Number(score?.samples) || 0) > 0
   const probeTtft = Number.isFinite(Number(score?.ttftMs)) && score?.ttftMs !== null ? Number(score.ttftMs) : null
   const realTtft =
     Number(score?.realTtftSamples) > 0 && score?.realTtftMs !== null && Number.isFinite(Number(score?.realTtftMs))
@@ -8768,7 +8776,7 @@ function probeRowMetrics(score) {
         value: probeTtft,
         source: 'probe',
         sourceLabel: t('探针'),
-        note: `${t('探针')}：${relTime(score?.lastProbeAt)}${probeFresh ? '' : ` · ${t('超过 5 分钟')}`}`,
+        note: `${t('探针')}：${relTime(score?.lastProbeAt)}${probeFresh ? '' : ` · ${t('超过 1 小时')}`}`,
       }
     }
     if (chLatency !== null) {
@@ -8965,7 +8973,7 @@ function probeFilteredOffers() {
  * 其余列全部钉成 px，所有站点表的列边界一致。
  */
 const PROBE_COLS = `<colgroup>
-            <col /><col style="width:132px" />
+            <col /><col style="width:176px" />
             <col style="width:78px" /><col style="width:78px" />
             <col style="width:78px" /><col style="width:78px" />
             <col  /><col style="width:96px" /><col style="width:86px" />
@@ -9622,18 +9630,16 @@ function renderProbes() {
       // 冷却中（额度不足/限流/模型不在分组）单独标出来：可用率看不出问题，
       // 但路由会跳过它。冷却到期但还没探到成功也一样（待复测），两种都标
       const cool = score?.blocked || score?.pendingRecovery || null
-      // 渠道状态：有探针结论时只补一枚异常渠道徽章（渠道错误→不可用、降级→降级）；
-      // 没有探针结论（unknown / inconclusive / stale）时用渠道状态当主状态，并在徽章下
-      // 标出对应的渠道分组。渠道状态不进 score.status / tags / admission / routable，
-      // 网关该不该派活仍只听探针与真实流量。
+      // 状态来源互斥（2026-12-19 用户口径）：1 小时内探过 → 状态只认探针，渠道状态
+      // 完全退出状态列（不并排出现两枚）；1 小时内没探过 → 状态只认渠道状态。
+      // 渠道状态不进 score.status / tags / admission / routable，网关派活仍只听探针与真实流量。
       const channel = score?.channelStatus || score?.channelFallback || null
       const channelSpec = channel ? channelModelStatusOf(channel.status) : null
-      const probeConcluded = ['healthy', 'degraded', 'unstable'].includes(score?.status)
-      const channelAsPrimary = Boolean(channelSpec) && !probeConcluded
-      const channelAbnormal = Boolean(channelSpec && (channelSpec.cls === 'danger' || channelSpec.cls === 'warn'))
+      const probeFresh = probeIsFresh(score)
+      const channelAsPrimary = Boolean(channelSpec) && !probeFresh
       const channelBadge = channelSpec ? channelStatusBadge(channel) : ''
       const channelGroupHtml = channelAsPrimary ? channelGroupNote(channel) : ''
-      const siblingStatus = score?.channelSiblingStatus || null
+      const siblingStatus = probeFresh ? null : (score?.channelSiblingStatus || null)
       const siblingBadge = channelSiblingBadge(siblingStatus)
       // 「样本」口径：有效样本 = 探针成功 + 真故障 + 近 1 小时真实调用成功/失败
       // （Lite 一轮 2 个请求、全量一轮 4 个请求都合记 1 条；预检未过 / 限流冷却不算）。
@@ -9660,23 +9666,26 @@ function renderProbes() {
       const sampleSub = score && score.confidence !== 'high' && sampleCount > 0
         ? `<div class="sub" title="${esc(sampleTip)}">${sampleCount} ${t('样本')}</div>`
         : ''
-      const channelBadgeInline = channelAbnormal && !channelAsPrimary ? ` ${channelBadge}` : ''
       const probeBadgeHtml = `<span class="badge ${preflightOnlyNow ? 'warn' : status.cls}"${badgeTitle ? ` title="${esc(badgeTitle)}"` : ''}>${preflightOnlyNow ? esc(t('没打到生成层')) : status.label}</span>`
-      const channelBlocking = Boolean(
-        channel && channel.match === 'model' &&
-        ['error', 'failed', 'offline', 'critical'].includes(String(channel.status || '').toLowerCase()),
-      )
       const siblingInline = siblingBadge ? ` ${siblingBadge}` : ''
-      const channelBadgeCell = channelAbnormal ? ` ${channelBadge}` : ''
+      // 互斥：探针新鲜时只画探针状态（不再并排渠道徽章）；探针不新鲜时只画渠道状态
+      // （自己没渠道记录、但同组主模型报错时画「可能不可用」渠道提示，不再叠探针的「评分过期」）
+      const channelOnlyHtml = channelAsPrimary
+        ? `${channelBadge}${siblingInline}${channelGroupHtml}`
+        : siblingBadge
+          ? siblingInline
+          : ''
       const statusCell = manualUnavailable
-        ? `<span class="badge danger" title="${esc(badgeTitle)}">${esc(t(status.label))}</span>${channelBadgeCell}${siblingInline}${channelGroupHtml}${sampleSub}`
-        : cool
-          ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>${channelBadgeCell}${siblingInline}${channelGroupHtml}${sampleSub}`
-          : channelAsPrimary
-            ? `${channelBadge}${siblingInline}${channelGroupHtml}${sampleSub}`
-            : channelBlocking
-              ? `${channelBadge} ${probeBadgeHtml}${siblingInline}${sampleSub}`
-              : `${probeBadgeHtml}${channelBadgeInline}${siblingInline}${sampleSub}`
+        ? `<span class="badge danger" title="${esc(badgeTitle)}">${esc(t(status.label))}</span>${siblingInline}${sampleSub}`
+        : probeFresh
+          ? cool
+            ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>${sampleSub}`
+            : `${probeBadgeHtml}${sampleSub}`
+          : channelOnlyHtml
+            ? `${channelOnlyHtml}${sampleSub}`
+            : cool
+              ? `<span class="badge warn">${esc(blockedLabel(cool, { pending: !score.blocked }))}</span>${sampleSub}`
+              : `${probeBadgeHtml}${sampleSub}`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
           <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span><span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
