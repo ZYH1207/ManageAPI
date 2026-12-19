@@ -2960,3 +2960,13 @@ Object.assign(EN, {
   "这次手动探测没有成功：{reason}。它不进可用率分母，但这一条供给此刻不可用": "This manual probe did not succeed: {reason}. It is excluded from the availability denominator, but this offer is unavailable right now",
   "探测中": "Probing"
 })
+
+Object.assign(EN, {
+  "可疑原因": "Suspicion reason",
+  "推理不达标": "Reasoning check failed",
+  "输出截断": "Output truncated",
+  "指纹不符": "Fingerprint mismatch",
+  "用量虚报": "Usage inflated",
+  "真实响应异常": "Bad real responses",
+  "推理测试不达标：随机短题答错 2 道以上，模型可能被降智/量化": "Reasoning check failed: 2+ randomized short questions were wrong — the model may be quantized or downgraded"
+})

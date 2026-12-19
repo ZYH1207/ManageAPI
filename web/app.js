@@ -8723,7 +8723,8 @@ function probeDetailHtml(score) {
 
   const reasons = []
   if (p.fingerprintOk === false) reasons.push('指纹不符：要求精确输出固定内容，返回的不是——模型可能被掉包')
-  if (p.truncated === true) reasons.push('输出被截断：要求数到 120 没数完，上游压低了 max_tokens')
+  if (p.truncated === true) reasons.push('输出被截断：要求数到 120 没数完，可能是上游压低 max_tokens')
+  if (p.reasoningOk === false) reasons.push('推理测试不达标：随机短题答错 2 道以上，模型可能被降智/量化')
   if (p.billingInflated === true) reasons.push('用量虚报：返回的 prompt_tokens 远超实际请求规模')
   if (score.availability !== null && score.availability < 0.8) reasons.push(`可用率过低（${pctv(score.availability)}）`)
   if (score.stale) reasons.push('评分已过期：超过有效期没重新探测')
@@ -8754,6 +8755,11 @@ function probeDetailHtml(score) {
           : '<div class="detail-line dim">各项正常</div>'}
         ${p.fingerprintRaw ? `<div class="detail-line mono dim">实际返回：${esc(p.fingerprintRaw)}</div>` : ''}
         ${p.truncationDetail ? `<div class="detail-line mono dim">${esc(p.truncationDetail)}</div>` : ''}
+        ${p.reasoningDetail ? `<div class="detail-line mono dim">推理：${esc(p.reasoningDetail)}</div>` : ''}
+        ${score.reasoningSamples
+          ? `<div class="detail-line">推理通过率 <b>${pctv(score.reasoningRate)}</b>
+              <span class="dim">（${score.reasoningSamples} 个样本，每题答对 2/3 才算通过）</span></div>`
+          : ''}
         ${p.cacheDetail ? `<div class="detail-line mono dim">缓存：${esc(p.cacheDetail)}</div>` : ''}
         ${p.error ? `<div class="detail-line danger">错误：${esc(p.error)}</div>` : ''}
       </div>
@@ -9475,8 +9481,12 @@ function renderProbes() {
         : (score?.lastError ? `${t('最近失败')}：${String(score.lastError).slice(0, 160)}` : '')
       // 最近探针都停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不该显示成「未探测」
       const preflightOnlyNow = Boolean(score?.preflightOnly) && !cool && !channelSpec && (score?.status === 'unknown' || score?.status === 'inconclusive')
+      const integrityNote = (score?.integrityFaults || []).length
+        ? `${t('可疑原因')}：${score.integrityFaults.map((x) => t(x)).join('、')}`
+        : ''
       const badgeTitle = [
         score?.preflightOnly ? t('最近探针停在预检层（连不上 / TLS 超时 / Key 无效）：生成层一次没跑，不是模型本身失败') : '',
+        integrityNote,
         (manualUnavailable || score?.status === 'inconclusive') ? statusTip : '',
         lastErrNote,
       ].filter(Boolean).join(' · ')

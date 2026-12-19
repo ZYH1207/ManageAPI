@@ -313,8 +313,22 @@ createServer(async (req, res) => {
     let usage = { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }
     let finishReason = 'stop'
 
-    if (prompt.includes('7Q2K')) {
-      answer = MODE === 'degraded' ? '{"fp":"XX99","calc":0}' : '{"fp":"7Q2K","calc":391}'
+    const fpMatch = prompt.match(/fp["']?\s*[:=]\s*["']?([A-Z0-9]{4})/)
+    if (fpMatch) {
+      const calcMatch = prompt.match(/calc["']?\s*[:=]\s*["']?(\d+)\+(\d+)/)
+      const q1Match = prompt.match(/q1=(\d+)\*(\d+)/)
+      const q2Match = prompt.match(/q2=max\((\d+),\s*(\d+),\s*(\d+)\)/)
+      const q3Match = prompt.match(/q3=reverse\("([a-z]+)"\)/)
+      if (MODE === 'degraded') {
+        answer = '{"fp":"XX99","calc":0,"q1":0,"q2":0,"q3":"zzz"}'
+      } else {
+        const out = { fp: fpMatch[1] }
+        if (calcMatch) out.calc = Number(calcMatch[1]) + Number(calcMatch[2])
+        if (q1Match) out.q1 = Number(q1Match[1]) * Number(q1Match[2])
+        if (q2Match) out.q2 = Math.max(Number(q2Match[1]), Number(q2Match[2]), Number(q2Match[3]))
+        if (q3Match) out.q3 = q3Match[1].split('').reverse().join('')
+        answer = JSON.stringify(out)
+      }
       const pt = MODE === 'degraded' ? 500 : 46
       usage = { prompt_tokens: pt, completion_tokens: 12, total_tokens: pt + 12 }
     } else if (prompt.includes('1 to 120')) {
