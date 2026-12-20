@@ -26,9 +26,29 @@ import {
   closeChromeGracefully,
 } from './chrome-cdp.js'
 import { CAPTCHA_TYPE_SCRIPT, solveAltcha, altchaSubmitScript } from './altcha.js'
+import { desktopNotify } from '../notify/desktop.js'
 
 const inflight = new Set()
 const nowIso = () => new Date().toISOString()
+
+/**
+ * 自动续期触发、且马上要把浏览器弹给用户做人工验证时，先发一条桌面通知。
+ * 同一轮只发一次（knownHard 提前可见 + takeOver 接管两条路径共用这个标记）。
+ */
+async function notifyAutoBrowserVerify(providerId, options) {
+  if (!options?.autoTriggered || options.__manualNoticeShown) return
+  options.__manualNoticeShown = true
+  const name = options.__providerName || providerId
+  const payload = {
+    title: '即将进行浏览器验证',
+    body: `站点「${name}」的自动续期需要你在浏览器里完成验证，即将打开浏览器窗口`,
+  }
+  try { options.logger?.info?.(`[后台登录] ${payload.title}：${name}`) } catch { /* ignore */ }
+  try {
+    const notify = typeof options.notify === 'function' ? options.notify : desktopNotify
+    await notify(payload)
+  } catch { /* 通知失败不能拖住浏览器流程 */ }
+}
 
 /**
  * 可中止记录：providerId → { cancelled, close }。
@@ -744,6 +764,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
   handoffs.add(providerId)
   // 记下「需要你验证一次」，通知中心据此提醒（同一到期周期只记一次）
   try { await markManualVerify(providerId, { reason: detail || '登录需要人机验证', expiresAt: options.__expiresAt || null }) } catch { /* 记不下不影响 */ }
+  if (options.autoTriggered) await notifyAutoBrowserVerify(providerId, options)
   // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
   try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
   const envWait = Number(process.env.MANAGE_API_MANUAL_TIMEOUT_MS)
@@ -962,6 +983,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     const provider = (db.providers || []).find((p) => p && p.id === providerId)
     if (!provider) throw new Error('站点不存在')
+    options.__providerName = provider.name || providerId
     // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
     if (db.settings && db.settings.browserLoginEnabled === false) {
       options.__phase = 'needs-manual'
@@ -1033,7 +1055,10 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     // 已知这个站要人过验证：一开始就用可见窗口，省掉 park→reveal 那一圈
     const knownHard = knownHardCaptchaOf(provider)
-    if (knownHard) options.forceVisible = true
+    if (knownHard) {
+      options.forceVisible = true
+      if (options.autoTriggered) await notifyAutoBrowserVerify(providerId, options)
+    }
     options.__knownCaptcha = knownHard
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,

@@ -351,7 +351,7 @@ export function startProbeScheduler({
                     const p = (d.providers || []).find((x) => x && x.id === candidate.id)
                     if (p) p.browserLoginAuto = { cycle: String(p.adminTokenExpiresAt || ''), at: new Date().toISOString() }
                   })
-                  const login = await runBrowserLogin(candidate.id, { forceHidden: true })
+                  const login = await runBrowserLogin(candidate.id, { forceHidden: true, autoTriggered: true, logger })
                   logger.info?.(`[后台登录] ${candidate.name || candidate.id}：${login.phase}${login.reason ? `（${login.reason}）` : ''}`)
                   if (!login.ok && login.phase === 'failed') {
                     await store.mutate((d) => {
