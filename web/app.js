@@ -2383,6 +2383,7 @@ const ICONS = {
   refresh: '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/>',
   download: '<path d="M12 4v10"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  signal: '<circle cx="5" cy="19" r="1.4" fill="currentColor" stroke="none"/><path d="M5 12a7 7 0 0 1 7 7"/><path d="M5 6a13 13 0 0 1 13 13"/>',
 }
 
 // 站点系别徽章：vendor（厂商直连）与三系中转各一档，unknown 不显示（没信息不标）。
@@ -7770,7 +7771,6 @@ function renderDecision() {
         reason: candidate.statusReason || '',
       })
       const statusBadgeHtml = [badges, channelBadgeHtml, siblingBadgeHtml].filter(Boolean).join(' ')
-      const channelGroupHtml = channelAsPrimary ? channelGroupNote(channelStatus) : ''
       const isChosen = candidate.offerId === decision.chosenOfferId
       // 官方参照：本行价格是原厂有效成本的几折。
       //
@@ -8041,7 +8041,7 @@ function renderDecision() {
               : `<div class="cell-subline" title="${esc(candidate.priceSource === 'ledger' ? t('账单实测口径，不含缓存') : t('估算口径，不含缓存'))}">${t('原厂')} ${officialPctText}</div>`
           }</td>
           <td data-col="score">${scoreCell(candidate)}${basisCell(candidate)}</td>
-          <td data-col="status">${statusBadgeHtml}${channelGroupHtml}${
+          <td data-col="status">${statusBadgeHtml}${
             availOk
               ? `<div class="cell-subline" title="${esc(availTip)}">${esc(availText)}</div>`
               : ''
@@ -8749,7 +8749,9 @@ function probeRowMetrics(score) {
       ? Number(chAvailRaw) / 100
       : null
   const probeFresh = probeIsFresh(score) && (Number(score?.samples) || 0) > 0
-  const probeTtft = Number.isFinite(Number(score?.ttftMs)) && score?.ttftMs !== null ? Number(score.ttftMs) : null
+  // 超过 1 小时的探针数据不再显示：不然后面挂着「1 天前」的 100% / 3271ms 会误导成当前状态
+  const probeTtftRaw = Number.isFinite(Number(score?.ttftMs)) && score?.ttftMs !== null ? Number(score.ttftMs) : null
+  const probeTtft = probeFresh ? probeTtftRaw : null
   const realTtft =
     Number(score?.realTtftSamples) > 0 && score?.realTtftMs !== null && Number.isFinite(Number(score?.realTtftMs))
       ? Number(score.realTtftMs)
@@ -8776,7 +8778,7 @@ function probeRowMetrics(score) {
         value: probeTtft,
         source: 'probe',
         sourceLabel: t('探针'),
-        note: `${t('探针')}：${relTime(score?.lastProbeAt)}${probeFresh ? '' : ` · ${t('超过 1 小时')}`}`,
+        note: `${t('探针')}：${relTime(score?.lastProbeAt)}`,
       }
     }
     if (chLatency !== null) {
@@ -8796,18 +8798,17 @@ function probeRowMetrics(score) {
     return { value: null, source: null, sourceLabel: '', note: '' }
   })()
   const availability = (() => {
-    const probeAvail =
+    const probeAvailRaw =
       score?.availability !== null && score?.availability !== undefined && Number.isFinite(Number(score.availability))
         ? Number(score.availability)
         : null
+    const probeAvail = probeFresh ? probeAvailRaw : null
     if (probeAvail !== null) {
       return {
         value: probeAvail,
-        source: probeFresh ? 'probe' : 'mixed',
-        sourceLabel: probeFresh ? t('探针') : t('探针/流量'),
-        note: probeFresh
-          ? `${t('探针')}：${relTime(score?.lastProbeAt)}`
-          : t('探针 + 真实流量的可用率'),
+        source: 'probe',
+        sourceLabel: t('探针'),
+        note: `${t('探针')}：${relTime(score?.lastProbeAt)}`,
       }
     }
     if (chAvail !== null) {
@@ -8829,11 +8830,11 @@ function probeRowMetrics(score) {
   })()
   const evidenceTime = score?.evidenceAt || channel?.updatedAt || null
   const evidenceNote = score?.evidenceAt
-    ? `${t('探针：')}${relTime(score?.lastProbeAt)}`
+    ? `${t('探针：')}${relTime(score?.lastProbeAt)}${probeFresh ? '' : ` · ${t('探针证据已过期（超过 1 小时），数值已隐藏')}`}`
     : channel?.updatedAt
       ? t('渠道状态更新于 {time}', { time: fmtDateTime(channel.updatedAt) })
       : ''
-  return { channel, channelLatency: chLatency, channelLabel: chLabel, availability, ttft, evidenceTime, evidenceNote }
+  return { channel, channelLatency: chLatency, channelLabel: chLabel, availability, ttft, evidenceTime, evidenceNote, probeFresh }
 }
 
 function channelProbeDetailHtml(channel) {
@@ -8973,6 +8974,37 @@ function probeFilteredOffers() {
 }
 
 /**
+ * 1 小时内探过、且证据明确「不好用」的供给：
+ *   - Key 无效 / 无权限（manualFailureReason / preflightOnly / lastProbe.ok=false）
+ *   - 冷却中 / 待复测（额度不足、限流、模型不在分组等 blocked）
+ *   - 手动探测判定不可用（manualRoutable === false）
+ *   - 已判定不稳定 / 结果可疑（unstable / degraded / integrityFaults）
+ * 只有「明确坏」才跳过；未探测、证据过期、证据不足 (inconclusive) 都会继续探。
+ * 窗口选 1 小时：与探针新鲜窗口、渠道状态 1 小时口径一致；超过 1 小时自动重探。
+ */
+function probeFreshUnavailable(offer, score, now = Date.now()) {
+  if (!score) return false
+  // 渠道主模型已报不可用：站点自己刚判定的实时状态，直接算明确不可用
+  if (score.channelUnavailable) return true
+  const ts = Date.parse(score?.lastProbeAt || score?.lastProbe?.ts || '')
+  if (!Number.isFinite(ts) || now - ts > PROBE_SKIP_BAD_MS) return false
+  if (score.blocked || score.pendingRecovery) return true
+  if (score.manualRoutable === false || score.manualFailureReason) return true
+  if (score.lastProbe && score.lastProbe.ok === false) return true
+  if (score.status === 'unstable' || score.status === 'degraded') return true
+  if (Array.isArray(score.integrityFaults) && score.integrityFaults.length > 0) return true
+  if (score.preflightOnly) return true
+  return false
+}
+
+/** 本次「探测全部」实际要探的清单：默认跳过 1 小时内明确不可用的，开关在探针页。 */
+function probeRunTargetsOf(allTargets) {
+  if (!probeSkipBad) return allTargets
+  const scores = state.scores || {}
+  return allTargets.filter((o) => !probeFreshUnavailable(o, scores[o.id]))
+}
+
+/**
  * 探针表列宽（probe-table-align）：每站一张表，宽度必须由列定义撑、不能由内容撑。
  * 以前是默认的 table-layout:auto，模型名一长第一列就变宽，状态和后面四个百分比列
  * 整体往右挪——同一个页面上各站点分组对不齐，看着歪。现在除了模型列吃剩余宽度，
@@ -8982,7 +9014,7 @@ const PROBE_COLS = `<colgroup>
             <col /><col style="width:176px" />
             <col style="width:78px" /><col style="width:78px" />
             <col style="width:78px" /><col style="width:78px" />
-            <col  /><col style="width:96px" /><col style="width:86px" />
+            <col  /><col style="width:96px" /><col style="width:170px" />
           </colgroup>`
 
 // ------------------------------------------------------------- 数据比价视图
@@ -9476,6 +9508,8 @@ function renderProbes() {
     .filter((o) => probeFilters.groups.size === 0 || probeFilters.groups.has(o.group || ''))
     .map((o) => o.upstreamName))].sort()
   const probeTargets = probeFilteredOffers()
+  const probeSkipped = probeTargets.filter((o) => probeFreshUnavailable(o, (state.scores || {})[o.id]))
+  const probeRunTargets = probeRunTargetsOf(probeTargets)
   const probeFiltered = probeFilterActive()
   const filterSummary = [
     probeFilters.providerIds.size ? t('{n} 个站点', { n: probeFilters.providerIds.size }) : '',
@@ -9517,7 +9551,7 @@ function renderProbes() {
   // title 保留给纯文字环境（测试、无障碍），两处文案同源，不另抄一份。
   const probeRunMode = (action, label, tip) => `
     <span class="probe-run-mode">
-      <button class="primary" data-act="${action}" ${probeTargets.length === 0 ? 'disabled' : ''} title="${esc(tip)}">${esc(label)}</button>
+      <button class="primary" data-act="${action}" ${probeRunTargets.length === 0 ? 'disabled' : ''} title="${esc(tip)}">${esc(label)}</button>
       <button class="probe-scheme-btn" type="button" aria-label="${esc(t('查看{name}方案', { name: label }))}" title="${esc(tip)}">?</button>
       <span class="probe-scheme-card" role="tooltip">${esc(tip)}</span>
     </span>`
@@ -9529,9 +9563,14 @@ function renderProbes() {
           <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
             <div style="font-weight:500">${t('主动探测')}</div>
             <div class="probe-run-modes">
-              ${probeRunMode('probe-all-lite', t('Lite 探测（{n} 个）', { n: probeTargets.length }), liteTip)}
-              ${probeRunMode('probe-all-full', t('全量探测（{n} 个）', { n: probeTargets.length }), fullTip)}
+              ${probeRunMode('probe-all-lite', t('Lite 探测（{n} 个）', { n: probeRunTargets.length }), liteTip)}
+              ${probeRunMode('probe-all-full', t('全量探测（{n} 个）', { n: probeRunTargets.length }), fullTip)}
             </div>
+            <label class="probe-skip-bad" title="${esc(t('1 小时内探过且明确不可用（Key 无效、冷却中、不可用、结果可疑）的模型跳过不探；超过 1 小时或没有明确失败证据的照常探'))}">
+              <input type="checkbox" id="probe-skip-bad" ${probeSkipBad ? 'checked' : ''} />
+              <span>${t('跳过 1 小时内明确不可用')}</span>
+              <span class="hint">${t('{n} / {total} 个', { n: probeSkipped.length, total: probeTargets.length })}</span>
+            </label>
           </div>
           <div class="probe-body-main">
           <div class="probe-filter-row">
@@ -9644,7 +9683,6 @@ function renderProbes() {
       const probeFresh = probeIsFresh(score)
       const channelAsPrimary = Boolean(channelSpec) && !probeFresh
       const channelBadge = channelSpec ? channelStatusBadge(channel) : ''
-      const channelGroupHtml = channelAsPrimary ? channelGroupNote(channel) : ''
       const siblingStatus = probeFresh ? null : (score?.channelSiblingStatus || null)
       const siblingBadge = channelSiblingBadge(siblingStatus)
       // 「样本」口径：有效样本 = 探针成功 + 真故障 + 近 1 小时真实调用成功/失败
@@ -9681,7 +9719,7 @@ function renderProbes() {
       // 互斥：探针新鲜时只画探针状态（不再并排渠道徽章）；探针不新鲜时只画渠道状态
       // （自己没渠道记录、但同组主模型报错时画「可能不可用」渠道提示，不再叠探针的「评分过期」）
       const channelOnlyHtml = channelAsPrimary
-        ? `${channelBadge}${siblingInline}${channelGroupHtml}`
+        ? `${channelBadge}${siblingInline}`
         : siblingBadge
           ? siblingInline
           : ''
@@ -9698,16 +9736,16 @@ function renderProbes() {
               : `${probeBadgeHtml}${sampleSub}`
       return `
         <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}</span><span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span>${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span></td>
+          <td class="mono"><span class="probe-model" title="${esc(offer.upstreamName)}"><span class="probe-name">${esc(offer.upstreamName)}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</span><span class="probe-site-group">${siteModeActive ? '' : `<span class="probe-site-line">${esc(providerName(offer.providerId))}</span>`}${offer.group ? groupChipHtml(offer.providerId, offer.group) : `<span class="probe-no-group">${esc(t('默认分组'))}</span>`}</span></span></td>
           <td>${statusCell}</td>
           <td class="num" title="${esc(probeMetrics.availability.note || '')}">${pctCell(probeMetrics.availability.value)}${
             probeMetrics.availability.sourceLabel
               ? `<div class="sub">${esc(probeMetrics.availability.sourceLabel)}</div>`
               : ''
           }</td>
-          <td class="num">${pctCell(score?.fingerprintRate)}</td>
-          <td class="num">${pctCell(score?.truncationRate)}</td>
-          <td class="num">${pctCell(score?.billingRate)}</td>
+          <td class="num">${probeMetrics.probeFresh ? pctCell(score?.fingerprintRate) : '—'}</td>
+          <td class="num">${probeMetrics.probeFresh ? pctCell(score?.truncationRate) : '—'}</td>
+          <td class="num">${probeMetrics.probeFresh ? pctCell(score?.billingRate) : '—'}</td>
           <td class="num" title="${esc(probeMetrics.ttft.note || '')}">${
             probeMetrics.ttft.value === null ? '—' : `${Math.round(probeMetrics.ttft.value)}ms`
           }${
@@ -9759,14 +9797,14 @@ function renderProbes() {
 // 之前上面只有一条总进度条，看不出是哪几个模型在跑、各自到了哪一步——
 // 现在改成**每个被探测的模型行末尾各自显示小进度**：排队 → 连接站点/检查 Key →
 // 发请求 → 完成（✗ 失败）。SSE 每帧带 offerId，按行更新，不整表重绘。
-let probeProgress = null // { total, done, offers: { [offerId]: { stage, message, ok } }, finished }
-let probeProgressClearTimer = null
+let probeProgress = null // { offers: { [offerId]: { stage, message, ok, jobId, step, steps } } }
+const probeProgressTimers = new Set()
 
 /** 各阶段在行内小进度条上的位置（百分比只是示意进度，不保证时长等分） */
 const PROBE_ROW_STAGE = {
   start: { pct: 8 },
   preflight: { pct: 35 },
-  requests: { pct: 70 },
+  requests: { pct: 40 },
 }
 
 /** 某一行的探测进度块（没有在探这一行就返回空串）。 */
@@ -9776,11 +9814,23 @@ function probeRowProgressHtml(offerId) {
   const done = p.stage === 'done'
   const failed = done && p.ok === false
   const spec = PROBE_ROW_STAGE[p.stage] || { pct: 15 }
-  const pct = done ? 100 : spec.pct
-  const text = done ? (failed ? '探测失败' : '探测完成') : '探测中'
+  const pct = done
+    ? 100
+    : p.stage === 'requests' && p.step && p.steps
+      ? Math.min(95, Math.max(spec.pct, Math.round(spec.pct + ((p.step - 1) / p.steps) * 55)))
+      : spec.pct
+  const stageText = String(p.message || '').trim()
+  const runningText = stageText || (p.stage === 'start'
+    ? t('开始探测')
+    : p.stage === 'preflight'
+      ? t('连接站点 / 检查 Key')
+      : p.stage === 'requests'
+        ? t('发送探测请求')
+        : t('探测中'))
+  const text = done ? (failed ? '探测失败' : '探测完成') : runningText
   const cls = done ? (failed ? 'bad' : 'ok') : 'running'
-  // 进度就长在原来的探测按钮位置，不再挤模型名和分组。悬停看阶段/失败原因原文。
-  const tip = p.message || text
+  // 进度就长在原来的探测按钮位置；文字实时显示当前阶段（见 p.message），悬停看完整原文。
+  const tip = stageText || text
   return `<button class="probe-action-btn probe-row-prog ${cls}" data-act="probe" disabled title="${esc(tip)}"><span class="probe-row-prog-bar"><i style="width:${pct}%"></i></span><span class="probe-row-prog-text">${done ? (failed ? '✗ ' : '✓ ') : ''}${esc(t(text))}</span></button>`
 }
 
@@ -9817,7 +9867,16 @@ function watchProbeJob(jobId, { onDone } = {}) {
       const type = data.type || event.type
       if (type === 'stage') {
         const offers = { ...((probeProgress && probeProgress.offers) || {}) }
-        if (data.offerId) offers[data.offerId] = { stage: data.stage || 'start', message: data.message || '', ok: data.ok }
+        if (data.offerId) {
+          offers[data.offerId] = {
+            stage: data.stage || 'start',
+            message: data.message || '',
+            ok: data.ok,
+            jobId,
+            step: data.step,
+            steps: data.steps,
+          }
+        }
         probeProgress = {
           ...(probeProgress || { total: 0, done: 0, finished: null }),
           total: data.total || (probeProgress && probeProgress.total) || 0,
@@ -9852,17 +9911,52 @@ function watchProbeJob(jobId, { onDone } = {}) {
   })
 }
 
+/** 一个任务收尾后只清掉它自己的行，其他并发探测（单条/批量）的进度继续保留。 */
+function scheduleProbeProgressClear(jobId, offerIds = []) {
+  const timer = setTimeout(() => {
+    probeProgressTimers.delete(timer)
+    if (!probeProgress) return
+    const offers = { ...probeProgress.offers }
+    let changed = false
+    for (const [offerId, entry] of Object.entries(offers)) {
+      const mine = jobId ? entry?.jobId === jobId : (!entry?.jobId && offerIds.includes(offerId))
+      if (mine) {
+        delete offers[offerId]
+        changed = true
+      }
+    }
+    if (changed) probeProgress = { ...probeProgress, offers }
+    if (activeTab === 'probes') paintProbeProgress()
+  }, 3000)
+  probeProgressTimers.add(timer)
+}
+
 /** 统一的手动探测入口：单条和批量都走异步 job + 每行各自的进度。 */
 async function runProbeJob(payload, { label, button, lite } = {}) {
-  if (probeProgressClearTimer) { clearTimeout(probeProgressClearTimer); probeProgressClearTimer = null }
-  probeProgress = { total: 0, done: 0, offers: {}, finished: null }
+  // 不重置整个 offers：多个模型可以同时各探各的，后点的任务不能把前一个的进度抹掉
+  probeProgress = probeProgress
+    ? { ...probeProgress, finished: null }
+    : { total: 0, done: 0, offers: {}, finished: null }
   paintProbeProgress()
   if (button) {
     button.disabled = true
     button.classList.add('is-busy')
   }
+  const targetOfferIds = payload.offerId
+    ? [payload.offerId]
+    : Array.isArray(payload.offerIds)
+      ? payload.offerIds.filter(Boolean)
+      : []
+  let started = null
   try {
-    const started = await api('POST', '/api/probes/run', { ...payload, asyncJob: true })
+    started = await api('POST', '/api/probes/run', { ...payload, asyncJob: true })
+    // 先给本次目标挂上「开始探测」，同一行再次探测时立刻覆盖旧的完成态
+    const offers = { ...((probeProgress && probeProgress.offers) || {}) }
+    for (const offerId of targetOfferIds) {
+      offers[offerId] = { stage: 'start', message: '开始探测', jobId: started.jobId }
+    }
+    probeProgress = { ...(probeProgress || { total: 0, done: 0, finished: null }), offers }
+    paintProbeProgress()
     const done = await watchProbeJob(started.jobId, {
       onDone: (result) => {
         if (result && result.ok && result.state) state = result.state
@@ -9892,13 +9986,8 @@ async function runProbeJob(payload, { label, button, lite } = {}) {
       button.disabled = false
       button.classList.remove('is-busy')
     }
-    // 留 3 秒让人看清每行的 ✓/✗，然后收起行内进度；重绘后 DOM 自然消失
-    if (probeProgressClearTimer) clearTimeout(probeProgressClearTimer)
-    probeProgressClearTimer = setTimeout(() => {
-      probeProgressClearTimer = null
-      probeProgress = null
-      if (activeTab === 'probes') paintProbeProgress()
-    }, 3000)
+    // 留 3 秒让人看清本次任务的 ✓/✗，然后只清掉本次任务的行，其他任务继续跑
+    scheduleProbeProgressClear(started?.jobId || null, targetOfferIds)
   }
 }
 
@@ -10953,31 +11042,34 @@ function channelStatusTip(channel) {
     .filter(Boolean)
     .join(' · ')
 }
-/** 模型行上的渠道状态徽章：渠道报错→不可用、降级→降级、正常→正常，旁标「渠道」来源。 */
+/** 模型行上的渠道状态徽章：渠道报错→不可用、降级→降级、正常→正常；来源写在悬浮说明里，徽章只留状态。 */
 function channelStatusBadge(channel) {
   const spec = channel ? channelModelStatusOf(channel.status) : null
   if (!spec) return ''
   const tip = channelStatusTip(channel)
-  const src = channel.match === 'group' ? t('渠道分组') : t('渠道')
-  return `<span class="badge ${spec.cls}" title="${esc(tip)}">${esc(t(spec.label))}<span class="probe-channel-src">${esc(src)}</span></span>`
+  return `<span class="badge from-channel ${spec.cls}" title="${esc(tip)}">${icon('signal')}${esc(t(spec.label))}</span>`
 }
-/** 无探针结论、用渠道状态顶替主状态时，把对应的渠道分组明文标在徽章下方。 */
-function channelGroupNote(channel) {
-  if (!channel || !channel.group) return ''
-  const label = groupDisplay(channel.providerId || '', channel.group)
-  return `<div class="sub probe-channel-group" title="${esc(t('对应渠道分组'))}">${esc(t('渠道分组'))}：${esc(label)}</div>`
+/** 同分组其他模型是否只是「可能降级」（主模型 degraded/warning，而不是直接报错）。 */
+function channelSiblingDegraded(info) {
+  if (!info) return false
+  return info.status === 'possible-degraded' || ['degraded', 'warning'].includes(String(info.primaryStatus || '').toLowerCase())
 }
 /**
- * 同分组其他模型的渠道提示：主模型渠道报错，但这个模型没有单独渠道记录。
- * 只给黄色「可能不可用」提示，不写准入、不影响决策是否可用。
+ * 同分组其他模型的渠道提示：主模型在渠道状态里报错→可能不可用，降级→可能降级；
+ * 此模型没有单独渠道记录。只提示，不写准入、不影响决策是否可用。
  */
 function channelSiblingTip(info) {
   if (!info) return ''
+  const degraded = channelSiblingDegraded(info)
   const avail = channelAvailabilityOf(info)
   return [
-    t('同一分组的 {model} 在渠道状态里报错；此模型没有单独渠道记录，只提示可能不可用，不阻断准入', {
-      model: info.model || '—',
-    }),
+    degraded
+      ? t('来自渠道状态：同一分组的 {model} 在渠道状态里降级；此模型没有单独渠道记录，只提示可能降级，不阻断准入', {
+          model: info.model || '—',
+        })
+      : t('来自渠道状态：同一分组的 {model} 在渠道状态里报错；此模型没有单独渠道记录，只提示可能不可用，不阻断准入', {
+          model: info.model || '—',
+        }),
     info.channelName ? `${t('渠道')}：${info.channelName}` : '',
     info.group ? `${t('渠道分组')}：${groupDisplay(info.providerId || '', info.group)}` : '',
     avail.value === null ? '' : `${channelAvailabilityLabel(avail.window)}：${channelPct(avail.value)}`,
@@ -10995,13 +11087,17 @@ function channelSiblingTip(info) {
 }
 function channelSiblingBadge(info) {
   if (!info) return ''
-  return `<span class="badge possible" title="${esc(channelSiblingTip(info))}">${esc(t('可能不可用'))}<span class="probe-channel-src">${esc(t('渠道'))}</span></span>`
+  if (channelSiblingDegraded(info)) {
+    return `<span class="badge from-channel warn" title="${esc(channelSiblingTip(info))}">${icon('signal')}${esc(t('可能降级'))}</span>`
+  }
+  return `<span class="badge from-channel possible" title="${esc(channelSiblingTip(info))}">${icon('signal')}${esc(t('可能不可用'))}</span>`
 }
 function channelSiblingDetailHtml(info) {
   if (!info) return ''
+  const degraded = channelSiblingDegraded(info)
   const avail = channelAvailabilityOf(info)
   return `<div class="detail-title">${esc(t('渠道提示（同分组主模型）'))}</div>
-    <div class="detail-line">主模型 <b class="mono">${esc(info.model || '—')}</b> 在渠道状态里报错；此模型未单独探测，<b>可能不可用</b>（仅提示，不阻断准入）</div>
+    <div class="detail-line">主模型 <b class="mono">${esc(info.model || '—')}</b> 在渠道状态里${degraded ? '降级' : '报错'}；此模型未单独探测，<b>${degraded ? '可能降级' : '可能不可用'}</b>（仅提示，不阻断准入）</div>
     ${
       info.channelName || info.group
         ? `<div class="detail-line dim">${[
@@ -13442,6 +13538,11 @@ const expandedGroupsLocal = new Set()
  *  和智能决策页一样按模型聚合，但这里只换分组方式，准入/评分口径一点不动。 */
 const PROBE_VIEW_MODE_KEY = 'manageapi.probeViewMode'
 let probeViewMode = localStorage.getItem(PROBE_VIEW_MODE_KEY) === 'model' ? 'model' : 'site'
+/** 探测全部时跳过「1 小时内明确不可用」的模型：默认开，可在探针页关掉。 */
+const PROBE_SKIP_BAD_KEY = 'manageapi.probeSkipBad'
+let probeSkipBad = localStorage.getItem(PROBE_SKIP_BAD_KEY) !== '0'
+/** 明确不可用证据的有效窗口：与探针新鲜窗口对齐（1 小时）。 */
+const PROBE_SKIP_BAD_MS = 60 * 60 * 1000
 
 /** 探针页的筛选条件：站点 / 分组 / 模型都能多选，类内取并集、三类取交集。
  *  空集合 = 该类不限制；选中的都是 multi-select 里勾过的值。
@@ -16664,9 +16765,13 @@ if (chartSiteBtn) {
     // 前端按筛选条件算好目标清单，服务端照单全收（不再默认砍到 5 个）。
     // 清单为空就提示，不让用户点了个寂寞。
     const lite = action === 'probe-all-lite'
-    const targets = probeFilteredOffers()
+    const allTargets = probeFilteredOffers()
+    const targets = probeRunTargetsOf(allTargets)
     if (targets.length === 0) {
-      toast('筛选条件下没有可探测的模型，先调一下筛选', true)
+      const skipped = allTargets.length - targets.length
+      toast(skipped > 0
+        ? `1 小时内明确不可用的 ${skipped} 个已跳过，没有其他可探测的模型`
+        : '筛选条件下没有可探测的模型，先调一下筛选', true)
       return
     }
     // 每个模型的请求数固定写在这里（Lite 2 发 / 全量 4 发，见 core/probe/probe.js），
@@ -17824,6 +17929,17 @@ document.addEventListener('change', async (event) => {
 
   // 探针页的筛选复选项：只改本地状态重渲染，不写库。三类各自可多选。
   // 级联：上游勾选变了，下游已选的值如果不在可选范围里就移掉（还在的保留）。
+  if (input.id === 'probe-skip-bad') {
+    probeSkipBad = Boolean(input.checked)
+    try {
+      localStorage.setItem(PROBE_SKIP_BAD_KEY, probeSkipBad ? '1' : '0')
+    } catch {
+      /* 隐私模式下 localStorage 可能不可用 */
+    }
+    render()
+    return
+  }
+
   if (input.dataset.probeFilter) {
     const field = input.dataset.probeFilter
     const set = field === 'providerId' ? probeFilters.providerIds : field === 'group' ? probeFilters.groups : probeFilters.models

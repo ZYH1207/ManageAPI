@@ -61,6 +61,48 @@ console.log('— 2. 筛选多选（站点 / 分组 / 模型）—')
     '多选列表有自己的样式与滚动高度')
 }
 
+console.log('— 2.5 探测其余：跳过 1 小时内明确不可用 —')
+{
+  ok(app.includes("const PROBE_SKIP_BAD_KEY = 'manageapi.probeSkipBad'")
+    && app.includes("localStorage.getItem(PROBE_SKIP_BAD_KEY) !== '0'"),
+    '跳过开关记在本地，默认开启')
+  ok(app.includes('const PROBE_SKIP_BAD_MS = 60 * 60 * 1000'), '明确不可用证据窗口为 1 小时')
+  ok(app.includes('function probeFreshUnavailable(') && app.includes('function probeRunTargetsOf('),
+    '有「明确不可用」判定与本次探测目标过滤')
+  ok(app.includes('id="probe-skip-bad"') && app.includes("if (input.id === 'probe-skip-bad')"),
+    '探针页有跳过明确不可用的勾选项与变更处理')
+  ok(/probeRunMode\('probe-all-lite', t\('Lite 探测（\{n\} 个）', \{ n: probeRunTargets\.length \}\)/.test(app)
+    && /probeRunMode\('probe-all-full', t\('全量探测（\{n\} 个）', \{ n: probeRunTargets\.length \}\)/.test(app)
+    && app.includes('const targets = probeRunTargetsOf(allTargets)'),
+    'Lite / 全量按钮与点击处理都用过滤后的剩余目标')
+
+  const fnStart = app.indexOf('function probeFreshUnavailable(')
+  const fnEnd = app.indexOf('\n}', fnStart) + 2
+  const check = new Function('PROBE_SKIP_BAD_MS', `${app.slice(fnStart, fnEnd)}; return probeFreshUnavailable`)(60 * 60 * 1000)
+  const now = Date.now()
+  const recent = new Date(now - 10 * 60 * 1000).toISOString()
+  const old = new Date(now - 61 * 60 * 1000).toISOString()
+  ok(check({}, { lastProbeAt: recent, blocked: { kind: 'credential' } }, now) === true,
+    '1 小时内 Key 无效（credential 冷却）会跳过')
+  ok(check({}, { lastProbeAt: recent, manualRoutable: false, manualFailureReason: 'Key 无效' }, now) === true,
+    '1 小时内手动探测明确不可用会跳过')
+  ok(check({}, { lastProbeAt: recent, lastProbe: { ok: false } }, now) === true,
+    '1 小时内最近一次探测失败会跳过（Key 冷却到期后仍认 1 小时证据）')
+  ok(check({}, { lastProbeAt: recent, status: 'unstable' }, now) === true
+    && check({}, { lastProbeAt: recent, status: 'degraded', integrityFaults: ['指纹不符'] }, now) === true,
+    '1 小时内不稳定 / 结果可疑会跳过')
+  ok(check({}, { lastProbeAt: recent, status: 'healthy' }, now) === false,
+    '1 小时内健康的仍会探（没有「不好用」证据）')
+  ok(check({}, { lastProbeAt: recent, status: 'inconclusive' }, now) === false,
+    '证据不足不算明确不可用，会继续探')
+  ok(check({}, { lastProbeAt: old, blocked: { kind: 'credential' }, lastProbe: { ok: false } }, now) === false,
+    '超过 1 小时的旧失败证据不再跳过，会重新探')
+  ok(check({}, { channelUnavailable: true, status: 'unknown' }, now) === true,
+    '渠道主模型已报不可用（channelUnavailable）也算不可用，直接跳过')
+  ok(check({}, null, now) === false && check({}, { lastProbeAt: recent, status: 'unknown' }, now) === false,
+    '没探过 / 没有证据的会探')
+}
+
 console.log('— 3. 方案悬停卡 / 展示切换 / 弹层排版 —')
 {
   ok(/probeRunMode\('probe-all-lite',[\s\S]{0,300}?liteTip\)/.test(app) && app.includes('class="probe-scheme-card" role="tooltip">${esc(tip)}'),
@@ -94,8 +136,11 @@ console.log('— 3. 方案悬停卡 / 展示切换 / 弹层排版 —')
   ok(/<span class="probe-site-group">\$\{siteModeActive \? '' : `<span class="probe-site-line">/.test(app) &&
      /probeActionHtml\(offer\.id\)/.test(app),
     '站点模式也显示分组胶囊（只省掉站点名，站点已在表头），分组不再看不到')
-  ok(/\.probe-site-group \{[^}]*flex-direction: column; align-items: flex-end/.test(css) && /\.probe-site-line \{[^}]*font-size: 10\.5px/.test(css),
-    '站点小字贴右并压在分组胶囊上方')
+  ok(/\.probe-site-group \{[^}]*flex-direction: column; align-items: flex-start/.test(css) && /\.probe-site-line \{[^}]*font-size: 10\.5px/.test(css),
+    '站点小字与分组胶囊竖排、左对齐')
+  ok(/\.probe-model \{[^}]*flex-direction: column/.test(css)
+    && /<span class="probe-name">[^\n]*<\/span><span class="probe-site-group">/.test(app),
+    '模型名在上、分组在下，不再并排互挤')
 }
 
 console.log('— 4. 探测进度：每个被探测的模型行各自显示，结束后不残留 —')
@@ -115,20 +160,29 @@ console.log('— 4. 探测进度：每个被探测的模型行各自显示，结
     '模型名后面不再硬插进度块')
   ok(/\.probe-row-prog-bar i/.test(css) && /\.probe-row-prog\.running/.test(css),
     '行内进度条有样式（进行中 / 完成 / 失败）')
-  ok(app.includes('offers[data.offerId] = { stage: data.stage'), 'SSE 的 stage 事件按 offerId 落到各自的行')
+  ok(/offers\[data\.offerId\] = \{[\s\S]{0,140}stage: data\.stage/.test(app), 'SSE 的 stage 事件按 offerId 落到各自的行')
   ok(!app.includes('class="probe-progress'), '不再有那条看不出是谁在跑的总进度条')
   ok(app.includes('const finish = (result) =>') && app.includes('try { source.close() }') && app.includes('resolve(result)'),
     'watchProbeJob 定义了 finish：done/close 真的会结束等待（之前 finish 未定义 → 永远卡在「正在启动探测…」）')
   ok(!app.includes('source.onmessage = handle'), '只监听具名 SSE 事件，同一帧不会进 handle 两次')
   ok(/if \(job\.done\) closeStream\(\)/.test(server) && server.includes('if (!res.writableEnded) res.end()'),
     '服务端推完 close 会结束响应；晚连上来的连接也能收尾')
-  ok(app.includes('probeProgressClearTimer = setTimeout') && app.includes('}, 3000)'),
+  ok(app.includes('scheduleProbeProgressClear') && app.includes('}, 3000)'),
     '任务收尾后延迟收起行内进度，不残留在页面上')
+  ok(app.includes('不重置整个 offers') && app.includes('entry?.jobId === jobId'),
+    '并发探测不重置其他行进度，收尾只清理本任务的行')
+  ok(/const runningText = stageText/.test(app) && app.includes('stageText = String(p.message'),
+    '进度条文字实时显示当前阶段（预检 / 1/4 指纹…）')
+  const probeSrc = await readFile(join(ROOT, 'core/probe/probe.js'), 'utf8')
+  ok(probeSrc.includes('onStep = null') && probeSrc.includes('onStep?.({ index, total: totalSteps, label })')
+    && probeSrc.includes('3/4 缓存预热') && probeSrc.includes('4/4 缓存复测')
+    && runner.includes('onStep: (step) => emit('),
+    '探测请求按 1/4…4/4 逐步上报阶段')
   ok(runner.includes("stage: 'done', ok: false, message: `预检未过（${pre.layer}）：${pre.error}`"),
     '预检失败也会发 done 阶段收尾（行内进度不会一直卡在「连接站点 / 检查 Key」）')
   ok(runner.includes("stage: 'done', ok: false, message: 'Key 解密失败'") && runner.includes("stage: 'done', ok: false, message: '站点不存在'"),
     'Key 解密失败 / 站点不存在这些提前退出也发 done 收尾')
-  ok(app.includes('const tip = p.message || text'), '行内「探测失败」悬停能看到失败原因原文')
+  ok(app.includes('const tip = stageText || text'), '行内「探测失败」悬停能看到失败原因原文')
 }
 
 console.log('— 5. 渠道状态应用到模型状态：探针页 / 决策页只展示不改路由 —')
@@ -153,10 +207,11 @@ console.log('— 5. 渠道状态应用到模型状态：探针页 / 决策页只
     '渠道错误/失败/离线映射为不可用，降级映射为降级')
   ok(app.includes('来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分'),
     '徽章提示明确主模型报错接入准入、降级只提示')
-  ok(app.includes('channelGroupNote(channel)') && /channelStatusBadge\(channelStatus\)/.test(app),
-    '探针页与决策页都在无探针结论时标出对应渠道分组')
-  ok(/\.probe-channel-src \{/.test(css) && /\.probe-channel-group \{/.test(css),
-    '徽章上有独立的「渠道」来源小标与渠道分组标注样式')
+  ok(!app.includes('channelGroupNote') && /\.probe-channel-group \{/.test(css) === false
+    && app.includes('渠道分组') && app.includes('${t(\'渠道分组\')}：${groupDisplay'),
+    '状态列不再重复显示「渠道分组」小字（分组已在首列，渠道分组仅留在悬浮说明/详情）')
+  ok(!/\.probe-channel-src \{/.test(css) && app.includes('from-channel'),
+    '渠道徽章不再挂「· 渠道」来源小标，改用信号图标区分来源')
   ok(app.includes("if (name === 'decision' || name === 'probes')") && app.includes('ensureDecisionChannelMetrics()'),
     '进探针页预热渠道状态后台缓存，再刷 state 才看得到兜底')
   ok(i18n.includes("'来自渠道状态：主模型报错接入准入失败，降级只提示；不改探针评分'"),

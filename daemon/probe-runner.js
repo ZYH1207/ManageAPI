@@ -296,6 +296,13 @@ export async function runProbes({ providerId, offerId, offerIds, limit = 5, lite
       model: offer.upstreamName,
       timeoutMs: db.settings.probeTimeoutMs || 45000,
       ...shape,
+      onStep: (step) => emit({
+        ...stage(index),
+        stage: 'requests',
+        step: step.index,
+        steps: step.total,
+        message: step.label,
+      }),
     })
     record.preflight = { layer: null, ms: pre.ms, modelCount: pre.modelCount }
     // 先只收集结果，落盘在批量网络异常判断之后（见下）

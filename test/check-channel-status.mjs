@@ -257,8 +257,27 @@ try {
     && siblingAssign?.channelSiblingStatus?.model === 'gemini-4-hydrogen',
     '同分组其他模型没有单独渠道记录时挂「可能不可用」提示（非错误状态、不触发准入失败）',
     JSON.stringify(siblingAssign))
+  ok(siblingAssign?.channelSiblingStatus?.status === 'possible-unavailable'
+    && siblingAssign?.channelSiblingStatus?.primaryStatus === 'error',
+    '主模型报错 → 同组其它模型标 possible-unavailable', JSON.stringify(siblingAssign))
   ok(assignments?.get('o_o2')?.channelSiblingStatus === null,
     '不同分组的模型不继承同组主模型报错提示')
+
+  // 主模型降级 → 同组其它模型也应标「可能降级」，与主模型不可用时标「可能不可用」同一套逻辑
+  monitorItems = [{ ...monitorItems[0], primary_status: 'degraded' }]
+  await statusOf()
+  const degradedAssign = serverModule.__testChannelStatusAssignments?.([
+    { id: 'o_h2', providerId: provider.id, group: 'g-gemini', upstreamName: 'gemini-4-hydrogen', modelKey: 'gemini-4-hydrogen' },
+    { id: 'o_n2', providerId: provider.id, group: 'g-gemini', upstreamName: 'gemini-4-neon', modelKey: 'gemini-4-neon' },
+  ])
+  const degradedSibling = degradedAssign?.get('o_n2')
+  ok(degradedAssign?.get('o_h2')?.channelStatus?.status === 'degraded'
+    && !degradedAssign?.get('o_h2')?.channelSiblingStatus,
+    '主模型自己拿渠道降级状态，不重复挂同组提示')
+  ok(degradedSibling?.channelSiblingStatus?.status === 'possible-degraded'
+    && degradedSibling?.channelSiblingStatus?.primaryStatus === 'degraded',
+    '主模型降级 → 同组其它模型标 possible-degraded（与不可用逻辑统一）', JSON.stringify(degradedSibling))
+  monitorItems = null
   const channelAdmission = routerModule.admissionOf({
     channelUnavailable: true,
     channelFailureText: channelFailure?.text || '渠道状态不可用',
@@ -426,12 +445,27 @@ try {
     '可用率列同样是探针/流量优先，渠道可用率只在没有探针/流量时兜底')
   ok(app.includes('probeMetrics.availability') && app.includes('probeMetrics.ttft') && app.includes('probeMetrics.evidenceNote'),
     '探针表可用率、TTFT、最近证据列按新优先级渲染')
+  ok(probeFn.includes('const probeTtft = probeFresh ? probeTtftRaw : null')
+    && probeFn.includes('const probeAvail = probeFresh ? probeAvailRaw : null')
+    && app.includes("probeMetrics.probeFresh ? pctCell(score?.fingerprintRate) : '—'")
+    && app.includes('探针证据已过期（超过 1 小时），数值已隐藏'),
+    '超过 1 小时的探针数据（可用率/指纹/截断/计费/TTFT）不再显示')
   ok(app.includes("'channel-unavailable'") && serverSource.includes('channelUnavailable')
     && routerSource.includes('channelUnavailable') && ladderSource.includes('channelUnavailable'),
     '渠道不可用已接入评分标记、准入、兜底阶梯与页面标签')
   ok(app.includes('channelSiblingBadge') && app.includes('channelSiblingDetailHtml')
-    && app.includes('siblingBadgeHtml') && app.includes('可能不可用') && i18n.includes("'可能不可用'"),
-    '同分组主模型报错时其他模型显示黄色「可能不可用 · 渠道」提示（探针页 + 决策页），且不阻断')
+    && app.includes('siblingBadgeHtml') && app.includes('可能不可用') && i18n.includes("'可能不可用'")
+    && app.includes('可能降级') && i18n.includes("'可能降级'"),
+    '同分组主模型报错/降级时其他模型分别显示「可能不可用」/「可能降级」（探针页 + 决策页），且不阻断')
+  const badgeFn = app.slice(app.indexOf('function channelStatusBadge'), app.indexOf('function channelSiblingDegraded'))
+  const sibFn = app.slice(app.indexOf('function channelSiblingBadge'), app.indexOf('function channelSiblingDetailHtml'))
+  ok(!badgeFn.includes('probe-channel-src') && !sibFn.includes('probe-channel-src')
+    && !sibFn.includes("t('渠道')"),
+    '徽章不再带「· 渠道」后缀，来源写进悬浮说明')
+  ok(badgeFn.includes('from-channel') && badgeFn.includes("icon('signal')")
+    && sibFn.includes('from-channel') && sibFn.includes("icon('signal')")
+    && cssSource.includes('.badge.from-channel svg'),
+    '渠道来源徽章用信号图标区分，颜色只表示严重度')
   ok(routerSource.includes('channelSiblingStatus: score?.channelSiblingStatus') && serverSource.includes("channelSiblingStatus = {"),
     '评分/决策候选传递同组提示字段，不参与 admission')
   ok(i18n.includes("'渠道不可用'"), '渠道不可用标签有中英词典')
@@ -443,8 +477,8 @@ try {
   ok(!cssSource.includes('.probe-table td:nth-child(2) .badge.ok::before')
     && !cssSource.includes('.dec-table td[data-col="status"] .badge.possible::before'),
     '状态列不再加前置色点（按钮式观感已还原）')
-  ok(app.includes("slow: { label: '慢速', cls: 'danger' }") && app.includes('class="badge possible"'),
-    '慢速恢复红色档，可能不可用仍是橙色档')
+  ok(app.includes("slow: { label: '慢速', cls: 'danger' }") && app.includes('from-channel possible'),
+    '慢速恢复红色档，可能不可用仍是橙色档；渠道来源带信号图标类')
   ok(i18n.includes("'可用率 · 1 小时'") && serverSource.includes('channelTimelineStats'),
     '近 1 小时可用率计算与文案已接入')
   ok(app.includes('metricSourceLabel') && app.includes('ensureDecisionChannelMetrics'),

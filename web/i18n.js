@@ -3018,3 +3018,22 @@ Object.assign(EN, {
   "真实响应异常": "Bad real responses",
   "推理测试不达标：随机短题答错 2 道以上，模型可能被降智/量化": "Reasoning check failed: 2+ randomized short questions were wrong — the model may be quantized or downgraded"
 })
+
+Object.assign(EN, {
+  '跳过 1 小时内明确不可用': 'Skip clearly unavailable (1h)',
+  '{n} / {total} 个': '{n} / {total}',
+  '1 小时内探过且明确不可用（Key 无效、冷却中、不可用、结果可疑）的模型跳过不探；超过 1 小时或没有明确失败证据的照常探':
+    'Skip models probed within the last hour with clear failure evidence (invalid key, cooling down, unavailable, suspicious); older or unproven models are still probed',
+})
+
+Object.assign(EN, {
+  '可能降级': 'Possibly degraded',
+  '来自渠道状态：同一分组的 {model} 在渠道状态里降级；此模型没有单独渠道记录，只提示可能降级，不阻断准入':
+    'From channel status: the primary model {model} in the same group is degraded; this model has no separate channel record, shown as possibly degraded only and not blocked from admission',
+  '来自渠道状态：同一分组的 {model} 在渠道状态里报错；此模型没有单独渠道记录，只提示可能不可用，不阻断准入':
+    'From channel status: the primary model {model} in the same group reports an error; this model has no separate channel record, shown as possibly unavailable only and not blocked from admission',
+})
+
+Object.assign(EN, {
+  '探针证据已过期（超过 1 小时），数值已隐藏': 'Probe evidence is stale (over 1 hour); values hidden',
+})

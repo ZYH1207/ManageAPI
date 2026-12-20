@@ -1298,12 +1298,12 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 button.probe-action-btn { min-width: 68px; justify-content: center; }
 .probe-row-prog {
   display: inline-flex; align-items: center; gap: 5px; flex: none;
-  max-width: 132px; min-width: 96px; padding: 4px 6px;
+  max-width: 166px; min-width: 112px; padding: 4px 6px;
   border-color: transparent; background: transparent; color: var(--muted);
   cursor: default;
 }
 .probe-row-prog-bar {
-  flex: none; width: 28px; height: 4px; border-radius: 999px; overflow: hidden;
+  flex: none; width: 24px; height: 4px; border-radius: 999px; overflow: hidden;
   background: var(--border); display: inline-block;
 }
 .probe-row-prog-bar i {
@@ -1313,7 +1313,7 @@ button.probe-action-btn { min-width: 68px; justify-content: center; }
 .probe-row-prog.ok .probe-row-prog-bar i { background: var(--success); }
 .probe-row-prog.bad .probe-row-prog-bar i { background: var(--danger); }
 .probe-row-prog-text {
-  font-size: 11px; color: var(--muted); white-space: nowrap;
+  font-size: 10.5px; color: var(--muted); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
 .probe-row-prog.running .probe-row-prog-text {
@@ -1326,15 +1326,8 @@ button.probe-action-btn { min-width: 68px; justify-content: center; }
 .probe-row-prog.ok .probe-row-prog-text { color: var(--accent); }
 .probe-row-prog.bad .probe-row-prog-text { color: var(--danger); }
 
-/* 没有探针结论时顶上的渠道状态：徽章本身沿用正确/告警色，右边另加一个中性小字
-   标明来源，免得用户把它误认成刚探出来的结论。 */
-.probe-channel-src {
-  margin-left: 5px; padding-left: 5px; border-left: 1px solid currentColor;
-  font-size: 9.5px; font-weight: 500; opacity: 0.75;
-}
-.probe-channel-group {
-  margin-top: 3px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+/* 没有探针结论时顶上的渠道状态：徽章只写状态（不可用 / 降级 / 可能不可用 / 可能降级），
+   来源与渠道名放在悬浮说明与展开详情里，不再在徽章后面挂「· 渠道」小字。 */
 
 .probe-run-mode { position: relative; display: inline-flex; align-items: stretch; }
 .probe-run-mode > .primary { border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -1908,11 +1901,11 @@ a.icon-btn:hover { text-decoration: none; }
    以前是默认的 table-layout:auto，模型名一长第一列就变宽，状态和后面四个百分比列
    整体往右挪——同一个页面上各站点的列边界都不一样，看着就是歪的。
    现在除模型列吃剩余宽度，其余列都钉成 px（见 app.js 的 PROBE_COLS），列边界全部一致。 */
-.probe-table { table-layout: fixed; min-width: 940px; }
+.probe-table { table-layout: fixed; min-width: 1020px; }
 .probe-table th, .probe-table td { padding-left: 10px; padding-right: 10px; }
 /* 模型名超出列宽就省略号，别把后面的列挤走；全名在 title 里 */
 /* 站点/分组竖排块需要 flex 布局，旧的 nowrap/block 规则会把竖排拍平 */
-.probe-table .probe-model { display: flex; overflow: hidden; text-overflow: clip; white-space: nowrap; }
+.probe-table .probe-model { display: flex; flex-direction: column; align-items: flex-start; overflow: hidden; text-overflow: clip; white-space: nowrap; }
 /* 状态可能是「Key 无效或没权限 · 冷却中」这类长标签：列内允许换行显示全文，
    不再截成「Key 无效或没…」；列宽已在 PROBE_COLS 里给足，换行只在极长时发生 */
 .probe-table td:nth-child(2) .badge {
@@ -2237,6 +2230,10 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 /* 可能不可用（同分组主模型渠道报错）：橙色档，比黄重、比红轻 */
 .badge.possible { background: var(--manual-soft); color: var(--manual); }
 .badge.danger { background: var(--danger-soft); color: var(--danger); }
+/* 渠道状态来源徽章：颜色仍只表示严重度（红=不可用、黄=降级、橙=可能不可用），
+   前面的信号图标表示「来自渠道状态」；探针结论的徽章没有图标。 */
+.badge.from-channel { display: inline-flex; align-items: center; gap: 4px; }
+.badge.from-channel svg { width: 11px; height: 11px; flex: none; opacity: 0.85; }
 /* 长期验证「必须手动」= 橙色：比黄重、比红轻，和「已失效」的红要能分开 */
 .badge.manual { background: var(--manual-soft); color: var(--manual); }
 
@@ -2432,14 +2429,22 @@ td input.ratio { width: 64px; }
 /* 探针「模型模式」：第一列仍是 模型名 + 分组胶囊，只在分组胶囊上方补一行站点名。
    不要在模型标题下面另起一块来源列表——那会把表格撑乱。
    站点和分组打包成一个竖排小块，flex:none 保证它们不被模型名挤成省略号。 */
-.probe-site-group { display: inline-flex; flex: none; flex-direction: column; align-items: flex-end; gap: 3px; margin-left: auto; }
+/* 第一列竖排：模型名在上（独占整列宽度），分组 / 站点在下。
+   以前模型名和分组胶囊并排，两边名字一长就互相挤成省略号。 */
+.probe-site-group {
+  display: inline-flex; flex: none; flex-direction: column; align-items: flex-start; gap: 3px;
+  margin-left: 0; max-width: 100%; min-width: 0;
+}
 .probe-site-line, .probe-no-group {
-  max-width: none; overflow: visible; text-overflow: clip;
-  color: var(--faint); text-align: right; white-space: nowrap;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  color: var(--faint); text-align: left; white-space: nowrap;
 }
 .probe-site-line { font-size: 10.5px; line-height: 1; }
 .probe-no-group { font-size: 10.5px; }
-.probe-site-group .badge { margin-left: 0 !important; max-width: 280px; align-self: flex-end; }
+.probe-site-group .badge {
+  margin-left: 0 !important; max-width: 100%; min-width: 0; align-self: flex-start;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .group-head .spread { font-size: 12px; color: var(--warn); background: var(--warn-soft); padding: 2px 8px; border-radius: 999px; }
 .group-head .official-chip { font-size: 12px; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums; }
 .group-head .count { font-size: 12px; color: var(--faint); margin-left: auto; }
@@ -5147,15 +5152,15 @@ body.prov-dragging .drop-zone { display: flex; }
 /* ---- 探针页：模型列限宽省略（模型名先让位，站点/分组始终可见） ---- */
 .probe-model {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  /* 注意不能用 100%：colgroup 给模型列分的是「剩余全部宽度」，100% 等于没限。
-   * 固定上限，先让模型名省略，站点和分组胶囊保持完整。 */
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
   width: 100%;
   min-width: 0;
 }
 .probe-name {
-  flex: 1 1 auto;
+  flex: none;
+  width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5195,7 +5200,7 @@ body.prov-dragging .drop-zone { display: flex; }
 /* 分组徽章本身也可能是一长串（这份数据里分组名带模型清单）：徽章同样省略，
  * 悬浮 title 看全文。没有这条，模型列限宽对长分组名无能为力。 */
 .probe-model .badge {
-  max-width: 280px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5810,3 +5815,11 @@ body.prov-dragging .drop-zone { display: flex; }
   .login-grid, .lt-facts { grid-template-columns: 1fr; }
 }
 
+
+/* 探针页「跳过 1 小时内明确不可用」选项 */
+.probe-skip-bad {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.probe-skip-bad input { margin: 0; accent-color: var(--accent); }
+.probe-skip-bad:hover { color: var(--text); }
