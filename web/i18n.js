@@ -3018,3 +3018,19 @@ Object.assign(EN, {
   "真实响应异常": "Bad real responses",
   "推理测试不达标：随机短题答错 2 道以上，模型可能被降智/量化": "Reasoning check failed: 2+ randomized short questions were wrong — the model may be quantized or downgraded"
 })
+
+Object.assign(EN, {
+  '未公布模型': 'No published models',
+  '后台分组': 'Admin groups',
+  '可用渠道': 'Available channels',
+  '模型广场': 'Model plaza',
+  '公开价格表': 'Public price list',
+  '本地已落价': 'Local pricing',
+  '本地': 'Local',
+  '渠道 {total} 条': '{total} channels',
+  '渠道 {total} 条（异常 {bad}）': '{total} channels ({bad} failing)',
+  '站点没有公布这个分组的模型价格': 'The site does not publish model prices for this group',
+  '，只知道分组倍率 {rate}': '; only the group multiplier {rate} is known',
+  '；已有 {n} 把 Key': '; {n} key(s) already exist',
+  '可以先建 Key，同步后再按这个倍率落价': 'You can create a key first; prices will apply this multiplier after sync',
+})

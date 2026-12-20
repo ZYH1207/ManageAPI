@@ -3320,16 +3320,199 @@ route('GET', /^\/api\/providers\/([\w-]+)\/groups$/, async (ctx) => {
  *
  * 写完之后全站的价格、比价、决策、路由会一起变——因为它们都读同一份 offers。
  */
-// 站点价目表（只读）：把站点「可用渠道 / 模型广场」公布的分组、模型、单价原样拉回来，
-// 让面板里能按 厂家 → 分组 → 模型 浏览，不用再开站点后台。
+/**
+ * 站点分组全集：后台分组表是权威，渠道状态 / 价目表只做补充。
+ *
+ * 模型广场只列站方愿意公开、且有模型的组，不能拿来当分组目录——实测 Rapid 的
+ * 渠道状态、模型广场、后台真正可建 Key 的分组三者对不上。所以这里做并集：
+ *   admin          /api/v1/groups/available（有 group id / 倍率，可建 Key）
+ *   channelStatus  渠道状态缓存里的 group_name（能看出这个组有没有渠道在跑）
+ *   pricing        可用渠道 / 模型广场 / /api/pricing 里出现过的组
+ * 每项带上 groupIds、rate、platforms、sources、channel 汇总，前端据此渲染全量分组。
+ * 后台分组表读不到（没填令牌 / 非 Sub2API）不报错，只是 sources 里没有 admin。
+ */
+async function collectProviderGroupDirectory(provider, pricing, { byId = null } = {}) {
+  const map = new Map()
+  const touch = (rawName) => {
+    const name = inv.normalizeGroup(rawName)
+    if (!name) return null
+    let row = map.get(name)
+    if (!row) {
+      row = { name, rate: null, groupIds: [], platforms: [], sources: [], channel: null }
+      map.set(name, row)
+    }
+    return row
+  }
+  const addPlatform = (row, platform) => {
+    const text = String(platform || '').trim()
+    if (text && !row.platforms.includes(text)) row.platforms.push(text)
+  }
+  const addSource = (row, source) => {
+    if (source && !row.sources.includes(source)) row.sources.push(source)
+  }
+  const pricingSources = String(pricing?.source || '')
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  for (const group of pricing?.groups || []) {
+    const row = touch(group?.name)
+    if (!row) continue
+    const rate = Number(group?.rate)
+    if (row.rate === null && Number.isFinite(rate)) row.rate = rate
+    if (group?.platform) addPlatform(row, group.platform)
+    for (const source of pricingSources) addSource(row, source)
+  }
+  for (const model of pricing?.byGroup || []) {
+    const row = touch(model?.group)
+    if (!row) continue
+    if (model?.platform) addPlatform(row, model.platform)
+    for (const source of pricingSources) addSource(row, source)
+  }
+  let adminIndex = byId
+  if (!adminIndex) {
+    try {
+      const adminToken = await inv.ensureAdminToken(provider.id)
+      if (adminToken) {
+        adminIndex = await withAdminToken(provider.id, (token) =>
+          providers.fetchGroupIndex({ baseUrl: provider.baseUrl, adminToken: token }),
+        )
+      }
+    } catch {
+      adminIndex = null
+    }
+  }
+  if (adminIndex) {
+    for (const group of adminIndex.values()) {
+      const row = touch(group?.name)
+      if (!row) continue
+      if (group?.id !== undefined && group?.id !== null && !row.groupIds.includes(Number(group.id))) {
+        row.groupIds.push(Number(group.id))
+      }
+      const rate = Number(group?.rate)
+      if (Number.isFinite(rate)) row.rate = rate
+      addSource(row, 'admin')
+    }
+  }
+  // 渠道状态只读内存缓存，不为打开定价页再打一轮站点（后台轮询会持续刷新它）
+  let channelItems = []
+  const metrics = channelMetricsStore.get(provider.id)
+  if (metrics && Array.isArray(metrics.items) && metrics.items.length > 0) {
+    channelItems = metrics.items
+  } else {
+    for (const [key, entry] of channelStatusCache) {
+      if (!key.startsWith(`${provider.id}:`)) continue
+      const items = entry?.data?.items
+      if (Array.isArray(items) && items.length > channelItems.length) channelItems = items
+    }
+  }
+  const channelSeen = new Map()
+  for (const item of channelItems) {
+    const row = touch(item?.group || item?.group_name)
+    if (!row) continue
+    addSource(row, 'channelStatus')
+    if (item?.provider) addPlatform(row, item.provider)
+    const status = String(item?.status || 'unknown').toLowerCase()
+    const stat = channelSeen.get(row.name) || { total: 0, bad: 0, degraded: 0 }
+    stat.total += 1
+    if (CHANNEL_BLOCK_STATUSES.has(status)) stat.bad += 1
+    else if (status === 'degraded' || status === 'warning') stat.degraded += 1
+    channelSeen.set(row.name, stat)
+  }
+  for (const [name, stat] of channelSeen) {
+    const row = map.get(name)
+    if (row) row.channel = stat
+  }
+  return [...map.values()]
+}
+
+/**
+ * 本地已落价的供给 → 站点定价宽表的一行。
+ *
+ * 站点没公布价格的分组（后台有、模型广场没列）在建好 Key 并同步/落价之后，
+ * 本地已经有供给和价格了；站点定价页只看站点接口的话会一直显示「没有公布」，
+ * 所以用本地供给补缺。行上标 local:true，界面明确区分「站方公布」和「本地已落价」。
+ *
+ * 价格口径和站点定价页一致：
+ *   - 倍率模式：offer.inPrice/outPrice 存的是原价，rate=offer.ratio；前端再乘倍率
+ *   - 价格模式（manual）：inPrice/outPrice 是最终价，rate=1，前端不再打折
+ *   - 缓存价在库里已经乘过倍率（applySitePricing 的 scaleTo），这里除回去还原原价，
+ *     否则前端按 rate 再乘一次会二次打折
+ */
+function localOfferToCatalogRow(offer, group, platform = null) {
+  const name = String(offer?.upstreamName || offer?.modelKey || '').trim()
+  if (!name) return null
+  const num = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v))
+  const ratioRaw = Number(offer?.ratio)
+  const ratioMode = offer?.pricingMode === 'ratio' && Number.isFinite(ratioRaw) && ratioRaw >= 0
+  const rate = ratioMode ? ratioRaw : 1
+  const baseOf = (v) => {
+    const n = num(v)
+    if (n === null) return null
+    if (!ratioMode || rate <= 0) return n
+    return Math.round((n / rate) * 1e6) / 1e6
+  }
+  if (offer?.priceUnit === 'per_call') {
+    return {
+      name,
+      group,
+      platform,
+      rate,
+      billingMode: 'per_request',
+      callPrice: num(offer.inPrice),
+      inPrice: null,
+      outPrice: null,
+      cacheReadPrice: null,
+      cacheWritePrice: null,
+      local: true,
+    }
+  }
+  return {
+    name,
+    group,
+    platform,
+    rate,
+    billingMode: 'token',
+    inPrice: num(offer.inPrice),
+    outPrice: num(offer.outPrice),
+    cacheReadPrice: baseOf(offer.cacheReadPrice),
+    cacheWritePrice: baseOf(offer.cacheWritePrice),
+    local: true,
+  }
+}
+
+// 站点价目表（只读）：把站点「可用渠道 / 模型广场」公布的分组、模型、单价拉回来，
+// 再并上后台分组表与渠道状态里的组；站点没公布、但本地已经落价的模型用本地供给补缺。
 route('GET', /^\/api\/providers\/([\w-]+)\/site-pricing$/, async (ctx) => {
   const fresh = ctx.query?.get('fresh') === '1'
-  const { pricing } = await loadProviderPricing(ctx.params[0], { fresh })
+  const { provider, pricing, db } = await loadProviderPricing(ctx.params[0], { fresh })
+  const groups = await collectProviderGroupDirectory(provider, pricing)
+  const published = Array.isArray(pricing.byGroup) ? pricing.byGroup : []
+  const seen = new Set(
+    published.map((m) => `${inv.normalizeGroup(m?.group)}::${inv.normalizeModelKey(m?.name)}`),
+  )
+  const byGroup = new Map(groups.map((g) => [g.name, g]))
+  const localModels = []
+  for (const offer of db.offers || []) {
+    if (offer.providerId !== provider.id || offer.delistedAt) continue
+    const group = inv.normalizeGroup(offer.group)
+    if (!group) continue
+    const key = `${group}::${inv.normalizeModelKey(offer.modelKey || offer.upstreamName)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const platform = byGroup.get(group)?.platforms?.[0] || null
+    const row = localOfferToCatalogRow(offer, group, platform)
+    if (!row) continue
+    if (row.billingMode !== 'per_request' && row.inPrice === null && row.outPrice === null
+      && row.cacheReadPrice === null && row.cacheWritePrice === null) continue
+    localModels.push(row)
+    const meta = byGroup.get(group)
+    if (meta && !meta.sources.includes('local')) meta.sources.push('local')
+  }
   return {
     providerId: ctx.params[0],
     source: pricing.source,
-    groups: pricing.groups || [],
-    models: pricing.byGroup || [],
+    groups,
+    models: [...published, ...localModels],
   }
 })
 
@@ -3360,21 +3543,31 @@ route('GET', /^\/api\/providers\/([\w-]+)\/key-groups$/, async (ctx) => {
     if (name) existing.set(name, (existing.get(name) || 0) + 1)
   }
   // 模型广场的分组顺序就是用户在这一页看到的顺序，以它为基准排
+  const directory = await collectProviderGroupDirectory(
+    provider,
+    pricing || { groups: [], byGroup: [] },
+    { byId },
+  )
+  const directoryByName = new Map(directory.map((g) => [g.name, g]))
   const names = []
   for (const model of pricing?.byGroup || []) {
     const name = normalize(model?.group)
     if (name && !names.includes(name)) names.push(name)
   }
-  for (const g of byId.values()) {
-    const name = normalize(g.name)
-    if (name && !names.includes(name)) names.push(name)
+  // 后台有、模型广场没公布的组也要出现，才能直接勾选建 Key
+  for (const group of directory) {
+    if (group?.name && !names.includes(group.name)) names.push(group.name)
   }
   const groups = names.map((name) => {
-    const ids = [...byId.values()].filter((g) => normalize(g.name) === name).map((g) => g.id)
+    const ids = [...new Set([
+      ...byId.values().filter((g) => normalize(g.name) === name).map((g) => g.id),
+      ...(directoryByName.get(name)?.groupIds || []),
+    ])]
+    const meta = directoryByName.get(name)
     return {
       name,
-      groupIds: [...new Set(ids)],
-      rate: [...byId.values()].find((g) => normalize(g.name) === name)?.rate ?? null,
+      groupIds: ids,
+      rate: [...byId.values()].find((g) => normalize(g.name) === name)?.rate ?? meta?.rate ?? null,
       existingKeys: existing.get(name) || 0,
       selectable: ids.length > 0 && !existing.has(name),
       reason: ids.length === 0
@@ -3382,6 +3575,9 @@ route('GET', /^\/api\/providers\/([\w-]+)\/key-groups$/, async (ctx) => {
         : existing.has(name)
           ? `这个分组已经有 ${existing.get(name)} 把 Key`
           : '',
+      sources: meta?.sources || [],
+      channel: meta?.channel || null,
+      platforms: meta?.platforms || [],
     }
   })
   return { providerId: provider.id, source: tokens.source, groups }

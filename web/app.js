@@ -5691,7 +5691,8 @@ const SITE_CATALOG_CACHE_MS = 7 * 24 * 60 * 60 * 1000
 function siteCatalogCacheKey(providerId) {
   // v3：价目表开始带分组倍率（rate）与宽表字段；v2 缓存里没有 rate，
   // 不换键的话打开还是一片「没有折后价」的旧数据，看起来像改动没上线
-  return `manageapi.siteCatalog.v3.${providerId}`
+  // v5：站点没公布价格的分组，本地建 Key / 同步 / 落价后用本地供给补价
+  return `manageapi.siteCatalog.v5.${providerId}`
 }
 function readSiteCatalogCache(providerId) {
   try {
@@ -5706,10 +5707,11 @@ async function loadSiteCatalog(providerId, { force = false } = {}) {
   const cached = readSiteCatalogCache(providerId)
   siteCatalog.error = ''
   if (cached) {
+    // 先用缓存立刻渲染，再后台刷新一次：建好 Key / 同步 / 落价之后再打开，
+    // 不能一直停在 7 天前的旧价格上（用户会以为新分组还是没定价）
     siteCatalog.data = cached.data
     siteCatalog.loading = false
     paintGroupModels()
-    if (!force && Date.now() - Number(cached.at || 0) < SITE_CATALOG_CACHE_MS) return
   } else {
     siteCatalog.loading = true
     paintGroupModels()
@@ -5760,23 +5762,96 @@ function siteCatalogView() {
     const d = siteCatalog.data
     if (!d) return `<div class="empty small"><p>${t('还没读取站点价目表')}</p></div>`
     const models = Array.isArray(d.models) ? d.models : []
-    if (models.length === 0) return `<div class="empty small"><p>${t('站点没有公布任何模型价格')}</p></div>`
+    // 分组目录 = 站点价目表里的组 + 后台分组表 + 渠道状态里的组。
+    // 模型广场只公布有模型的组，不能拿它当全集，否则后台有、广场没列的组既看不到也勾不上。
+    const directory = new Map()
+    for (const g of Array.isArray(d.groups) ? d.groups : []) {
+      const name = String(g?.name || '')
+      if (!name) continue
+      directory.set(name, {
+        ...g,
+        name,
+        rate: g?.rate ?? null,
+        groupIds: Array.isArray(g?.groupIds) ? [...g.groupIds] : [],
+        platforms: Array.isArray(g?.platforms) ? [...g.platforms] : [],
+        sources: Array.isArray(g?.sources) ? [...g.sources] : [],
+        channel: g?.channel || null,
+      })
+    }
+    for (const g of siteCatalogKeyGroups.groups || []) {
+      const name = String(g?.name || '')
+      if (!name) continue
+      const cur = directory.get(name) || {
+        name,
+        rate: null,
+        groupIds: [],
+        platforms: [],
+        sources: [],
+        channel: null,
+      }
+      directory.set(name, {
+        ...cur,
+        rate: cur.rate ?? g.rate ?? null,
+        groupIds: Array.isArray(g.groupIds) && g.groupIds.length ? g.groupIds : cur.groupIds,
+        existingKeys: g.existingKeys ?? cur.existingKeys ?? 0,
+        selectable: g.selectable ?? cur.selectable,
+        reason: g.reason || cur.reason || '',
+        sources: [...new Set([...(cur.sources || []), ...(Array.isArray(g.sources) ? g.sources : [])])],
+        platforms: [...new Set([...(cur.platforms || []), ...(Array.isArray(g.platforms) ? g.platforms : [])])],
+        channel: g.channel || cur.channel || null,
+      })
+    }
+    if (models.length === 0 && directory.size === 0) {
+      return `<div class="empty small"><p>${t('站点没有公布任何模型价格')}</p></div>`
+    }
     // 平台 → 分组 → 模型：平台用站点自己公布的口径（广场 groups.platform /
     // 渠道 platform / new-api vendors），不再按模型名前缀猜厂家
+    const OTHER_PLATFORM = '__no_models__'
+    const OTHER_LABEL = t('未公布模型')
     const platforms = new Map()
     for (const m of models) {
       const platform = String(m.platform || '').trim() || t('其它')
       const group = String(m.group || t('默认'))
+      if (!directory.has(group)) {
+        directory.set(group, {
+          name: group,
+          rate: m.rate ?? null,
+          groupIds: [],
+          platforms: [],
+          sources: [],
+          channel: null,
+        })
+      }
       if (!platforms.has(platform)) platforms.set(platform, { groups: new Map(), modelCount: 0 })
       const bucket = platforms.get(platform)
       if (!bucket.groups.has(group)) bucket.groups.set(group, [])
       bucket.groups.get(group).push(m)
       bucket.modelCount += 1
     }
+    // 没有公布模型的分组也要进清单：有渠道平台就归到对应平台，否则放「未公布模型」
+    for (const meta of directory.values()) {
+      const name = meta.name
+      const hasModels = [...platforms.values()].some((bucket) => bucket.groups.has(name))
+      if (hasModels) continue
+      let placed = false
+      for (const p of meta.platforms || []) {
+        const platform = String(p || '').trim()
+        if (!platform) continue
+        if (!platforms.has(platform)) platforms.set(platform, { groups: new Map(), modelCount: 0 })
+        const bucket = platforms.get(platform)
+        if (!bucket.groups.has(name)) bucket.groups.set(name, [])
+        placed = true
+      }
+      if (placed) continue
+      if (!platforms.has(OTHER_PLATFORM)) platforms.set(OTHER_PLATFORM, { groups: new Map(), modelCount: 0 })
+      const bucket = platforms.get(OTHER_PLATFORM)
+      if (!bucket.groups.has(name)) bucket.groups.set(name, [])
+    }
     // 站点标价的原样展示：数字收敛到 6 位小数，别把 0.7999999999999999 这种浮点尾巴带出来
     const num = (v) => (v === null || v === undefined ? '—' : String(Math.round(Number(v) * 1e6) / 1e6))
     // 平台和分组都用站点分组胶囊那套厂牌颜色，不再是整片白
     const platformChip = (platform) => {
+      if (platform === OTHER_PLATFORM) return 'vchip-mixed'
       const key = String(platform || '').toLowerCase()
       if (key === 'openai') return 'vchip-openai'
       if (key === 'anthropic') return 'vchip-anthropic'
@@ -5790,7 +5865,11 @@ function siteCatalogView() {
       const local = groupChipOf(providerId, group)
       return local && local !== 'vchip-mixed' ? local : platformChip(platform)
     }
-    const platformEntries = [...platforms.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    const platformEntries = [...platforms.entries()].sort((a, b) => {
+      if (a[0] === OTHER_PLATFORM && b[0] !== OTHER_PLATFORM) return 1
+      if (b[0] === OTHER_PLATFORM && a[0] !== OTHER_PLATFORM) return -1
+      return String(a[0]).localeCompare(String(b[0]))
+    })
     // 第一次打开默认选中第一个平台：照模型广场的版式，平台是一排胶囊，
     // 选中后下面直接是分组胶囊 + 该平台的各组宽表。仍然不是「全部分组默认铺开」。
     if (!siteCatalog.initialized) {
@@ -5804,9 +5883,30 @@ function siteCatalogView() {
     const bucket = platforms.get(selectedPlatform) || { groups: new Map(), modelCount: 0 }
     const rateOf = (v) =>
       v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v)
+    const metaOf = (group) => directory.get(group) || { name: group, sources: [], platforms: [], channel: null }
+    const SOURCE_LABEL = {
+      admin: t('后台分组'),
+      channelStatus: t('渠道状态'),
+      channels: t('可用渠道'),
+      plaza: t('模型广场'),
+      pricing: t('公开价格表'),
+      local: t('本地已落价'),
+    }
+    const sourceText = (meta) => {
+      const parts = (meta?.sources || []).map((s) => SOURCE_LABEL[s] || s).filter(Boolean)
+      const ch = meta?.channel
+      if (ch && ch.total > 0) {
+        parts.push(
+          ch.bad > 0
+            ? t('渠道 {total} 条（异常 {bad}）', { total: ch.total, bad: ch.bad })
+            : t('渠道 {total} 条', { total: ch.total }),
+        )
+      }
+      return parts.join(' · ')
+    }
     const groupEntries = [...bucket.groups.entries()].sort((a, b) => {
-      const ra = rateOf(a[1][0]?.rate)
-      const rb = rateOf(b[1][0]?.rate)
+      const ra = rateOf(a[1][0]?.rate ?? metaOf(a[0]).rate)
+      const rb = rateOf(b[1][0]?.rate ?? metaOf(b[0]).rate)
       if (ra !== null && rb !== null && ra !== rb) return ra - rb
       return a[0].localeCompare(b[0])
     })
@@ -5817,8 +5917,23 @@ function siteCatalogView() {
     const matchesQ = (m) => !q || String(m.name || '').toLowerCase().includes(q)
     const visibleGroups = groupEntries.filter(([group]) => !siteCatalog.openGroup || group === siteCatalog.openGroup)
 
-    const buildGroupSection = (platform, group, list) => {
-      const rate = rateOf(list[0]?.rate)
+    const buildGroupSection = (platform, group, list, meta = metaOf(group)) => {
+      const rate = rateOf(list[0]?.rate ?? meta.rate)
+      const sourceMeta = sourceText(meta)
+      const sourceTag = sourceMeta ? `<span class="rate-kv catalog-sources">${esc(sourceMeta)}</span>` : ''
+      if (list.length === 0) {
+        const existing = Number(meta.existingKeys) > 0
+          ? t('；已有 {n} 把 Key', { n: meta.existingKeys })
+          : ''
+        return `<div class="catalog-group">
+          <div class="catalog-group-head">
+            <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(groupDisplay(providerId, group))}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
+            <span class="grow"></span>${sourceTag}
+          </div>
+          <div class="empty small"><p><span>${t('站点没有公布这个分组的模型价格')}</span>${rate === null ? '' : `<span>${t('，只知道分组倍率 {rate}', { rate: `×${Math.round(rate * 1e4) / 1e4}` })}</span>`}${existing ? `<span>${existing}</span>` : ''}</p>
+          <p class="hint">${t('可以先建 Key，同步后再按这个倍率落价')}</p></div>
+        </div>`
+      }
       const mult = rate === null ? 1 : rate
       const paidPrice = (v) => (v === null || v === undefined ? '—' : num(Number(v) * mult))
       const officialPrice = (v) => (v === null || v === undefined ? '—' : num(v))
@@ -5837,7 +5952,7 @@ function siteCatalogView() {
         .sort((a, b) => String(a.name).localeCompare(String(b.name)))
         .map((m) => {
           const perCall = Boolean(m.billingMode && m.billingMode !== 'token')
-          const modelCell = `<td class="mono catalog-model-name">${esc(m.name)}${perCall ? ' <span class="badge">按次</span>' : ''}</td>`
+          const modelCell = `<td class="mono catalog-model-name">${esc(m.name)}${perCall ? ' <span class="badge">按次</span>' : ''}${m.local ? ' <span class="badge">本地</span>' : ''}</td>`
           if (perCall) {
             return `<tr>${modelCell}
               <td class="num catalog-paid">${esc(num(m.callPrice))} / 次</td><td class="num catalog-paid">—</td><td class="catalog-cache catalog-paid">—</td>
@@ -5858,7 +5973,7 @@ function siteCatalogView() {
       return `<div class="catalog-group">
         <div class="catalog-group-head">
           <b class="catalog-group-name group-chip ${groupChip(platform, group)}">${esc(groupDisplay(providerId, group))}</b>${rate === null ? '' : `<span class="rate-kv catalog-rate-chip">×${Math.round(rate * 1e4) / 1e4}</span>`}
-          <span class="grow"></span><span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
+          <span class="grow"></span>${sourceTag}<span class="rate-kv">${t('{n} 个模型', { n: list.length })}</span>
         </div>
         <div class="catalog-table-wrap"><table class="catalog-price-table">
           <thead>
@@ -5879,24 +5994,28 @@ function siteCatalogView() {
     }
 
     const platformChips = platformEntries
-      .map(([platform, b]) => `<button type="button" class="group-chip catalog-pick-chip ${platformChip(platform)}${platform === selectedPlatform ? ' is-on' : ''}" data-act="catalog-pick-platform" data-platform="${esc(platform)}">${esc(platform)} <span class="catalog-chip-count">${b.modelCount}</span></button>`)
+      .map(([platform, b]) => {
+        const label = platform === OTHER_PLATFORM ? OTHER_LABEL : platform
+        const count = b.modelCount > 0 ? b.modelCount : b.groups.size
+        return `<button type="button" class="group-chip catalog-pick-chip ${platformChip(platform)}${platform === selectedPlatform ? ' is-on' : ''}" data-act="catalog-pick-platform" data-platform="${esc(platform)}">${esc(label)} <span class="catalog-chip-count">${count}</span></button>`
+      })
       .join('')
-    const keyGroupInfo = new Map(
-      (siteCatalogKeyGroups.groups || []).map((g) => [String(g.name || ''), g]),
-    )
     const groupChips = groupEntries
       .map(([group, list]) => {
-        const info = keyGroupInfo.get(group)
+        const info = metaOf(group)
         // 这个 chip 同时是「看这个分组模型」的筛选入口，不能因为已有 Key 就禁用。
         // 已有 Key 只影响创建：允许勾选，真正创建时后端会跳过。
         const checked = siteCatalogKeySelection.has(group)
         const stat = info && info.existingKeys > 0
           ? `<span class="catalog-chip-count" title="${t('这个分组已经有 {n} 把 Key，创建时会自动跳过', { n: info.existingKeys })}">已有 ${info.existingKeys}</span>`
           : `<span class="catalog-chip-count">${list.length}</span>`
-        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" title="${esc(t('点开看这个分组里的模型；勾选后创建 Key，已有 Key 会自动跳过'))}">${checked ? '☑' : '☐'} ${esc(groupDisplay(providerId, group))} ${stat}</button>`
+        const src = sourceText(info)
+        const title = `${t('点开看这个分组里的模型；勾选后创建 Key，已有 Key 会自动跳过')}${src ? ` · ${src}` : ''}`
+        return `<button type="button" class="group-chip catalog-pick-chip ${groupChip(selectedPlatform, group)}${siteCatalog.openGroup === group ? ' is-on' : ''}${checked ? ' is-key-picked' : ''}" data-act="catalog-pick-group-key" data-group="${esc(group)}" title="${esc(title)}">${checked ? '☑' : '☐'} ${esc(groupDisplay(providerId, group))} ${stat}</button>`
       })
       .join('')
-    const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list)).join('')
+    const sections = visibleGroups.map(([group, list]) => buildGroupSection(selectedPlatform, group, list, metaOf(group))).join('')
+    const selectedPlatformLabel = selectedPlatform === OTHER_PLATFORM ? OTHER_LABEL : selectedPlatform || t('其它')
     return `
       <div class="catalog-chips">
         <span class="catalog-chip-label">${t('平台')}</span>
@@ -5913,7 +6032,7 @@ function siteCatalogView() {
         <span class="catalog-chip-label">${t('模型')}</span>
         <input id="catalog-model-search" class="search" type="search" placeholder="${t('搜索模型名称')}" value="${esc(siteCatalog.q || '')}" />
       </div>
-      <div class="catalog-section-title"><b>${esc(selectedPlatform || t('其它'))}</b><span class="hint">${t('{n} 个分组', { n: visibleGroups.length })}</span></div>
+      <div class="catalog-section-title"><b>${esc(selectedPlatformLabel)}</b><span class="hint">${t('{n} 个分组', { n: visibleGroups.length })}</span></div>
       <div class="catalog-groups">${sections || `<div class="empty small"><p>${q ? t('没有匹配的模型') : t('这个平台没有公布模型价格')}</p></div>`}</div>`
   })()
   return {
@@ -14552,7 +14671,8 @@ if (chartSiteBtn) {
         siteCatalogKeySelection.clear()
         await Promise.all([loadSiteCatalog(providerId, { force: true }), loadSiteCatalogKeyGroups(providerId)])
         render()
-        toast(t('已建 {created} 把，失败 {failed} 把', { created: r.created || 0, failed: r.failed || 0 }), Boolean(r.failed))
+        if (r.created === 0 && r.skippedReason) toast(r.skippedReason, true)
+        else toast(t('已建 {created} 把，失败 {failed} 把', { created: r.created || 0, failed: r.failed || 0 }), Boolean(r.failed))
       } catch (error) {
         toast(error.message || String(error), true)
       }

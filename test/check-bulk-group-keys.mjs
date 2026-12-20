@@ -58,6 +58,12 @@ const site = http.createServer(async (req, res) => {
       { id: 4, name: '无模型分组', rate_multiplier: 1 },
     ] })
   }
+  if (url.pathname === '/api/v1/channel-monitors') {
+    return send(200, { data: { items: [
+      { id: 1, name: '【0.5】g0', group_name: 'g0', primary_model: 'm0', primary_status: 'operational', provider: 'openai' },
+      { id: 2, name: '【0.2】只有渠道状态', group_name: '只有渠道状态', primary_model: 'm9', primary_status: 'error', provider: 'deepseek' },
+    ] } })
+  }
   if (url.pathname === '/api/v1/keys' && req.method === 'POST') {
     inFlight += 1
     maxConcurrent = Math.max(maxConcurrent, inFlight)
@@ -113,8 +119,50 @@ try {
   ok(Array.isArray(state.groups), '返回分组数组', JSON.stringify(state).slice(0, 200))
   const g1 = state.groups.find((g) => g.name === 'g1')
   const g0 = state.groups.find((g) => g.name === 'g0')
+  const g4 = state.groups.find((g) => g.name === '无模型分组')
   ok(g1 && g1.selectable === true && g1.groupIds.includes(2), 'g1 可建且带后台 id', JSON.stringify(g1))
   ok(g0 && g0.selectable === false && g0.existingKeys === 1, '已有 Key 的 g0 不可重复建', JSON.stringify(g0))
+  ok(g4 && g4.selectable === true && g4.groupIds.includes(4) && g4.rate === 1,
+    '后台有、模型广场没公布的组也进候选且可建', JSON.stringify(g4))
+
+  console.log('\n[2.5] site-pricing：并上后台分组表与渠道状态的分组全集')
+  await call('GET', `/api/channels/status?days=7&refresh=1&providerId=${provider.id}`)
+  const catalog = await call('GET', `/api/providers/${provider.id}/site-pricing?fresh=1`)
+  const dir = new Map((catalog.groups || []).map((g) => [g.name, g]))
+  ok(dir.has('无模型分组') && dir.get('无模型分组').groupIds.includes(4)
+    && dir.get('无模型分组').sources.includes('admin'),
+    '后台专有分组出现在站点定价分组目录里', JSON.stringify(dir.get('无模型分组')))
+  ok(dir.has('只有渠道状态') && dir.get('只有渠道状态').sources.includes('channelStatus')
+    && dir.get('只有渠道状态').channel?.total === 1 && dir.get('只有渠道状态').channel?.bad === 1,
+    '渠道状态里的分组也进目录并带渠道汇总', JSON.stringify(dir.get('只有渠道状态')))
+  ok(dir.has('g1') && dir.get('g1').sources.includes('admin') && dir.get('g1').sources.includes('plaza'),
+    '同一分组保留多来源标记', JSON.stringify(dir.get('g1')))
+
+  // 建好 Key 并落价后：站点没公布价格的分组用本地供给补价，且缓存价还原成原价（不二次打折）
+  await store.mutate((db) => {
+    db.offers.push({
+      id: 'o_local_1',
+      providerId: provider.id,
+      modelKey: 'local-m',
+      upstreamName: 'local-m',
+      group: '无模型分组',
+      inPrice: 2,
+      outPrice: 8,
+      cacheReadPrice: 0.5,
+      ratio: 0.5,
+      siteRatio: 0.5,
+      pricingMode: 'ratio',
+      priceUnit: 'per_mtok',
+      currency: 'USD',
+    })
+  })
+  const catalog2 = await call('GET', `/api/providers/${provider.id}/site-pricing?fresh=1`)
+  const localRow = (catalog2.models || []).find((m) => m.group === '无模型分组' && m.name === 'local-m')
+  const localGroup = (catalog2.groups || []).find((g) => g.name === '无模型分组')
+  ok(localRow && localRow.local === true && localRow.rate === 0.5
+    && localRow.inPrice === 2 && localRow.cacheReadPrice === 1,
+    '本地已落价的模型补进站点定价，缓存原价按倍率还原', JSON.stringify(localRow))
+  ok(localGroup && localGroup.sources.includes('local'), '分组来源标出本地已落价', JSON.stringify(localGroup))
 
   console.log('\n[3] 勾选两个分组：创建两把 Key，并发不超过 2')
   state = await call('POST', `/api/providers/${provider.id}/create-group-keys`, {

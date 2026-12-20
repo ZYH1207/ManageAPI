@@ -1228,6 +1228,10 @@ console.log('\n[批量建 Key] 站点定价页按分组多选，只创建所选�
   ok(!/catalog-pick-chip[^`]*disabled/.test(app), '分组胶囊保留浏览能力，不输出 disabled')
   const cssBulk = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
   ok(cssBulk.includes('.catalog-pick-chip.is-key-picked'), '勾选态有独立样式')
+  ok(app.includes('manageapi.siteCatalog.v5.') && app.includes("Array.isArray(d.groups)") && app.includes('__no_models__'),
+    '站点定价页用并集后的分组目录渲染，未公布模型的后台分组也有独立分区')
+  ok(app.includes('sourceText') && app.includes('后台分组') && app.includes('渠道 {total} 条'),
+    '分组上标出来源与渠道状态汇总')
 }
 
 console.log('\n[自动登录回归] 手动选验证码 + 已有登录态入口都要在新面板上可用')
