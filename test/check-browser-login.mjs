@@ -152,6 +152,79 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   bl.resetBrowserLoginsForTest()
 }
 
+// 1.5 自动续期触发弹浏览器前先发「即将进行浏览器验证」通知，且通知早于窗口弹出
+{
+  const { readFile: rfn } = await import('node:fs/promises')
+  const notifyMod = await import(join(root, 'core/notify/desktop.js'))
+  const ran = []
+  const sent = await notifyMod.desktopNotify({
+    title: '即将进行浏览器验证',
+    body: '站点「测试站」即将打开浏览器',
+    platform: 'darwin',
+    run: (cmd, args, _opts, cb) => { ran.push({ cmd, args }); cb(null) },
+  })
+  if (sent && ran[0]?.cmd === 'osascript' && /display notification/.test(ran[0].args[1])
+    && /即将进行浏览器验证/.test(ran[0].args[1]) && /测试站/.test(ran[0].args[1])) {
+    ok('macOS 桌面通知用 osascript，文案写明即将进行浏览器验证与站点名')
+  } else bad('桌面通知命令', JSON.stringify(ran))
+
+  // 已知需人工验证的站（image）：自动触发时通知必须先于驱动创建
+  bl.resetBrowserLoginsForTest()
+  await seed({ id: 'p-auto-notify-hard', extra: { captchaKind: 'image' } })
+  const events = []
+  const { driver } = fakeDriver({ readTokens: () => null })
+  const origReveal = driver.reveal
+  driver.reveal = async () => { events.push('reveal'); return origReveal() }
+  const hardRes = await bl.runBrowserLogin('p-auto-notify-hard', {
+    driver: () => { events.push('driver'); return driver },
+    manualTimeoutMs: 50,
+    autoTriggered: true,
+    credential: { user: 'auto@example.com', password: PASSWORD },
+    notify: async (n) => { events.push(`notify:${n.title}`) },
+  })
+  if (hardRes.phase === 'needs-manual' && events[0] === 'notify:即将进行浏览器验证'
+    && events.indexOf('notify:即将进行浏览器验证') < events.indexOf('driver')
+    && events.indexOf('driver') < events.indexOf('reveal')
+    && events.filter((e) => e.startsWith('notify:')).length === 1) {
+    ok('自动触发 + 已知需人工：通知只发一次，且在窗口弹出之前', events.join(' → '))
+  } else bad('自动通知时机', `${JSON.stringify(hardRes)} ${events.join(' → ')}`)
+  await new Promise((r) => setTimeout(r, 120))
+  bl.resetBrowserLoginsForTest()
+
+  // 未知验证码、Turnstile 超时转人工：通知同样在 reveal 前
+  await seed({ id: 'p-auto-notify-manual' })
+  const events2 = []
+  const f2 = fakeDriver({ readTokens: () => null, waitTurnstile: () => ({ ok: false, reason: 'timeout' }) })
+  const origReveal2 = f2.driver.reveal
+  f2.driver.reveal = async () => { events2.push('reveal'); return origReveal2() }
+  const turnRes = await bl.runBrowserLogin('p-auto-notify-manual', {
+    driver: () => f2.driver,
+    manualTimeoutMs: 50,
+    autoTriggered: true,
+    notify: async (n) => { events2.push(`notify:${n.title}`) },
+  })
+  if (turnRes.phase === 'needs-manual' && events2[0] === 'notify:即将进行浏览器验证'
+    && events2.indexOf('notify:即将进行浏览器验证') < events2.indexOf('reveal')) {
+    ok('自动触发 + Turnstile 超时转人工：通知在 reveal 前发出', events2.join(' → '))
+  } else bad('Turnstile 转人工通知', `${JSON.stringify(turnRes)} ${events2.join(' → ')}`)
+  await new Promise((r) => setTimeout(r, 120))
+  bl.resetBrowserLoginsForTest()
+
+  // 用户手动点自动登录（未带 autoTriggered）不发自动通知
+  await seed({ id: 'p-manual-notify', extra: { captchaKind: 'image' } })
+  const manualNotices = []
+  await bl.runBrowserLogin('p-manual-notify', {
+    driver: () => fakeDriver({ readTokens: () => null }).driver,
+    manualTimeoutMs: 40,
+    credential: { user: 'manual@example.com', password: PASSWORD },
+    notify: async (n) => { manualNotices.push(n) },
+  })
+  if (manualNotices.length === 0) ok('用户手动触发的浏览器登录不发「即将进行浏览器验证」通知')
+  else bad('手动触发误通知', JSON.stringify(manualNotices))
+  await new Promise((r) => setTimeout(r, 100))
+  bl.resetBrowserLoginsForTest()
+}
+
 // 1.6 没标注过的站：验证码组件异步渲染，探测要有耐心（codexpert 实测第一次读成 none）
 {
   bl.resetBrowserLoginsForTest()
@@ -856,7 +929,7 @@ console.log('后台真实 Chrome 自动登录（假驱动自检）')
   else bad('冷却', 'true')
   const { readFile: rf } = await import('node:fs/promises')
   const sched = await rf(join(root, 'daemon/scheduler.js'), 'utf8')
-  if (/runBrowserLogin\(candidate\.id, \{ forceHidden: true \}\)/.test(sched)) ok('调度器在临期链失败后调用 browser-login（隐藏模式）')
+  if (/runBrowserLogin\(candidate\.id, \{ forceHidden: true, autoTriggered: true/.test(sched)) ok('调度器在临期链失败后调用 browser-login（隐藏模式、自动触发标记）')
   else bad('调度接线', '没找到调用')
 }
 
