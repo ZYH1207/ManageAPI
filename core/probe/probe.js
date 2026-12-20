@@ -230,10 +230,11 @@ function addSpend(spend, prompt, result) {
  *
  * @param {object} [spend] 花费累计器（两次请求的 usage 都会记进去）
  */
-export async function probeCache({ baseUrl, apiKey, model, timeoutMs = 45000, spend = null }) {
+export async function probeCache({ baseUrl, apiKey, model, timeoutMs = 45000, spend = null, onSecond = null }) {
   const first = await chatOnce({ baseUrl, apiKey, model, prompt: CACHE_PROMPT, maxTokens: 16, timeoutMs })
   addSpend(spend, CACHE_PROMPT, first)
   await sleep(1500)
+  try { onSecond?.() } catch { /* 进度回调失败不影响探测 */ }
   const second = await chatOnce({ baseUrl, apiKey, model, prompt: CACHE_PROMPT, maxTokens: 16, timeoutMs })
   addSpend(spend, CACHE_PROMPT, second)
 
@@ -265,7 +266,7 @@ export async function probeCache({ baseUrl, apiKey, model, timeoutMs = 45000, sp
  * 自动路由活跃期的全量轮巡（daemon/autoprobe.js）每 30 分钟把所有模型过一遍，
  * 四连发太贵；指纹和截断才是「结果可不可信」的核心证据，缓存命中率慢点更新无所谓。
  */
-export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, lite = false, withCache = true }) {
+export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, lite = false, withCache = true, onStep = null }) {
   const result = {
     ok: false,
     model,
@@ -306,8 +307,13 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
   // 全量模式在指纹请求里顺带做 3 道随机短题；Lite 只保留指纹+计费，
   // 不额外增加请求，也不把轻量轮巡变贵。
   const task = buildProbeTask({ withReasoning: !lite })
+  const totalSteps = !lite && withCache ? 4 : 2
+  const step = (index, label) => {
+    try { onStep?.({ index, total: totalSteps, label }) } catch { /* 进度回调失败不影响探测 */ }
+  }
   let first
   try {
+    step(1, totalSteps === 4 ? '1/4 指纹 + 推理 + 计费' : '1/2 指纹 + 计费')
     first = await chat({
       baseUrl,
       apiKey,
@@ -402,6 +408,7 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
     // 预算给到 3000：推理型模型会把大量 token 花在看不见的思考上，1500 经常
     // 在数完 120 之前就耗尽，看起来像「被截断」，其实是我们自己的预算不够。
     const TRUNCATION_MAX_TOKENS = 3000
+    step(2, totalSteps === 4 ? '2/4 截断检测' : '2/2 截断检测')
     const second = await chat({
       baseUrl,
       apiKey,
@@ -450,7 +457,11 @@ export async function probeModel({ baseUrl, apiKey, model, timeoutMs = 45000, li
   // lite 模式跳过；withCache=false 跳过（定时探测隔轮补测，见 daemon/probe-runner.js）
   if (!lite && withCache) {
     try {
-      const cache = await probeCache({ baseUrl, apiKey, model, timeoutMs, spend })
+      step(3, '3/4 缓存预热')
+      const cache = await probeCache({
+        baseUrl, apiKey, model, timeoutMs, spend,
+        onSecond: () => step(4, '4/4 缓存复测'),
+      })
       result.cacheSupported = cache.supported
       result.cacheHitRate = cache.hitRate
       result.cacheDetail = cache.detail

@@ -4916,26 +4916,29 @@ export function __testChannelAdmissionFailure(channel) {
 /**
  * 给每个 offer 分配渠道状态：
  *   channelStatus —— 自己就是渠道 primary_model 且状态明确（模型级匹配）
- *   channelSiblingStatus —— 自己不是主模型、但同站点同分组里有一个主模型正被渠道判 error
- *     时给出的「可能不可用」提示（不写 channelStatus、不触发准入失败）
- * 分组级记录（match='group'）不参与推导同组提示，避免把不清楚的组级汇总扩散给所有模型。
+ *   channelSiblingStatus —— 自己不是主模型、但同站点同分组里有一个主模型正被渠道判
+ *     error → 「可能不可用」；判 degraded / warning → 「可能降级」。
+ *     两种情况都不写 channelStatus、不触发准入失败。
+ * 同组同时有 error 和 degraded 时取更严重的 error；分组级记录（match='group'）
+ * 不参与推导同组提示，避免把不清楚的组级汇总扩散给所有模型。
  */
+const CHANNEL_DEGRADED_STATUSES = new Set(['degraded', 'warning'])
 function channelStatusAssignments(offers = []) {
   const own = new Map()
   const affectedGroups = new Map()
+  const noteAffected = (key, status, severity) => {
+    const prev = affectedGroups.get(key)
+    if (!prev || severity > prev.severity) affectedGroups.set(key, { status, severity })
+  }
   for (const offer of offers) {
     if (!offer?.id) continue
     const status = channelStatusForOffer(channelMetricsStore, offer)
     own.set(offer.id, status)
-    if (
-      status &&
-      status.match === 'model' &&
-      CHANNEL_BLOCK_STATUSES.has(String(status.status || '').toLowerCase()) &&
-      channelNorm(offer.group)
-    ) {
-      const key = `${offer.providerId}\u0001${channelNorm(offer.group)}`
-      if (!affectedGroups.has(key)) affectedGroups.set(key, status)
-    }
+    if (!status || status.match !== 'model' || !channelNorm(offer.group)) continue
+    const raw = String(status.status || '').toLowerCase()
+    const key = `${offer.providerId}\u0001${channelNorm(offer.group)}`
+    if (CHANNEL_BLOCK_STATUSES.has(raw)) noteAffected(key, status, 2)
+    else if (CHANNEL_DEGRADED_STATUSES.has(raw)) noteAffected(key, status, 1)
   }
   const out = new Map()
   for (const offer of offers) {
@@ -4943,10 +4946,13 @@ function channelStatusAssignments(offers = []) {
     const channelStatus = own.get(offer.id) || null
     let channelSiblingStatus = null
     if (!channelStatus && channelNorm(offer.group)) {
-      const source = affectedGroups.get(`${offer.providerId}\u0001${channelNorm(offer.group)}`)
+      const source = affectedGroups.get(`${offer.providerId}\u0001${channelNorm(offer.group)}`)?.status
       if (source && channelNorm(source.model) !== channelNorm(offer.upstreamName || offer.modelKey)) {
+        const primaryStatus = String(source.status || '').toLowerCase()
+        const degraded = CHANNEL_DEGRADED_STATUSES.has(primaryStatus)
         channelSiblingStatus = {
-          status: 'possible-unavailable',
+          status: degraded ? 'possible-degraded' : 'possible-unavailable',
+          primaryStatus,
           model: source.model || '',
           group: source.group || '',
           channelName: source.channelName || '',
