@@ -236,7 +236,11 @@ export function captureStatus(providerId) {
     startedAt: job.startedAt ? new Date(job.startedAt).toISOString() : null,
     at: job.at || null,
     detail: job.detail || null,
+    reason: job.reason || null,
     expiresAt: job.expiresAt || null,
+    // 续期链结果一并带回：之前漏了这两个字段，前端拿到 captured 后只能再补打一次
+    // renew-chain 再等它跑完，用户明明已经在浏览器登录成功，弹窗还多转好一会儿。
+    chain: job.chain || null,
     elapsedMs: job.startedAt ? Date.now() - job.startedAt : 0,
   }
 }

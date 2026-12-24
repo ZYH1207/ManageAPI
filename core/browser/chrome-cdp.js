@@ -22,8 +22,8 @@ import { join } from 'node:path'
  */
 function defaultChromePaths() {
   if (process.platform === 'win32') {
-    const pf = process.env.ProgramFiles || 'C:\Program Files'
-    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\Program Files (x86)'
+    const pf = process.env.ProgramFiles || 'C:\\Program Files'
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
     const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
     return [
       join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
@@ -134,14 +134,20 @@ export async function launchChrome({ chromePath, profile, port, extraArgs = [], 
   try {
     const running = findRunningForProfile(await psImpl(), profile)
     if (running && running.port) {
-      await waitForCdpPort(running.port, { timeoutMs: 1500 })
-      return {
-        child: null,
-        port: running.port,
-        profile,
-        hidden: true,
-        reused: true,
-        close: async () => { await killPid(running.pid) },
+      try {
+        await waitForCdpPort(running.port, { timeoutMs: 1500 })
+        return {
+          child: null,
+          port: running.port,
+          profile,
+          hidden: true,
+          reused: true,
+          close: async () => { await killPid(running.pid) },
+        }
+      } catch {
+        // 旧实例还在、CDP 却不应答（卡死）：先清掉再新建。否则它一直占着 profile 锁，
+        // 新 Chrome 起不来（只会把参数转交给旧进程），每次自动登录都白等 15 秒再报错。
+        try { await killPid(running.pid) } catch { /* 清不掉就继续试新起一个 */ }
       }
     }
   } catch { /* 复用失败就正常新起一个 */ }

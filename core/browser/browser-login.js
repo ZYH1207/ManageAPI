@@ -27,9 +27,29 @@ import {
   closeChromeGracefully,
 } from './chrome-cdp.js'
 import { CAPTCHA_TYPE_SCRIPT, solveAltcha, altchaSubmitScript } from './altcha.js'
+import { desktopNotify } from '../notify/desktop.js'
 
 const inflight = new Set()
 const nowIso = () => new Date().toISOString()
+
+/**
+ * 自动续期触发、且马上要把浏览器弹给用户做人工验证时，先发一条桌面通知。
+ * 同一轮只发一次（knownHard 提前可见 + takeOver 接管两条路径共用这个标记）。
+ */
+async function notifyAutoBrowserVerify(providerId, options) {
+  if (!options?.autoTriggered || options.__manualNoticeShown) return
+  options.__manualNoticeShown = true
+  const name = options.__providerName || providerId
+  const payload = {
+    title: '即将进行浏览器验证',
+    body: `站点「${name}」的自动续期需要你在浏览器里完成验证，即将打开浏览器窗口`,
+  }
+  try { options.logger?.info?.(`[后台登录] ${payload.title}：${name}`) } catch { /* ignore */ }
+  try {
+    const notify = typeof options.notify === 'function' ? options.notify : desktopNotify
+    await notify(payload)
+  } catch { /* 通知失败不能拖住浏览器流程 */ }
+}
 
 /**
  * 可中止记录：providerId → { cancelled, close }。
@@ -95,6 +115,24 @@ export async function cancelBrowserLogin(providerId) {
 const HARD_CAPTCHA_KINDS = new Set(['image', 'slider', 'altcha'])
 const CAPTCHA_LABEL = { image: '图片/点选验证', slider: '滑块验证', altcha: 'ALTCHA 计算' }
 
+/**
+ * 浏览器读到的令牌和库里现存的是不是同一份（access + refresh 都比）。
+ * 同一份就别重复 importProviderSession：单点会话站会因此把令牌轮换掉。
+ */
+async function isSameAsStoredToken(providerId, tokens) {
+  const access = tokens && tokens.accessToken
+  if (!access) return false
+  const current = await revealAdminToken(providerId).catch(() => null)
+  if (!current || current !== access) return false
+  const nextRefresh = tokens.refreshToken || null
+  const db = await readDb().catch(() => null)
+  const provider = (db && db.providers || []).find((p) => p && p.id === providerId)
+  const storedRefresh = provider && provider.refreshTokenEnc
+    ? await decryptSecret(provider.refreshTokenEnc).catch(() => null)
+    : null
+  return String(nextRefresh || '') === String(storedRefresh || '')
+}
+
 /** 这个站已知要人过验证吗（用户标注优先，其次 daemon 自动探测写入的 captchaKind） */
 export function knownHardCaptchaOf(provider) {
   const kind = String((provider && provider.captchaKind) || '').toLowerCase()
@@ -135,18 +173,6 @@ async function detectCaptchaKind(driver, options = {}) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(500, Math.max(50, deadline - Date.now()))))
   }
 }
-
-/** 读页面 localStorage 里的令牌（键名各站不同，复用 pickTokens 归一化） */
-const READ_STORAGE = `(() => {
-  const out = [];
-  try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      out.push({ key, value: localStorage.getItem(key) || '' });
-    }
-  } catch (e) { return JSON.stringify({ error: String(e && e.message || e) }); }
-  return JSON.stringify({ entries: out });
-})()`
 
 /**
  * 从「宽读取」的结果里挑令牌：不限键名——值是 JWT 或键名含 token/auth/session 都算候选；
@@ -294,8 +320,9 @@ export const TURNSTILE_INTERACTIVE_SCRIPT = `(() => {
  *
  * @returns {Promise<{ok:boolean, clicks:number, reason?:string, tokenLen?:number}>}
  */
-export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, maxClicks = 3, clickGapMs = 3000 } = {}) {
-  const deadline = Date.now() + timeoutMs
+export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, maxClicks = 3, clickGapMs = 3000, widgetGraceMs = 10000, probe = null } = {}) {
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
   const tokenLenOf = async () => {
     try {
       const raw = await cdp.evaluate(TURNSTILE_STATE)
@@ -308,15 +335,21 @@ export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, m
   let clicked = 0
   // 第一段：纯等，别一上来就点
   const quietUntil = Date.now() + Math.min(quietMs, timeoutMs)
+  const tokenReady = async () => {
+    if (typeof probe !== 'function') return false
+    try { return Boolean(await probe()) } catch { return false }
+  }
   while (Date.now() < quietUntil) {
     const len = await tokenLenOf()
     if (len > 20) return { ok: true, clicks: 0, tokenLen: len }
+    if (await tokenReady()) return { ok: true, clicks: 0, tokenLen: len, via: 'session' }
     await sleep(700)
   }
 
   while (Date.now() < deadline) {
     const len = await tokenLenOf()
     if (len > 20) return { ok: true, clicks: clicked, tokenLen: len }
+    if (await tokenReady()) return { ok: true, clicks: clicked, tokenLen: len, via: 'session' }
     if (clicked >= maxClicks) break
     let rect = null
     try {
@@ -324,7 +357,13 @@ export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, m
       rect = raw ? JSON.parse(raw) : null
     } catch { rect = null }
     if (!rect || !rect.ok) {
-      // 没有可点的控件：继续等，等不到就是 timeout（不是 interactive）
+      // 页面上根本没有验证码控件（最常见的是「本来就没有验证码」的站：提交后令牌 ~1 秒就写好了）：
+      // 给异步渲染的组件留一段宽限，还是没有就别空等到 60 秒超时——之前无验证码的站每次都要
+      // 白转一分钟、再弹窗交人（实测 70.9 秒才出结果，其实 10 秒时令牌已到手）。
+      // 返回 ok:true 让调用方继续走「读令牌」的后续判定（无令牌时那边还有 15 秒兜底与交人）。
+      if (Date.now() - startedAt > quietMs + widgetGraceMs) {
+        return { ok: true, clicks: 0, tokenLen: len, widgetAbsent: true }
+      }
       await sleep(700)
       continue
     }
@@ -449,8 +488,10 @@ async function realDriver(context) {
   launched = await launchChrome({ chromePath, profile, port, hidden })
   try {
     onPhase?.('launching')
-    await raceCancel(pid, waitForCdpPort(port))
-    cdp = await Cdp.connect(await pageTarget(port))
+    // 用 launched.port 而不是上面临时挑的 port：单实例复用时返回的是旧实例的端口，
+    // 等错端口会白等 15 秒然后报「Chrome 调试端口没有就绪」。
+    await raceCancel(pid, waitForCdpPort(launched.port))
+    cdp = await Cdp.connect(await pageTarget(launched.port))
     // 静默跑：先把窗口推到屏幕外。不用 --window-position 就完事——macOS 会把它夹回 0,0（实测），
     // 结果每次自动登录都在屏幕左上角摆一个窗口。
     if (hidden) { try { await cdp.parkWindow() } catch { /* 挪不动就留在原处 */ } }
@@ -505,9 +546,25 @@ async function realDriver(context) {
       }
     }
     const guard = startTitleGuard(cdp, provider.name || provider.id)
+    // 已经登录的站常会重定向走 /login、或者根本不渲染密码框。此时仍要按老逻辑
+    // 读一次 localStorage/sessionStorage/cookie：读到有效令牌就直接复用，
+    // 绝不能因为「没有表单」就当作没有登录态、-force 一次重复登录把单点会话顶掉。
+    const readWideTokens = async () => {
+      try {
+        const raw = await raceCancel(pid, cdp.evaluate(WIDE_READ))
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        const tokens = pickWideTokens((parsed && parsed.rows) || [])
+        return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
+      } catch (error) {
+        if (error && error.code === 'BROWSER_LOGIN_CANCELLED') throw error
+        return null
+      }
+    }
     if (!form.ok && !knownCaptcha) {
+      const existing = await readWideTokens()
       return {
-        async readTokens() { return null },
+        async readTokens() { return existing },
         async fillAndSubmit() { return { ok: false, reason: form.reason } },
         async waitTurnstile() { return { ok: false, reason: '未找到登录表单，未进入验证码阶段' } },
         async formState() { return { ok: false, reason: form.reason || null } },
@@ -518,6 +575,15 @@ async function realDriver(context) {
     // 能自动过的站（Turnstile 等）全程不该有窗口闪一下，需要人时才由 takeOver 的 reveal 弹出。
     if (showWindow) {
       try { await cdp.revealWindow({ pid: launched.pid || null }) } catch { /* 挪不动就留在屏幕外 */ }
+    }
+    const readStoredTokens = async () => {
+      const raw = await cdp.evaluate(WIDE_READ)
+      if (!raw) return null
+      let parsed = null
+      try { parsed = JSON.parse(raw) } catch { return null }
+      const rows = (parsed && parsed.rows) || []
+      const tokens = pickWideTokens(rows)
+      return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
     }
     return {
       async formState() { return { ok: Boolean(form.ok), reason: form.reason || null } },
@@ -537,15 +603,7 @@ async function realDriver(context) {
           return applied && applied.ok ? { ok: true, attempts: solution.attempts } : { ok: false, reason: 'altcha-failed' }
         } catch { return { ok: false, reason: 'altcha-failed' } }
       },
-      async readTokens() {
-        const raw = await cdp.evaluate(WIDE_READ)
-        if (!raw) return null
-        let parsed = null
-        try { parsed = JSON.parse(raw) } catch { return null }
-        const rows = (parsed && parsed.rows) || []
-        const tokens = pickWideTokens(rows)
-        return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
-      },
+      async readTokens() { return readStoredTokens() },
       async readUrl() {
         try { const raw = await cdp.evaluate(WIDE_READ); return raw ? JSON.parse(raw).url : '' } catch { return '' }
       },
@@ -569,9 +627,20 @@ async function realDriver(context) {
         if (!parsed || !parsed.ok) return { ok: false, reason: (parsed && parsed.reason) || '填表失败' }
         return { ok: true }
       },
-      async waitTurnstile(timeoutMs) {
-        // 先等，等不到就自己点勾选框；点了还要人做就如实降级
-        return driveTurnstile(cdp, { timeoutMs: timeoutMs || 60000 })
+      async waitTurnstile(timeoutMs, opts = {}) {
+        // 先等，等不到就自己点勾选框；点了还要人做就如实降级。
+        // 同时盯着令牌：无验证码的站提交后 1~2 秒令牌就有，新令牌一到就别再等 Turnstile 了。
+        const existingToken = String(opts.existingToken || '')
+        return driveTurnstile(cdp, {
+          timeoutMs: timeoutMs || 60000,
+          probe: async () => {
+            try {
+              const found = await readStoredTokens()
+              const access = found && found.tokens && found.tokens.accessToken
+              return Boolean(access && String(access) !== existingToken)
+            } catch { return false }
+          },
+        })
       },
       async captchaPassed() {
         try {
@@ -696,6 +765,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
   handoffs.add(providerId)
   // 记下「需要你验证一次」，通知中心据此提醒（同一到期周期只记一次）
   try { await markManualVerify(providerId, { reason: detail || '登录需要人机验证', expiresAt: options.__expiresAt || null }) } catch { /* 记不下不影响 */ }
+  if (options.autoTriggered) await notifyAutoBrowserVerify(providerId, options)
   // 需要人动手时把窗口弹出来（默认是甩在屏幕外的）
   try { await driver.reveal?.() } catch { /* 弹不出来也要给人说明 */ }
   const envWait = Number(process.env.MANAGE_API_MANUAL_TIMEOUT_MS)
@@ -914,6 +984,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     const provider = (db.providers || []).find((p) => p && p.id === providerId)
     if (!provider) throw new Error('站点不存在')
+    options.__providerName = provider.name || providerId
     // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
     if (db.settings && db.settings.browserLoginEnabled === false) {
       options.__phase = 'needs-manual'
@@ -985,7 +1056,10 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     // 已知这个站要人过验证：一开始就用可见窗口，省掉 park→reveal 那一圈
     const knownHard = knownHardCaptchaOf(provider)
-    if (knownHard) options.forceVisible = true
+    if (knownHard) {
+      options.forceVisible = true
+      if (options.autoTriggered) await notifyAutoBrowserVerify(providerId, options)
+    }
     options.__knownCaptcha = knownHard
     driver = options.driver ? options.driver({ provider, settings: db.settings || {} }) : await realDriver({
       provider,
@@ -999,10 +1073,18 @@ export async function runBrowserLogin(providerId, options = {}) {
     throwIfCancelled(providerId)
 
     const adopt = async (tokens, reason) => {
-      const current = await importProviderSession(providerId, {
-        access_token: tokens.accessToken,
-        ...(tokens.refreshToken ? { refresh_token: tokens.refreshToken } : {}),
-      })
+      // 浏览器里这份就是库里同一枚有效令牌：别再写库、别再轮换 refresh。
+      // 单点会话站重复导入会把自己的令牌顶掉（用户实测），只读校验通过就直接收工。
+      let current = null
+      const sameAsStored = await isSameAsStoredToken(providerId, tokens)
+      if (sameAsStored) {
+        current = { expiresAt: provider.adminTokenExpiresAt || tokens.expiresAt || null }
+      } else {
+        current = await importProviderSession(providerId, {
+          access_token: tokens.accessToken,
+          ...(tokens.refreshToken ? { refresh_token: tokens.refreshToken } : {}),
+        })
+      }
       const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
       // 导入了不等于站点认：再只读校验一次。站不认就别报「已导入成功」——
       // 用户实测那次就是这样：界面写「已自动登录并导入」，实际 tokenStatus=invalid。
@@ -1155,8 +1237,13 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
 
     // 4) 没标注过的站才探测。SPA 的验证码组件是异步渲染的，一次读往往就是 none
-    //    （codexpert 实测），给它几秒再下结论
-    const captcha = await detectCaptchaKind(driver, { ...options, providerId })
+    //    （codexpert 实测），给它几秒再下结论。
+    //    已经人工标注过类型（none / turnstile）的站按标注走——界面写着「标一次就不再探测」，
+    //    之前只有需人工类（image/slider/altcha）跳过探测，标了 none 的站还要白探 8 秒。
+    const declaredKind = String((provider && provider.captchaKind) || '').trim().toLowerCase()
+    const captcha = declaredKind === 'none' || declaredKind === 'turnstile'
+      ? { type: declaredKind, challenge: '' }
+      : await detectCaptchaKind(driver, { ...options, providerId })
     options.logger?.info?.('[后台登录] captcha-detected', { type: captcha.type })
     // 一旦发现这个站登录要人机验证，就记下来：判档时「有账号密码」不能算自动
     if (captcha.type && captcha.type !== 'none') {
@@ -1192,7 +1279,13 @@ export async function runBrowserLogin(providerId, options = {}) {
       const solved = await raceCancel(providerId, driver.solveAltcha?.(captcha.challenge))
       if (!solved || !solved.ok) return await manual('altcha-failed', 'ALTCHA 自算没成功：请在弹出的窗口里手动完成一次')
     } else if (captcha.type === 'turnstile' || captcha.type === 'none') {
-      const turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000))
+      // 等 Turnstile 出 token。无验证码的站（type=none）由真实驱动边等边看 localStorage：
+      // 提交后令牌 1~2 秒就写好了，拿到就提前返回——以前会为等一个不存在的 Turnstile
+      // 空转到 60 秒超时再交人（实测无验证码站白转 70.9 秒，其实 10 秒时令牌已到手）。
+      const existingToken = existing && existing.tokens && existing.tokens.accessToken
+        ? String(existing.tokens.accessToken)
+        : ''
+      const turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000, { existingToken }))
       if (!turnstile.ok) {
         const why = turnstile.reason === 'turnstile-interactive' ? 'turnstile-interactive' : 'turnstile-timeout'
         return await manual(why, why === 'turnstile-interactive'

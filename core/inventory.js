@@ -193,9 +193,21 @@ export async function updateProvider(id, patch) {
       provider.adminTokenTail = encryptedAdmin ? String(patch.adminToken).trim().slice(-6) : null
       // 来源要记：手动填的令牌（'manual'）不被自动续期覆盖；清空时一并清掉
       provider.adminTokenSource = encryptedAdmin ? 'manual' : null
+      provider.adminTokenExpiresAt = null
+      provider.tokenRenewedAt = null
+      provider.tokenRenewMethod = null
+      provider.refreshTokenEnc = null
+      // 账号密码与令牌是两回事：换令牌/导入会话/清空令牌都不许连带清掉它。
+      // 要清必须显式说 clearLoginCred，见下面的出口。
+      // 同账号换令牌时保留已知用户 ID；导入其他账号可显式传 adminUserId 覆盖。
       // 换令牌（包括清空）都把上一次的失效结论清掉，重新判
       provider.tokenStatus = null
       provider.tokenStatusAt = null
+    }
+    if (patch.adminUserId !== undefined) {
+      const uid = String(patch.adminUserId ?? '').trim()
+      if (uid && !/^\d+$/.test(uid)) throw new Error('后台账号 ID 必须是数字')
+      provider.adminUserId = uid || null
     }
     // 站点单价：1 个站点货币单位值多少人民币。只用于「实际消费」展示，
     // 不参与比价/路由/有效成本——内部金钱逻辑保持站点口径不动
@@ -219,9 +231,6 @@ export async function updateProvider(id, patch) {
       provider.quotaUpdatedAt = nowIso()
     }
     // 登录态簿记：new-api 的管理接口要 New-Api-User，令牌有寿命时要能展示/判断续期
-    if (patch.adminUserId !== undefined) {
-      provider.adminUserId = patch.adminUserId === null || patch.adminUserId === '' ? null : String(patch.adminUserId)
-    }
     if (patch.adminTokenExpiresAt !== undefined) {
       provider.adminTokenExpiresAt = patch.adminTokenExpiresAt || null
     }
@@ -2720,9 +2729,7 @@ export function tier4Of(provider, autoLogin, evidence, legacyTier) {
 /** 前端只拿状态，不拿令牌、刷新凭据或账号密码密文。 */
 export function publicProvider(p) {
   const { adminToken, loginCred, refreshTokenEnc, ...view } = p
-  const tokenRenewal = ['login', 'session'].includes(p.adminTokenSource)
-    ? (refreshTokenEnc ? 'refresh' : p.adminTokenSource === 'login' && loginCred ? 'login' : null)
-    : null
+  const tokenRenewal = renewModeOf(p)
   const autoLogin = {
     canAutoLogin: Boolean(loginCred) || Boolean(refreshTokenEnc),
     hasLoginCred: Boolean(loginCred),
@@ -2733,6 +2740,8 @@ export function publicProvider(p) {
   return {
     ...view,
     hasAdminToken: Boolean(adminToken),
+    sessionDead: Boolean(p.sessionDead),
+    renewable: renewModeOf(p),
     // 只给布尔/时间/文案，密文一律不出这个函数
     // 只回账号名（便于界面回填），密码绝不外露
     loginUserName: p.loginUserName || null,
