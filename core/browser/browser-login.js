@@ -124,6 +124,20 @@ export async function cancelBrowserLogin(providerId) {
  */
 const HARD_CAPTCHA_KINDS = new Set(['image', 'slider', 'altcha'])
 const CAPTCHA_LABEL = { image: '图片/点选验证', slider: '滑块验证', altcha: 'ALTCHA 计算' }
+/** 浏览器登录各阶段的中文名：窗口意外关闭时告诉用户卡在哪一步，而不是只说「失败了」。 */
+const STEP_LABEL = {
+  launching: '启动浏览器',
+  navigating: '打开登录页',
+  'waiting-form': '等待登录表单',
+  'browser-ready': '页面已打开',
+  'existing-token': '读取现有登录态',
+  'captcha-detect': '识别验证码',
+  'fill-submit': '填写账号密码并提交',
+  'wait-captcha': '等待验证码通过',
+  'wait-token': '等待登录完成并读取令牌',
+  adopt: '导入令牌并续期',
+  'manual-handoff': '手动登录等待中',
+}
 
 /**
  * 浏览器读到的令牌和库里现存的是不是同一份（access + refresh 都比）。
@@ -441,6 +455,30 @@ export const PASSWORD_EMPTY_SCRIPT = `(() => {
   return JSON.stringify({ present: true, empty: String(pass.value || '').length === 0 });
 })()`
 
+/**
+ * 两步登录页（X-AI 实测）：第一步只有邮箱框和「继续」，密码框要点了继续才出现。
+ * 自动登录时先把邮箱填好并点继续；手动登录不走这里，窗口交给用户自己操作。
+ */
+function emailStepScript(user) {
+  const u = JSON.stringify(String(user))
+  return `(() => {
+    const pass = document.querySelector('input[type="password"]');
+    if (pass) return JSON.stringify({ ok: false, reason: 'already-password-step' });
+    const email = document.querySelector('input[type="email"], input[name="email"], input[name="username"], input[autocomplete="username"]');
+    if (!email) return JSON.stringify({ ok: false, reason: 'no-email-input' });
+    const setter = Object.getOwnPropertyDescriptor(email.constructor.prototype, 'value').set;
+    setter.call(email, ${u});
+    email.dispatchEvent(new Event('input', { bubbles: true }));
+    email.dispatchEvent(new Event('change', { bubbles: true }));
+    const next = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')]
+      .find((b) => /^(继续|下一步|next|continue)$/i.test((b.innerText || b.value || '').trim()));
+    if (!next) return JSON.stringify({ ok: false, reason: 'no-next-button' });
+    if (next.disabled) return JSON.stringify({ ok: false, reason: 'next-disabled' });
+    next.click();
+    return JSON.stringify({ ok: true });
+  })()`
+}
+
 function fillScript(user, password, { submit = true } = {}) {
   const u = JSON.stringify(String(user))
   const p = JSON.stringify(String(password))
@@ -493,14 +531,20 @@ async function realDriver(context) {
   // 默认隐藏静默跑；只有显式 browserLoginShowWindow=true 才一开始就可见
   // 已知要人过验证的站：一开始就用可见窗口，省掉 park→reveal 这一圈（也就没有「窗口被扔到屏幕外」）
   const knownManual = Boolean(options.forceVisible === true)
+  const manualMode = options.manual === true
   const showWindow = Boolean(knownManual || (options.forceHidden !== true && settings && settings.browserLoginShowWindow === true))
   // 可变：第一次解隐藏成功后置 false，之后任何 reveal 都只挪窗口，绝不再关掉重开
   let hidden = !showWindow
   let launched = null
   let cdp = null
+  let lastUrl = ''
+  const reportPhase = (name) => {
+    options.__step = name
+    onPhase?.(name)
+  }
   launched = await launchChrome({ chromePath, profile, port, hidden })
   try {
-    onPhase?.('launching')
+    reportPhase('launching')
     // 用 launched.port 而不是上面临时挑的 port：单实例复用时返回的是旧实例的端口，
     // 等错端口会白等 15 秒然后报「Chrome 调试端口没有就绪」。
     await raceCancel(pid, waitForCdpPort(launched.port))
@@ -517,10 +561,12 @@ async function realDriver(context) {
       const host = provider.siteUrl ? url.host : url.host.replace(/^api\./i, '')
       return `${url.protocol}//${host}/login`
     })()
+    lastUrl = loginUrl
     options.logger?.info?.('[后台登录] navigate', { site, loginUrl, at: new Date().toISOString() })
-    onPhase?.('navigating')
+    reportPhase('navigating')
     await raceCancel(pid, cdp.navigate(loginUrl))
-    onPhase?.('waiting-form')
+    lastUrl = await cdp.evaluate('location.href').catch(() => lastUrl)
+    reportPhase('waiting-form')
     // 已知要人过验证的站：窗口反正是给他的，只花很少时间等表单（默认 8 秒），
     // 拿不到也照样交人——用户实测 codexpert 标着 image，却在这里等 30+30 秒，
     // 面板一直转、窗口还藏在屏幕外（原话「既然标了需人工辅助，那还磨蹭啥」）。
@@ -550,7 +596,11 @@ async function realDriver(context) {
       return false
     }
     let form
-    if (knownCaptcha) {
+    if (manualMode) {
+      // 手动登录：窗口本来就是给用户自己操作的，不等表单、不代填、不代点。
+      // 两步登录页（X-AI）和普通登录页都由用户自己走完，后台只负责读回令牌。
+      form = { ok: true, manual: true }
+    } else if (knownCaptcha) {
       const startedFormAt = Date.now()
       form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: Math.min(knownFormTimeout, budgetLeftMs()) }))
       if (!form.ok) {
@@ -565,7 +615,21 @@ async function realDriver(context) {
       const formTimeout = options.formTimeoutMs || 30000
       // 屏幕外窗口先只等一小段；表单没出来就把窗口挪到屏幕内再重试，
       // 避免「被节流不渲染 → 白等 30 秒 → 误判没有表单」。
-      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: hidden ? Math.min(formTimeout, 6000) : formTimeout }))
+      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: hidden ? Math.min(formTimeout, 6000) : Math.min(formTimeout, 8000) }))
+      // 两步登录页（X-AI 实测）：第一步只有邮箱 + 「继续」，密码框要点了继续才渲染。
+      // 自动登录时先把邮箱填好点继续，再等密码框；手动登录已在上面直接交人，不走这里。
+      if (!form.ok && options.__loginUser) {
+        try {
+          const raw = await raceCancel(pid, cdp.evaluate(emailStepScript(options.__loginUser)))
+          const stepped = raw ? JSON.parse(raw) : null
+          if (stepped && stepped.ok) {
+            options.logger?.info?.('[后台登录] 邮箱步骤已继续，等待密码框', {})
+            form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: formTimeout }))
+          }
+        } catch (error) {
+          if (error && error.code === 'BROWSER_LOGIN_CANCELLED') throw error
+        }
+      }
       if (!form.ok && hidden) {
         await revealIfHidden()
         form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: formTimeout }))
@@ -596,7 +660,14 @@ async function realDriver(context) {
     if (!form.ok && !knownCaptcha) {
       const existing = await readWideTokens()
       return {
-        isClosed() { return Boolean(cdp?.closed || (launched?.child && launched.child.exitCode !== null)) },
+        isClosed() { return Boolean(cdp?.closed) },
+        getLastUrl() { return lastUrl || loginUrl },
+        closeCause() {
+          return {
+            targetClosed: Boolean(cdp?.closed),
+            processExited: Boolean(launched?.child && launched.child.exitCode !== null),
+          }
+        },
         async readTokens() { return existing },
         async fillAndSubmit() { return { ok: false, reason: form.reason } },
         async waitTurnstile() { return { ok: false, reason: '未找到登录表单，未进入验证码阶段' } },
@@ -614,12 +685,20 @@ async function realDriver(context) {
       if (!raw) return null
       let parsed = null
       try { parsed = JSON.parse(raw) } catch { return null }
+      if (parsed && parsed.url) lastUrl = parsed.url
       const rows = (parsed && parsed.rows) || []
       const tokens = pickWideTokens(rows)
       return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
     }
     return {
-      isClosed() { return Boolean(cdp?.closed || (launched?.child && launched.child.exitCode !== null)) },
+      isClosed() { return Boolean(cdp?.closed) },
+      getLastUrl() { return lastUrl || loginUrl },
+      closeCause() {
+        return {
+          targetClosed: Boolean(cdp?.closed),
+          processExited: Boolean(launched?.child && launched.child.exitCode !== null),
+        }
+      },
       async formState() { return { ok: Boolean(form.ok), reason: form.reason || null } },
       async captchaType() {
         try {
@@ -639,7 +718,12 @@ async function realDriver(context) {
       },
       async readTokens() { return readStoredTokens() },
       async readUrl() {
-        try { const raw = await cdp.evaluate(WIDE_READ); return raw ? JSON.parse(raw).url : '' } catch { return '' }
+        try {
+          const raw = await cdp.evaluate(WIDE_READ)
+          const url = raw ? JSON.parse(raw).url : ''
+          if (url) lastUrl = url
+          return url
+        } catch { return '' }
       },
       async passwordEmpty() {
         try {
@@ -831,7 +915,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
         // 用户自己关掉了浏览器窗口：立即收尾并释放占位，否则会一直显示「正在等你验证」、无法重新登录
         if (driver.isClosed?.()) { closedByUser = true; break }
         // 密码框被站点重渲染成空 → 再填一次（只填不提交，免得验证码没过就被打回）
-        if (fillTries < maxFillTries) {
+        if (!options.manual && fillTries < maxFillTries) {
           const cred = options.__credential || null
           try {
             if (cred && cred.user && cred.password && (await driver.passwordEmpty?.())) {
@@ -842,7 +926,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           } catch { /* 补填失败不影响主循环 */ }
         }
         // 验证码通过后自动补点提交（人工只负责过验证，不必再自己点登录）
-        if (submitTries < maxRetries && Date.now() - lastCheck >= retryMs) {
+        if (!options.manual && submitTries < maxRetries && Date.now() - lastCheck >= retryMs) {
           lastCheck = Date.now()
           try {
             if (await driver.captchaPassed?.()) {
@@ -930,8 +1014,10 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
               phase: 'cancelled',
               reason: closedByUser ? 'browser-closed' : 'cancelled',
               detail: closedByUser
-                ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
+                ? `浏览器窗口或页面连接已断开（页面：${driver.getLastUrl?.() || '未知'}），已停止等待，可以重新登录`
                 : '你点了取消，已停止等待（没有改动任何令牌）',
+              step: 'manual-handoff',
+              url: driver.getLastUrl?.() || null,
               captchaType: captchaType || null,
               closed: true,
               debugShot: null,
@@ -1065,6 +1151,17 @@ export async function runBrowserLogin(providerId, options = {}) {
     const supplied = inputUser || inputPassword
       ? { user: inputUser, password: inputPassword }
       : null
+    // 两步登录页（X-AI）自动登录时，第一步要填邮箱；先把已知用户名交给驱动
+    if (!options.__loginUser) {
+      let loginUserHint = supplied?.user || ''
+      if (!loginUserHint && provider.loginCred) {
+        try {
+          const stored = JSON.parse(await decryptSecret(provider.loginCred))
+          loginUserHint = stored?.user ? String(stored.user).trim() : ''
+        } catch { /* 解不开就交给人工窗口 */ }
+      }
+      options.__loginUser = loginUserHint
+    }
     // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器。
     // 例外：用户明确点了「手动登录」——窗口本来就是给他手动操作的，不需要预先有凭据。
     if (!provider.loginCred && !supplied && !manualMode) {
@@ -1121,6 +1218,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     })
     if (!driver) throw new Error('浏览器驱动不可用')
     driverRef = driver
+    options.__step = options.__step || 'browser-ready'
     // 起浏览器的过程中被打过取消：接上 close 之后立刻收尾（finally 会关掉它）
     throwIfCancelled(providerId)
     throwIfBrowserClosed(driver)
@@ -1219,6 +1317,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     const verifyToken = typeof options.verifyToken === 'function'
       ? options.verifyToken
       : (prov, tkns) => verifyBrowserToken(prov, tkns)
+    options.__step = 'existing-token'
     const existing = await driver.readTokens()
     throwIfBrowserClosed(driver)
     if (existing && existing.tokens && existing.tokens.accessToken) {
@@ -1237,6 +1336,21 @@ export async function runBrowserLogin(providerId, options = {}) {
           return await adopt(existing.tokens, 'already-logged-in')
         }
       }
+    }
+
+    // 手动登录：窗口已经打开并交给用户，不再代填账号密码、不代点提交，
+    // 后台只每 2 秒读一次令牌；用户走完（包括两步登录）后自动导入并续期。
+    if (manualMode) {
+      options.__step = 'manual-handoff'
+      return await takeOver({
+        reason: 'manual-login',
+        detail: '请在弹出的窗口里手动完成登录/验证，完成后会自动读回令牌并续期',
+        captchaType: knownHard || provider.captchaKind || null,
+        driver,
+        providerId,
+        options,
+        existing,
+      })
     }
 
     // 2) 没有账号密码（库里没有、本次也没带）→ 只能让用户手动
@@ -1321,6 +1435,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     //    （codexpert 实测），给它几秒再下结论。
     //    已经人工标注过类型（none / turnstile）的站按标注走——界面写着「标一次就不再探测」，
     //    之前只有需人工类（image/slider/altcha）跳过探测，标了 none 的站还要白探 8 秒。
+    options.__step = 'captcha-detect'
     const declaredKind = String((provider && provider.captchaKind) || '').trim().toLowerCase()
     const captcha = declaredKind === 'none' || declaredKind === 'turnstile'
       ? { type: declaredKind, challenge: '' }
@@ -1345,6 +1460,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       return await manual('captcha-image', '这个站是图片/点选验证：请在弹出的窗口里完成，完成后会自动读取令牌')
     }
 
+    options.__step = 'fill-submit'
     const submitted = await raceCancel(providerId, driver.fillAndSubmit(credential.user, credential.password))
     if (!submitted || !submitted.ok) {
       const why = (submitted && submitted.reason) || 'form-not-found-after-wait'
@@ -1365,6 +1481,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       const existingToken = existing && existing.tokens && existing.tokens.accessToken
         ? String(existing.tokens.accessToken)
         : ''
+      options.__step = 'wait-captcha'
       let turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000, { existingToken }))
       if (turnstile.reason === 'browser-closed' || driver.isClosed?.()) throw browserClosedError()
       if (!turnstile.ok && turnstile.reason === 'turnstile-timeout') {
@@ -1383,6 +1500,7 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     // 兜底判定：提交后 15 秒还没有令牌——页面像验证码就立刻交人，否则提前结束（别干等 5 分钟）
     {
+      options.__step = 'wait-token'
       const quickDeadline = Date.now() + (options.quickFallbackMs || 15000)
       let quick = null
       let mainSubmitTries = 0
@@ -1429,6 +1547,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     try { await driver.fillAndSubmit(credential.user, credential.password) } catch { /* 重复提交失败不致命 */ }
 
     // 4) 等登录写回令牌（提交后站点自己调登录接口，把 token 写进 localStorage）
+    options.__step = 'wait-token'
     const after = await (async () => {
       const deadline = Date.now() + (options.loginTimeoutMs || 60000)
       while (Date.now() < deadline) {
@@ -1448,6 +1567,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       try { hint = (await driver.readText?.()) || '' } catch { hint = '' }
       return await manual('login-not-completed', `页面提交了但没拿到新令牌（可能账号密码不对、验证码没被接受、或被风控）${hint ? `；页面提示：${hint}` : ''}。请在弹出的窗口里手动完成登录`)
     }
+    options.__step = 'adopt'
     const done = await adopt(after.tokens, 'login-submitted')
     // 本次带上来的账号密码，成功后就存下来（下次不必再输）；明文只在内存里
     if (supplied) {
@@ -1461,25 +1581,39 @@ export async function runBrowserLogin(providerId, options = {}) {
     }
     return done
   } catch (error) {
+    const stepName = STEP_LABEL[options.__step] || options.__step || '未知阶段'
+    const pageUrl = driver?.getLastUrl?.() || ''
+    const where = `阶段：${stepName}${pageUrl ? `；页面：${pageUrl}` : ''}`
     // 取消不是失败：一个字节都不写库（令牌/到期时间保持原样），只回报 cancelled
     const closedByUser = Boolean((error && error.code === 'BROWSER_LOGIN_CLOSED') || driver?.isClosed?.())
     if (closedByUser) {
+      const cause = driver?.closeCause?.() || {}
+      const causeText = cause.processExited && !cause.targetClosed
+        ? '浏览器进程已退出'
+        : cause.targetClosed && !cause.processExited
+          ? '浏览器页面连接已断开（可能是页面跳转、标签页被关闭或浏览器退出）'
+          : '浏览器窗口已关闭'
+      const detail = `${causeText}（${where}）。已停止等待，没有改动令牌；可点「手动登录」重试，或展开下方「粘贴令牌导入」。`
       options.__phase = 'cancelled'
       options.__reason = 'browser-closed'
-      try { options.logger?.info?.('[后台登录] 浏览器窗口被用户关闭', { providerId }) } catch { /* ignore */ }
+      options.__detail = detail
+      try { options.logger?.info?.('[后台登录] 浏览器连接已关闭', { providerId, step: options.__step, url: pageUrl, ...cause }) } catch { /* ignore */ }
       return {
         phase: 'cancelled',
         reason: 'browser-closed',
         captchaType: options.__captchaType || null,
         expiresAt: null,
         chain: null,
-        detail: '浏览器窗口已被关闭，已停止等待（没有改动任何令牌）',
+        step: options.__step || null,
+        url: pageUrl || null,
+        detail,
       }
     }
     const cancelled = Boolean((error && error.code === 'BROWSER_LOGIN_CANCELLED') || aborts.get(providerId)?.cancelled)
     if (cancelled) {
       options.__phase = 'cancelled'
       options.__reason = 'cancelled'
+      options.__detail = '你点了取消，已关掉后台浏览器（没有改动任何令牌）'
       try { options.logger?.info?.('[后台登录] 已取消', { providerId }) } catch { /* ignore */ }
       return {
         phase: 'cancelled',
@@ -1487,18 +1621,19 @@ export async function runBrowserLogin(providerId, options = {}) {
         captchaType: options.__captchaType || null,
         expiresAt: null,
         chain: null,
-        detail: '你点了取消，已关掉后台浏览器（没有改动任何令牌）',
+        detail: options.__detail,
       }
     }
     const message = String(error && error.message ? error.message : error)
     const captcha = isCaptchaError(message)
     options.__phase = 'failed'
+    options.__detail = `浏览器自动登录失败：${message}（${where}）。可点「手动登录」重试，或展开下方「粘贴令牌导入」。`
     return {
       phase: 'failed',
       reason: captcha ? 'captcha' : 'browser-error',
       expiresAt: null,
       chain: null,
-      detail: `浏览器自动登录失败：${message}`,
+      detail: options.__detail,
     }
   } finally {
     // 交人接管（keepOpen）时窗口要留着给用户操作，由 takeOver 的后台循环负责关
@@ -1516,6 +1651,9 @@ export async function runBrowserLogin(providerId, options = {}) {
             at: nowIso(),
             phase: options.__phase || 'unknown',
             reason: options.__reason || null,
+            detail: options.__detail || null,
+            step: options.__step || null,
+            url: driver?.getLastUrl?.() || null,
             captchaType: options.__captchaType || null,
             closed: true,
           }
@@ -1527,7 +1665,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!handoffs.has(providerId)) {
       try {
         const { reapOurChrome } = await import('./chrome-reaper.js')
-        options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME })).killed
+        options.__swept = (await reapOurChrome({ home: process.env.MANAGE_API_HOME, profileDir: profileDirOf(providerId) })).killed
       } catch { /* 扫不掉也不影响结果 */ }
     }
     inflight.delete(providerId)

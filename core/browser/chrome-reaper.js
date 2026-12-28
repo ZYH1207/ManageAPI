@@ -22,8 +22,16 @@ export function profilesRoot(home) {
   return join(home || process.env.MANAGE_API_HOME || join(homedir(), '.manage-api'), PROFILE_DIR_NAME)
 }
 
-/** 默认 ps 实现：拿 pid + 完整命令行 */
+/** 默认 ps 实现：拿 pid + 完整命令行（Windows 下 Git 的 ps 不支持 -axo，改用 PowerShell） */
 export function readPs() {
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'chrome|msedge|brave|chromium' } | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CommandLine }"
+      execFile('powershell', ['-NoProfile', '-Command', script], { maxBuffer: 8 * 1024 * 1024, windowsHide: true, timeout: 8000 }, (error, stdout) => {
+        resolve(error ? '' : String(stdout || ''))
+      })
+    })
+  }
   return new Promise((resolve) => {
     execFile('ps', ['-axo', 'pid=,command='], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       resolve(error ? '' : String(stdout || ''))
@@ -73,10 +81,10 @@ export function parseOurChrome(psOutput, { home } = {}) {
  *
  * @returns {Promise<{killed:number, pids:number[], kept:number[], scanned:number}>}
  */
-export async function reapOurChrome({ home, keepPids = [], psImpl = readPs, killImpl = killPid } = {}) {
+export async function reapOurChrome({ home, keepPids = [], profileDir = null, psImpl = readPs, killImpl = killPid } = {}) {
   const keep = new Set((keepPids || []).filter(Boolean).map(Number))
   const psOutput = await psImpl()
-  const ours = parseOurChrome(psOutput, { home })
+  const ours = parseOurChrome(psOutput, { home }).filter((proc) => !profileDir || proc.profile === profileDir)
   const killed = []
   const kept = []
   for (const proc of ours) {

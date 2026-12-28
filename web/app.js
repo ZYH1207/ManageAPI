@@ -299,7 +299,7 @@ function longTermBadge(p) {
   // 颜色即结论：绿=完全自动、蓝=后台静默登录、黄=需人工辅助、橙=需手动（红留给「已失效」，不混用）
   if (tier === 'silent') return { label: hasTier4 ? '已开启自动续期' : '长期自动', cls: 'ok', tier, reason, rootCause: null, note }
   if (tier === 'background') return { label: '已开启自动续期', cls: 'ok', tier, reason, rootCause, note }
-  if (tier === 'assisted') return { label: hasTier4 ? '自动续期（可能要验证码）' : '半自动', cls: 'warn', tier, reason, rootCause, note }
+  if (tier === 'assisted') return { label: hasTier4 ? '自动刷新续期（重登需验证码）' : '半自动', cls: 'warn', tier, reason, rootCause, note }
   return { label: '未开启自动续期', cls: 'manual', tier, reason, rootCause, note }
 }
 
@@ -471,7 +471,7 @@ function renewalTile(p) {
   // 与续期弹窗同一个结论，只是缩短到卡片放得下
   const label = guide.title === '可持久续期' ? t('可持久')
     : guide.title === '待持久' ? t('待持久')
-      : guide.title === '自动续期（可能要验证码）' ? t('自动续期·需验证码')
+      : guide.title === '自动刷新续期（重登需验证码）' ? t('自动刷新·重登验证')
         : guide.title === '刷新令牌已失效' ? t('刷新已失效')
         : guide.title === '续期已失败' ? t('续期失败')
           : guide.title === '还没开启自动续期' ? t('未开启')
@@ -3375,11 +3375,11 @@ function renewalGuide(p) {
     if (hasLogin && hardCaptcha) {
       return {
         tone: 'warn',
-        title: '自动续期（可能要验证码）',
-        why: '刷新令牌有效期间，到期前会自动续期，不用你操作。只有刷新令牌本身失效或被站点拒绝时，重新登录需要人工过一次验证码。',
-        now: '不用操作，到期前会自动续上。',
+        title: '自动刷新续期（重登需验证码）',
+        why: '刷新令牌有效期间，到期前会自动用刷新令牌续期，不需要验证码，也不用你操作。只有刷新令牌本身失效或被站点拒绝时，重新登录才需要人工过一次验证码。',
+        now: '不用操作，到期前会自动刷新续上。',
         before: '到期前会自动用刷新令牌续期，每次都会把有效期往后延。',
-        fail: '刷新令牌失效后，点「登录并续期」过一次验证码即可恢复自动续期。',
+        fail: '刷新令牌失效后，点「登录并续期」过一次验证码即可恢复自动刷新续期。',
         primary: { act: 'renew-chain', label: '立即续期' },
         secondary: { act: 'open-login', label: '登录并续期' },
       }
@@ -3664,9 +3664,10 @@ function startBrowserLoginPoll(providerId, baseline) {
       }
       if (bl.phase === 'cancelled') {
         render()
-        const why = bl.reason === 'browser-closed'
-          ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
-          : (bl.detail || '已取消等待，可以重新登录')
+        const why = bl.detail
+          || (bl.reason === 'browser-closed'
+            ? '浏览器窗口或页面连接已断开，已停止等待；可点「手动登录」重试，或展开下方「粘贴令牌导入」'
+            : '已取消等待，可以重新登录')
         setCaptureLoginStatus(why, 'warn')
         stop()
         return
@@ -4019,11 +4020,12 @@ async function runBrowserLogin(providerId, button, options = {}) {
       if (!inlineShown()) toast('请先填账号密码，或点「手动登录」', true)
       document.querySelector('#form-login input[name="user"]')?.focus()
     } else if (phase === 'cancelled') {
-      // 用户点了取消 / 关掉浏览器窗口：后端已停止等待，令牌一个字节没改
+      // 用户点了取消 / 浏览器窗口或页面连接断开：后端已停止等待，令牌一个字节没改
       const closedByUser = String((result && result.reason) || '') === 'browser-closed'
-      const line = closedByUser
-        ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
-        : '已取消（后台浏览器已关，令牌没有改动）'
+      const line = String((result && result.detail) || '').trim()
+        || (closedByUser
+          ? '浏览器窗口或页面连接已断开，已停止等待；可点「手动登录」重试，或展开下方「粘贴令牌导入」'
+          : '已取消（后台浏览器已关，令牌没有改动）')
       setCaptureLoginStatus(line, closedByUser ? 'warn' : '')
       if (!inlineShown()) toast(line, closedByUser)
     } else if (phase === 'timeout') {

@@ -2553,3 +2553,15 @@ Object.assign(EN, {
 Object.assign(EN, {
   "点击暂停网关（同时暂停探针/采集/续期）": "Click to pause gateway (also pauses probes / collection / renewal)"
 })
+
+
+Object.assign(EN, {
+  "自动刷新续期（重登需验证码）": "Auto refresh renewal (captcha needed to re-login)",
+  "自动刷新·重登验证": "Auto refresh · captcha to re-login"
+})
+
+Object.assign(EN, {
+  "刷新令牌有效期间，到期前会自动用刷新令牌续期，不需要验证码，也不用你操作。只有刷新令牌本身失效或被站点拒绝时，重新登录才需要人工过一次验证码。": "While the refresh token is valid, it renews automatically before expiry — no captcha and no action needed. A captcha is only required to log in again if the refresh token itself expires or is rejected by the site.",
+  "不用操作，到期前会自动刷新续上。": "No action needed; it refreshes automatically before expiry.",
+  "刷新令牌失效后，点「登录并续期」过一次验证码即可恢复自动刷新续期。": "If the refresh token becomes invalid, click Log in & renew and complete one captcha to restore auto refresh renewal."
+})
