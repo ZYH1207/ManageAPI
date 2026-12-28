@@ -894,8 +894,10 @@ function render() {
   const badges = $('#topbar-badges')
   if (badges) {
     const gw = state.gateway
+    const enabled = Boolean(gw?.enabled)
+    const hint = enabled ? '点击暂停网关（同时暂停探针/采集/续期）' : '点击开启网关'
     badges.innerHTML = `
-      <span class="badge ${gw?.enabled ? 'ok' : ''}">网关${gw?.enabled ? '运行中' : '已关闭'}</span>`
+      <button type="button" class="badge gateway-toggle ${enabled ? 'ok' : 'warn'}" data-act="toggle-gateway" title="${hint}" aria-label="${hint}">${icon(enabled ? 'pause' : 'play')}网关${enabled ? '运行中' : '已关闭'}</button>`
   }
   renderNotifications()
   // 顶栏、徽标、通知这些外壳和所有页面都共用一套文案翻译
@@ -3596,22 +3598,29 @@ function providerNameOf(providerId) {
  * POST 直接返回 captured 与「交人验证后轮询发现 captured」两条路都必须走这里，
  * 否则就会出现「一条关框、另一条不关」（用户实测：轮询那条没关框）。
  */
-function finishLoginSuccess(providerId, expiresText) {
+function finishLoginSuccess(providerId, expiresText, note = '') {
   renderKeepScroll()
   closeLoginModalOnSuccess()
   if (!$('#longterm-modal')?.hidden) openLongTermModal(providerId)
-  toast(`${providerNameOf(providerId)} 登录成功，令牌已更新${expiresText || ''}`)
+  toast(`${providerNameOf(providerId)} 登录成功，令牌已更新${expiresText || ''}${note || ''}`)
 }
 
 function startBrowserLoginPoll(providerId, baseline) {
   stopBrowserLoginPoll()
   const startedAt = Date.now()
+  // 交人接管期间窗口还开着：保留「取消后台登录」入口，关窗/取消/超时后收起
+  setLongRunCancelVisible('browser-login', true, providerId)
+  const stop = () => {
+    stopBrowserLoginPoll()
+    setLongRunCancelVisible('browser-login', false)
+  }
   // 弹窗关掉也继续盯到出结果：人关弹窗往往正是「验证做完了、去看别处」
   const balanceBaseline = providerBalanceSignature((state.providers || []).find((p) => p.id === providerId))
   const tick = async () => {
     browserLoginPollTimer = null
     if (Date.now() - startedAt >= BROWSER_LOGIN_POLL_MAX_MS) {
-      setCaptureLoginStatus('10 分钟内没检测到验证完成，可再点一次「自动登录」', 'warn')
+      setCaptureLoginStatus('10 分钟内没检测到验证完成，可再点一次「登录并续期」或「手动登录」', 'warn')
+      stop()
       return
     }
     const fresh = await api('GET', '/api/state', null, null, { timeoutMs: 10000 }).catch(() => null)
@@ -3644,11 +3653,22 @@ function startBrowserLoginPoll(providerId, baseline) {
         if (synced && !LOGIN_MODAL_OPEN()) {
           toast(`${providerNameOf(providerId)} 余额已同步${balanceText ? `：${balanceText}` : ''}`)
         }
+        stop()
         return
       }
       if (bl.phase === 'failed' || bl.phase === 'timeout') {
         render()
-        setCaptureLoginStatus(`没拿到新令牌：${bl.detail || bl.reason || bl.phase}，可再点一次「自动登录」`, 'bad')
+        setCaptureLoginStatus(`没拿到新令牌：${bl.detail || bl.reason || bl.phase}，可再点一次「登录并续期」，或点「手动登录」自己完成`, 'bad')
+        stop()
+        return
+      }
+      if (bl.phase === 'cancelled') {
+        render()
+        const why = bl.reason === 'browser-closed'
+          ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
+          : (bl.detail || '已取消等待，可以重新登录')
+        setCaptureLoginStatus(why, 'warn')
+        stop()
         return
       }
       const leftMin = Math.max(1, Math.ceil((BROWSER_LOGIN_POLL_MAX_MS - (Date.now() - startedAt)) / 60000))
@@ -3841,9 +3861,10 @@ async function runBrowserLogin(providerId, button, options = {}) {
     ? (typedPassword ? { user: typedUser, password: typedPassword } : { user: typedUser })
     : null
   // 空凭据就别开始了：用户误点一次会白转 2 分钟，而且起一个后台 Chrome（已踩过）
-  if (!typedCred && !beforeLogin?.hasLoginCred) {
-    setCaptureLoginStatus('请先填账号密码：输入框里没有，库里也没有保存过。', 'warn')
-    toast('请先填账号密码', true)
+  // 手动登录例外：窗口本来就是给人自己操作的，不要求先有账号密码
+  if (!options.manual && !typedCred && !beforeLogin?.hasLoginCred) {
+    setCaptureLoginStatus('请先填账号密码：输入框里没有，库里也没有保存过；也可以点「手动登录」直接在窗口里登录。', 'warn')
+    toast('请先填账号密码，或点「手动登录」', true)
     document.querySelector('#form-login input[name="user"]')?.focus()
     return
   }
@@ -3851,9 +3872,10 @@ async function runBrowserLogin(providerId, button, options = {}) {
   if (button) {
     button.disabled = true
     button.classList.add('is-busy')
-    button.textContent = '后台浏览器登录中…'
+    button.textContent = options.manual ? '正在打开手动登录窗口…' : '后台浏览器登录中…'
   }
   const run = beginLongRun('browser-login', providerId)
+  let handoffActive = false
   // 弹窗开着时结果已经写在行内了，再弹一条同样的 toast 就是重复刷屏（用户截图里那条红字出现过两次）
   const inlineShown = () => {
     const box = $('#capture-login-status')
@@ -3878,16 +3900,18 @@ async function runBrowserLogin(providerId, button, options = {}) {
   try {
     const fallbackNote = String(options.fallbackNote || '').trim()
     setCaptureLoginStatus(
-      fallbackNote
-        ? `账号密码直连没成功（${fallbackNote}），正在启动后台浏览器…（后台进行，随时可以点「取消后台登录」）`
-        : '正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）',
+      options.manual
+        ? '正在打开浏览器窗口，请在窗口里手动完成登录/验证…（后台会自动读回令牌）'
+        : fallbackNote
+          ? `账号密码直连没成功（${fallbackNote}），正在启动后台浏览器…（后台进行，随时可以点「取消后台登录」）`
+          : '正在启动独立浏览器…（后台进行，随时可以点「取消后台登录」）',
       'warn',
     )
     let result = null
     let started = null
     try {
       // 异步启动：后端应该立刻回 { phase:'starting' }，不在请求上等浏览器起好
-      started = await api('POST', `/api/providers/${providerId}/browser-login`, typedCred || {}, null, { timeoutMs: BROWSER_LOGIN_START_TIMEOUT_MS })
+      started = await api('POST', `/api/providers/${providerId}/browser-login`, { ...(typedCred || {}), ...(options.manual ? { manual: true } : {}) }, null, { timeoutMs: BROWSER_LOGIN_START_TIMEOUT_MS })
     } catch (error) {
       if (error?.status === 404) {
         throw new Error('当前网关还没有「后台浏览器登录」这个能力（升级网关后可用）；可以先展开下方「导入令牌」粘贴登录响应。')
@@ -3941,7 +3965,14 @@ async function runBrowserLogin(providerId, button, options = {}) {
       // 成功就收工：先 render 让卡片当场变，再关框，最后一条悬浮提示（留框反而像没登上）
       // 例外：后端说「读到的令牌站点不认」时不算成功，框要留着让人过验证
       const tokenRejected = String((result && result.reason) || '') === 'captured-token-invalid'
-      if (!tokenRejected) finishLoginSuccess(providerId, expiresText)
+      const reusedExisting = String((result && result.reason) || '') === 'already-logged-in'
+      if (!tokenRejected) {
+        finishLoginSuccess(
+          providerId,
+          expiresText,
+          options.manual && reusedExisting ? '（浏览器里已有登录态，已直接复用；换账号请先点「清除浏览器配置」）' : '',
+        )
+      }
       // 令牌好了但余额要后端异步采一遍才有：这里盯着它，别让人以为「余额未同步」是失败
       const baseBalance = providerBalanceSignature(beforeLogin)
       if (providerBalanceSignature(now) === baseBalance) {
@@ -3972,29 +4003,36 @@ async function runBrowserLogin(providerId, button, options = {}) {
       // 不能再把人引到「站点验证」——那是用户日常 Chrome，读不到 sessionStorage 里的令牌（已踩过）。
       const keepOpen = result && result.keepOpen === true
       const line = keepOpen
-        ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证；完成后会自动读取令牌，最多 10 分钟${closedNote(now)}`
-        : `后台浏览器没能自动完成登录，窗口已关闭；请检查账号密码后再点一次「登录并续期」${closedNote(now)}`
+        ? `窗口已弹出（标题含「ManageAPI 站点验证」），请在这个窗口里完成验证/登录；完成后会自动读取令牌，最多 10 分钟。关掉窗口即停止等待，可重新登录${closedNote(now)}`
+        : `后台浏览器没能自动完成登录，窗口已关闭；请检查账号密码后再试，或点「手动登录」自己在窗口里完成（也可以用下方「粘贴令牌导入」）${closedNote(now)}`
       setCaptureLoginStatus(line, 'warn')
-      if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '后台浏览器没能自动完成登录，请检查账号密码后重试', true)
+      if (!inlineShown()) toast(keepOpen ? '窗口已弹出，请在这个窗口里完成验证' : '自动登录失败，可点「手动登录」或检查账号密码后重试', true)
       // 窗口留给人了：后端正在每 2 秒读令牌，前端必须自己发现它成功了
-      if (keepOpen) startBrowserLoginPoll(providerId, browserLoginBaseline)
+      if (keepOpen) {
+        handoffActive = true
+        startBrowserLoginPoll(providerId, browserLoginBaseline)
+      }
     } else if (phase === 'needs-credentials') {
       // 只有「输入框与库里都没有」才会到这里：后端不会为此启动任何浏览器
-      const line = '请先填账号密码：输入框里没有，库里也没有保存过。'
+      const line = '请先填账号密码：输入框里没有，库里也没有保存过；也可以点「手动登录」直接在窗口里登录。'
       setCaptureLoginStatus(line, 'warn')
-      if (!inlineShown()) toast('请先填账号密码', true)
+      if (!inlineShown()) toast('请先填账号密码，或点「手动登录」', true)
       document.querySelector('#form-login input[name="user"]')?.focus()
     } else if (phase === 'cancelled') {
-      // 用户点了取消：后端已关掉那个 Chrome，令牌一个字节没改
-      setCaptureLoginStatus('已取消（后台浏览器已关，令牌没有改动）', '')
-      if (!inlineShown()) toast('已取消，令牌没有改动')
+      // 用户点了取消 / 关掉浏览器窗口：后端已停止等待，令牌一个字节没改
+      const closedByUser = String((result && result.reason) || '') === 'browser-closed'
+      const line = closedByUser
+        ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
+        : '已取消（后台浏览器已关，令牌没有改动）'
+      setCaptureLoginStatus(line, closedByUser ? 'warn' : '')
+      if (!inlineShown()) toast(line, closedByUser)
     } else if (phase === 'timeout') {
       // 人工接管超时：窗口已被后端关掉，别再让用户干等
-      setCaptureLoginStatus('10 分钟内没检测到验证完成，已关闭窗口，可再点一次。', 'bad')
-      if (!inlineShown()) toast('10 分钟内没检测到验证完成，已关闭窗口，可再点一次', true)
+      setCaptureLoginStatus('10 分钟内没检测到验证完成，已关闭窗口，可再点一次「登录并续期」或「手动登录」。', 'bad')
+      if (!inlineShown()) toast('10 分钟内没检测到验证完成，已关闭窗口，可再试一次', true)
     } else {
       const detail = (result && (result.error || result.reason)) || '后台浏览器登录失败'
-      setCaptureLoginStatus(`自动登录失败：${detail}`, 'bad')
+      setCaptureLoginStatus(`自动登录失败：${detail}。可以点「手动登录」在窗口里自己完成，或展开下方「粘贴令牌导入」`, 'bad')
       if (!inlineShown()) toast(`自动登录失败：${detail}`, true)
     }
   } catch (error) {
@@ -4003,6 +4041,8 @@ async function runBrowserLogin(providerId, button, options = {}) {
     else setCaptureLoginStatus(error.message, 'bad')
   } finally {
     endLongRun('browser-login', run)
+    // 交人接管时保留「取消后台登录」按钮，直到轮询结束（关窗/取消/成功/超时）
+    if (handoffActive) setLongRunCancelVisible('browser-login', true, providerId)
     if (button) {
       button.disabled = false
       button.classList.remove('is-busy')
@@ -9041,6 +9081,13 @@ document.addEventListener('click', async (event) => {
     // 长跑（最多 2 分钟），不套 withBusy：runBrowserLogin 自己在 finally 里恢复按钮
     const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
     if (providerId) await runBrowserLogin(providerId, actionButton)
+    return
+  }
+
+  if (action === 'manual-login') {
+    // 手动登录：直接打开可见窗口，不需要先填账号密码；自动登录失败时也能用它兜底
+    const providerId = actionButton.dataset.provider || $('#login-modal')?.dataset.provider
+    if (providerId) await runBrowserLogin(providerId, actionButton, { manual: true })
     return
   }
 

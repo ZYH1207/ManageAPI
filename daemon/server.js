@@ -1485,11 +1485,12 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
   // 允许把「当前输入框里的账号密码」直接带过来（不必先点「登录并启用续期」保存）
   const body = ctx.body || {}
   const credential = body.user && body.password ? { user: body.user, password: body.password } : null
+  const manual = body.manual === true
   const wantSync = ctx.query && (ctx.query.get('sync') === '1' || ctx.query.get('sync') === 'true')
   if (wantSync) {
     try {
       const result = await runBrowserLogin(ctx.params[0], {
-        logger: console, credential, onCaptured: capturedHook(ctx.params[0]),
+        logger: console, credential, manual, onCaptured: capturedHook(ctx.params[0]),
       })
       return { ...result, state: await buildState() }
     } catch (error) {
@@ -1501,7 +1502,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/browser-login$/, async (ctx) => {
   if (isBrowserLoginActive(ctx.params[0])) {
     throw new HttpError(409, '这个站正在用浏览器登录，等它结束再试')
   }
-  const job = startBrowserLoginJob(ctx.params[0], { credential })
+  const job = startBrowserLoginJob(ctx.params[0], { credential, manual })
   return { phase: 'starting', started: true, at: job.startedAt, state: await buildState() }
 })
 

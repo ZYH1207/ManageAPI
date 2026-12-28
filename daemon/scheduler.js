@@ -44,6 +44,10 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, checkTok
       return
     }
 
+    // 网关暂停 = 暂停全部后台外发任务（探针 / 余额采集 / 令牌续期 / 浏览器同步 / 汇率）。
+    // 手动操作（页面上的立即同步、手动登录等）仍然可用；恢复网关后下一轮调度会按原间隔继续。
+    if (db.settings && db.settings.gateway && db.settings.gateway.enabled === false) return
+
     // --------------------------------------------------------------- 汇率
     // 12 小时一次；手动模式下 shouldRefresh 直接返回 false，不会覆盖用户填的值。
     if (!refreshingFx) {

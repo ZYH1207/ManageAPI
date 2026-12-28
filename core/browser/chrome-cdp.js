@@ -342,6 +342,7 @@ export class Cdp {
     const deadline = Date.now() + timeoutMs
     let last = null
     while (Date.now() < deadline) {
+      if (this.closed) throw new Error('Chrome 连接已断开')
       last = await fn()
       if (last) return last
       await new Promise((resolve) => setTimeout(resolve, intervalMs))

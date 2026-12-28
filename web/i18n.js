@@ -2526,3 +2526,30 @@ Object.assign(EN, {
   "同步余额中…": "Syncing balance…",
   "登录成功 · 识别为 {kind}（{via} 协议），令牌已自动获取并开始续期": "Logged in · detected {kind} ({via} protocol); token acquired and auto-renewal started"
 })
+
+Object.assign(EN, {
+  "手动登录": "Manual login",
+  "自动登录过不去时用：直接打开可见的浏览器窗口，自己完成登录/验证，程序会自动读回令牌并续期。不需要先填账号密码": "Use when auto-login fails: opens a visible browser window so you can sign in / verify yourself; the token is read back and renewed automatically. No need to fill in credentials first.",
+  "点一下就够：能自动登录就直接登录；被验证码拦住时自动打开后台浏览器，能自动过验证的直接过，过不了的让你在窗口里完成验证。自动登录失败时窗口会保留下来，也可以随时点「手动登录」。浏览器里已有该站登录态时会直接复用，换账号请先点「清除浏览器配置」。": "One click is enough: it signs in directly when possible; if a captcha blocks it, a background browser opens and passes it automatically, or lets you finish it in the window. If auto-login fails the window stays open, and you can also click Manual login at any time. An existing login session in the browser is reused; to switch accounts, clear the browser profile first.",
+  "粘贴令牌导入（兜底）": "Paste token (fallback)",
+  "账号/浏览器登录都过不去、或已有现成令牌时用": "Use when account/browser login both fail, or you already have a token",
+  "清除浏览器配置（换账号时用）": "Clear browser profile (for switching accounts)",
+  "清除这个站的后台浏览器配置：换账号登录、或浏览器里残留旧登录态时用。不会动账号密码和站点令牌": "Clear this site's background browser profile: use to switch accounts or when an old login session is stuck. Account credentials and site tokens are untouched.",
+  "什么时候用：账号密码登录和浏览器登录都过不去、站点没有密码登录，或你手上已经有别处拿到的令牌。只粘贴 access_token 可以临时登录，但通常不能自动续期；粘贴包含 refresh_token 的完整登录响应 JSON，导入后才可以自动续期。": "When to use: account login and browser login both fail, the site has no password login, or you already have a token from elsewhere. Pasting only an access_token works temporarily but usually cannot auto-renew; paste the full login response JSON including refresh_token to enable auto-renewal.",
+  "正在打开手动登录窗口…": "Opening manual login window…",
+  "正在打开浏览器窗口，请在窗口里手动完成登录/验证…（后台会自动读回令牌）": "Opening a browser window; please sign in / verify there… (the token is read back automatically)",
+  "浏览器窗口已被关闭，已停止等待，可以重新登录": "The browser window was closed; stopped waiting, you can sign in again"
+})
+
+Object.assign(EN, {
+  "自动登录失败时会保留窗口，也可随时点「手动登录」；浏览器已有登录态会直接复用，换账号请先点「清除浏览器配置」。": "If auto-login fails the window stays open and you can click Manual login at any time. An existing browser login session is reused directly; to switch accounts, clear the browser profile first."
+})
+
+Object.assign(EN, {
+  "点击暂停网关": "Click to pause gateway",
+  "点击开启网关": "Click to enable gateway"
+})
+
+Object.assign(EN, {
+  "点击暂停网关（同时暂停探针/采集/续期）": "Click to pause gateway (also pauses probes / collection / renewal)"
+})

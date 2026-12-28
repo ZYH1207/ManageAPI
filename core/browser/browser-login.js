@@ -76,6 +76,16 @@ function cancelledError() {
   return error
 }
 
+function browserClosedError() {
+  const error = new Error('浏览器窗口已被关闭')
+  error.code = 'BROWSER_LOGIN_CLOSED'
+  return error
+}
+
+function throwIfBrowserClosed(driver) {
+  if (driver?.isClosed?.()) throw browserClosedError()
+}
+
 /**
  * 让一次「可能永远不返回」的驱动调用也认得取消。
  *
@@ -167,6 +177,7 @@ async function detectCaptchaKind(driver, options = {}) {
   let last = { type: 'none', challenge: '' }
   for (;;) {
     throwIfCancelled(options.providerId)
+    throwIfBrowserClosed(driver)
     last = (await driver.captchaType?.().catch(() => null)) || last
     if (last && last.type && last.type !== 'none') return last
     if (Date.now() >= deadline) return last || { type: 'none', challenge: '' }
@@ -340,6 +351,7 @@ export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, m
     try { return Boolean(await probe()) } catch { return false }
   }
   while (Date.now() < quietUntil) {
+    if (cdp.closed) return { ok: false, clicks: 0, reason: 'browser-closed' }
     const len = await tokenLenOf()
     if (len > 20) return { ok: true, clicks: 0, tokenLen: len }
     if (await tokenReady()) return { ok: true, clicks: 0, tokenLen: len, via: 'session' }
@@ -347,6 +359,7 @@ export async function driveTurnstile(cdp, { timeoutMs = 60000, quietMs = 5000, m
   }
 
   while (Date.now() < deadline) {
+    if (cdp.closed) return { ok: false, clicks: clicked, reason: 'browser-closed' }
     const len = await tokenLenOf()
     if (len > 20) return { ok: true, clicks: clicked, tokenLen: len }
     if (await tokenReady()) return { ok: true, clicks: clicked, tokenLen: len, via: 'session' }
@@ -525,6 +538,17 @@ async function realDriver(context) {
       const startedAt = Number(options.__startedAt) > 0 ? Number(options.__startedAt) : Date.now()
       return Math.max(1500, budget - (Date.now() - startedAt))
     }
+    // 窗口甩到屏幕外时 Chrome 会节流渲染：有些 SPA（X-AI 实测）的登录表单在
+    // 屏幕外窗口里一直不渲染，等 30 秒也找不到；手动登录一开始就可见所以正常。
+    // 表单迟迟不出来时先把窗口挪出来，再重试一次，而不是直接判定「没有表单」。
+    const revealIfHidden = async () => {
+      if (!hidden) return true
+      try {
+        const shown = await cdp.revealWindow({ pid: launched.pid || null })
+        if (shown && shown.ok) { hidden = false; return true }
+      } catch { /* 挪不动就继续用当前窗口重试 */ }
+      return false
+    }
     let form
     if (knownCaptcha) {
       const startedFormAt = Date.now()
@@ -538,11 +562,19 @@ async function realDriver(context) {
         }
       }
     } else {
-      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 }))
+      const formTimeout = options.formTimeoutMs || 30000
+      // 屏幕外窗口先只等一小段；表单没出来就把窗口挪到屏幕内再重试，
+      // 避免「被节流不渲染 → 白等 30 秒 → 误判没有表单」。
+      form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: hidden ? Math.min(formTimeout, 6000) : formTimeout }))
+      if (!form.ok && hidden) {
+        await revealIfHidden()
+        form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: formTimeout }))
+      }
       if (!form.ok) {
         // SPA 站可能没有 /login 路由（404/空白）：退回站点根，再点页面里的登录入口
         await raceCancel(pid, cdp.navigate(`${new URL(loginUrl).origin}/`))
-        form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: options.formTimeoutMs || 30000 }))
+        if (hidden) await revealIfHidden()
+        form = await raceCancel(pid, ensureLoginForm(cdp, { timeoutMs: formTimeout }))
       }
     }
     const guard = startTitleGuard(cdp, provider.name || provider.id)
@@ -564,6 +596,7 @@ async function realDriver(context) {
     if (!form.ok && !knownCaptcha) {
       const existing = await readWideTokens()
       return {
+        isClosed() { return Boolean(cdp?.closed || (launched?.child && launched.child.exitCode !== null)) },
         async readTokens() { return existing },
         async fillAndSubmit() { return { ok: false, reason: form.reason } },
         async waitTurnstile() { return { ok: false, reason: '未找到登录表单，未进入验证码阶段' } },
@@ -586,6 +619,7 @@ async function realDriver(context) {
       return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
     }
     return {
+      isClosed() { return Boolean(cdp?.closed || (launched?.child && launched.child.exitCode !== null)) },
       async formState() { return { ok: Boolean(form.ok), reason: form.reason || null } },
       async captchaType() {
         try {
@@ -788,11 +822,14 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     // 否则记录会变成 phase=captured 却挂着「请先完成人机检验」的旧页面文本（实测踩过）
     let captured = false
     let cancelled = false
+    let closedByUser = false
     try {
       while (Date.now() < deadline) {
         // 用户点「取消」：立刻停轮询，不再写任何令牌/成功记录
         if (aborts.get(providerId)?.cancelled) { cancelled = true; break }
         throwIfCancelled(providerId)
+        // 用户自己关掉了浏览器窗口：立即收尾并释放占位，否则会一直显示「正在等你验证」、无法重新登录
+        if (driver.isClosed?.()) { closedByUser = true; break }
         // 密码框被站点重渲染成空 → 再填一次（只填不提交，免得验证码没过就被打回）
         if (fillTries < maxFillTries) {
           const cred = options.__credential || null
@@ -816,7 +853,13 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           } catch { /* 补点失败不影响主循环 */ }
         }
         let found = null
-        try { found = await raceCancel(providerId, driver.readTokens()) } catch { found = null }
+        try {
+          found = await raceCancel(providerId, driver.readTokens())
+        } catch (error) {
+          if (error && error.code === 'BROWSER_LOGIN_CANCELLED') { cancelled = true; break }
+          found = null
+          if (driver.isClosed?.()) { closedByUser = true; break }
+        }
         // 页面里可能还留着登录前的旧令牌：与库里相同就不算「登录成功」，继续等
         if (found && found.tokens && found.tokens.accessToken
           && existing && existing.tokens && existing.tokens.accessToken
@@ -873,10 +916,11 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
     } catch (error) {
       // 取消会关掉 Chrome，正在跑的 CDP 调用随之抛错——那也是取消，不是失败
       if (aborts.get(providerId)?.cancelled || (error && error.code === 'BROWSER_LOGIN_CANCELLED')) cancelled = true
+      else if (driver.isClosed?.()) closedByUser = true
       /* 后台捡不到就算了，用户还能点「去验证」 */
     } finally {
-      // 取消：不抓失败现场，只把记录落成 cancelled（令牌一个字节没动）
-      if (cancelled) {
+      // 取消/用户关窗：不抓失败现场，只把记录落成 cancelled（令牌一个字节没动），并立即释放占位
+      if (cancelled || closedByUser) {
         try {
           await mutate((live) => {
             const p = (live.providers || []).find((x) => x && x.id === providerId)
@@ -884,6 +928,10 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
             p.browserLogin = {
               at: nowIso(),
               phase: 'cancelled',
+              reason: closedByUser ? 'browser-closed' : 'cancelled',
+              detail: closedByUser
+                ? '浏览器窗口已被关闭，已停止等待，可以重新登录'
+                : '你点了取消，已停止等待（没有改动任何令牌）',
               captchaType: captchaType || null,
               closed: true,
               debugShot: null,
@@ -892,7 +940,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
             }
           })
         } catch { /* 记不下来也不影响关窗 */ }
-        try { options.logger?.info?.('[后台登录] 接管被取消', { providerId }) } catch { /* ignore */ }
+        try { options.logger?.info?.(closedByUser ? '[后台登录] 浏览器窗口被用户关闭，停止接管' : '[后台登录] 接管被取消', { providerId }) } catch { /* ignore */ }
         try { await driver.close?.() } catch { /* 关不掉也不拖死进程 */ }
         handoffs.delete(providerId)
         aborts.delete(providerId)
@@ -928,6 +976,7 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
       // 接管成功同样是「登录完成」：把用户的浏览器还回前台（取消/超时不还，免得打扰）
       if (captured) reactivateUserChrome(options)
       handoffs.delete(providerId)
+      aborts.delete(providerId)
     }
   })()
   options.__phase = 'needs-manual'
@@ -985,6 +1034,8 @@ export async function runBrowserLogin(providerId, options = {}) {
     const provider = (db.providers || []).find((p) => p && p.id === providerId)
     if (!provider) throw new Error('站点不存在')
     options.__providerName = provider.name || providerId
+    const manualMode = options.manual === true
+    if (manualMode) options.forceVisible = true
     // 用户可一键关掉「后台浏览器登录」（默认开）：关掉就不起任何浏览器
     if (db.settings && db.settings.browserLoginEnabled === false) {
       options.__phase = 'needs-manual'
@@ -993,7 +1044,7 @@ export async function runBrowserLogin(providerId, options = {}) {
         reason: 'disabled-by-setting',
         expiresAt: null,
         chain: null,
-        detail: '后台浏览器登录已在设置里关闭：请点「去验证」手动登录一次，或把设置里的开关打开',
+        detail: '后台浏览器登录已在设置里关闭：请点「手动登录」手动登录一次，或把设置里的开关打开',
       }
     }
     const input = options.credential || {}
@@ -1014,8 +1065,9 @@ export async function runBrowserLogin(providerId, options = {}) {
     const supplied = inputUser || inputPassword
       ? { user: inputUser, password: inputPassword }
       : null
-    // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器
-    if (!provider.loginCred && !supplied) {
+    // 硬规则：没有账号密码（库里没有、本次也没带）就不启动浏览器。
+    // 例外：用户明确点了「手动登录」——窗口本来就是给他手动操作的，不需要预先有凭据。
+    if (!provider.loginCred && !supplied && !manualMode) {
       options.__phase = 'needs-credentials'
       return {
         phase: 'needs-credentials',
@@ -1037,7 +1089,7 @@ export async function runBrowserLogin(providerId, options = {}) {
         || /invalid.?refresh|invalid_grant|REFRESH_TOKEN_INVALID/i.test(renewError)
       const expiresAt = provider.adminTokenExpiresAt ? Date.parse(provider.adminTokenExpiresAt) : NaN
       const freshEnough = Number.isFinite(expiresAt) && expiresAt - Date.now() > 10 * 60 * 1000
-      if (!refreshDead && provider.tokenStatus === 'ok' && freshEnough) {
+      if (!manualMode && !refreshDead && provider.tokenStatus === 'ok' && freshEnough) {
         const token = await revealAdminToken(providerId).catch(() => null)
         const check = token ? await verifyBrowserToken(provider, { accessToken: token }).catch(() => null) : null
         // verifyBrowserToken 返回的是字符串：'found-valid' | 'found-invalid' | 'unknown'
@@ -1071,6 +1123,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     driverRef = driver
     // 起浏览器的过程中被打过取消：接上 close 之后立刻收尾（finally 会关掉它）
     throwIfCancelled(providerId)
+    throwIfBrowserClosed(driver)
 
     const adopt = async (tokens, reason) => {
       // 浏览器里这份就是库里同一枚有效令牌：别再写库、别再轮换 refresh。
@@ -1151,7 +1204,9 @@ export async function runBrowserLogin(providerId, options = {}) {
           ? { ok: Boolean(chain.ok), method: chain.method || null, final: chain.final || null, steps: (chain.steps || []).map((s) => ({ name: s.name, ok: s.ok, error: s.error })) }
           : null,
         detail: reason === 'already-logged-in'
-          ? '浏览器里已经是登录状态，已直接读回令牌并续期'
+          ? (manualMode
+              ? '浏览器里已经是登录状态，已直接复用现有登录态；如果要换账号，请先点「清除浏览器配置」再登录'
+              : '浏览器里已经是登录状态，已直接读回令牌并续期')
           : '已自动填表登录成功，令牌已导入并续期',
       }
     }
@@ -1165,12 +1220,14 @@ export async function runBrowserLogin(providerId, options = {}) {
       ? options.verifyToken
       : (prov, tkns) => verifyBrowserToken(prov, tkns)
     const existing = await driver.readTokens()
+    throwIfBrowserClosed(driver)
     if (existing && existing.tokens && existing.tokens.accessToken) {
       const exp = existing.tokens.expiresAt ? Date.parse(existing.tokens.expiresAt) : NaN
       const notExpired = !Number.isFinite(exp) || exp > Date.now()
       if (notExpired) {
         let verdict = 'unknown'
         try { verdict = await raceCancel(providerId, Promise.resolve(verifyToken(provider, existing.tokens))) } catch { verdict = 'unknown' }
+        throwIfBrowserClosed(driver)
         if (verdict === 'found-invalid') {
           // 站点不认这枚令牌：当它不存在，继续走真实登录（会进验证码 / 交人那条路）
           options.logger?.info?.('[后台登录] 旧令牌站点不认（401），改走真实登录', { captchaType: options.__captchaType || null })
@@ -1184,8 +1241,19 @@ export async function runBrowserLogin(providerId, options = {}) {
 
     // 2) 没有账号密码（库里没有、本次也没带）→ 只能让用户手动
     if (!provider.loginCred && !supplied) {
+      if (manualMode) {
+        return await takeOver({
+          reason: 'manual-login',
+          detail: '浏览器里没有这个站的登录态：请在弹出的窗口里手动登录，完成后会自动读回令牌',
+          captchaType: knownHard || null,
+          driver,
+          providerId,
+          options,
+          existing,
+        })
+      }
       options.__phase = 'needs-manual'
-      return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '这个站没存账号密码，请先在面板填一次，或点「去验证」手动登录' }
+      return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '这个站没存账号密码，请先在面板填一次，或点「手动登录」手动登录' }
     }
     let stored = null
     if (provider.loginCred) {
@@ -1196,6 +1264,17 @@ export async function runBrowserLogin(providerId, options = {}) {
     else if (supplied && supplied.user && stored && stored.password) credential = { user: supplied.user, password: stored.password }
     else if (stored && stored.user && stored.password) credential = { user: stored.user, password: stored.password }
     if (!credential || !credential.user || !credential.password) {
+      if (manualMode) {
+        return await takeOver({
+          reason: 'manual-login',
+          detail: '账号密码解不开：请在弹出的窗口里手动登录，完成后会自动读回令牌',
+          captchaType: knownHard || null,
+          driver,
+          providerId,
+          options,
+          existing,
+        })
+      }
       options.__phase = 'needs-manual'
       return { phase: 'needs-manual', reason: 'no-credentials', expiresAt: null, chain: null, detail: '账号密码解不开，请重新填一次' }
     }
@@ -1210,7 +1289,9 @@ export async function runBrowserLogin(providerId, options = {}) {
       const formState = (await driver.formState?.().catch(() => null)) || { ok: false, reason: null }
       // 尽力填一次：表单没渲染出来也算填过（页面可能晚一点出来、用户也能自己补），
       // 但绝不为了等表单把交人拖后——这条路径的窗口反正是给他的
-      const submittedEarly = await driver.fillAndSubmit(credential.user, credential.password).catch(() => ({ ok: false }))
+      const submittedEarly = credential
+        ? await driver.fillAndSubmit(credential.user, credential.password).catch(() => ({ ok: false }))
+        : { ok: false }
       try {
         await mutate((live) => {
           const hit = (live.providers || []).find((x) => x && x.id === providerId)
@@ -1268,10 +1349,9 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!submitted || !submitted.ok) {
       const why = (submitted && submitted.reason) || 'form-not-found-after-wait'
       const known = ['form-not-found-after-wait', 'login-click-missing'].includes(why) ? why : 'form-not-found-after-wait'
-      options.__phase = 'needs-manual'
-      return { phase: 'needs-manual', reason: known, captchaType: captcha.type, expiresAt: null, chain: null, detail: `没找到可登录的表单：${
-        known === 'login-click-missing' ? '页面上连「登录」入口都没有，站点可能改了登录页结构' : '等了 30 秒表单也没渲染出来（是不是被风控挡了）'
-      }` }
+      return await manual('login-form-not-found', `没找到可登录的表单（${
+        known === 'login-click-missing' ? '页面上连「登录」入口都没有，站点可能改了登录页结构' : '等了 30 秒表单也没渲染出来，可能被风控挡了'
+      }）：请在弹出的窗口里手动完成登录`)
     }
 
     if (captcha.type === 'altcha') {
@@ -1285,7 +1365,14 @@ export async function runBrowserLogin(providerId, options = {}) {
       const existingToken = existing && existing.tokens && existing.tokens.accessToken
         ? String(existing.tokens.accessToken)
         : ''
-      const turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000, { existingToken }))
+      let turnstile = await raceCancel(providerId, driver.waitTurnstile(options.turnstileTimeoutMs || 60000, { existingToken }))
+      if (turnstile.reason === 'browser-closed' || driver.isClosed?.()) throw browserClosedError()
+      if (!turnstile.ok && turnstile.reason === 'turnstile-timeout') {
+        // 有些站的 Turnstile 在屏幕外窗口里不出 token：把窗口挪出来再给它一次机会（仍然自动，不用人点）
+        try { await driver.reveal?.() } catch { /* 挪不动就按原失败处理 */ }
+        turnstile = await raceCancel(providerId, driver.waitTurnstile(Math.min(options.turnstileTimeoutMs || 30000, 30000), { existingToken }))
+        if (turnstile.reason === 'browser-closed' || driver.isClosed?.()) throw browserClosedError()
+      }
       if (!turnstile.ok) {
         const why = turnstile.reason === 'turnstile-interactive' ? 'turnstile-interactive' : 'turnstile-timeout'
         return await manual(why, why === 'turnstile-interactive'
@@ -1304,6 +1391,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       const mainMaxRetries = Number(process.env.MANAGE_API_SUBMIT_RETRIES) > 0 ? Number(process.env.MANAGE_API_SUBMIT_RETRIES) : 5
       while (Date.now() < quickDeadline) {
         throwIfCancelled(providerId)
+        throwIfBrowserClosed(driver)
         // 验证码已通过但仍无令牌 → 自动补点提交（人工只过验证，不用再点登录）
         if (mainSubmitTries < mainMaxRetries && Date.now() - mainLastCheck >= mainRetryMs) {
           mainLastCheck = Date.now()
@@ -1316,6 +1404,7 @@ export async function runBrowserLogin(providerId, options = {}) {
           } catch { /* 补点失败继续等 */ }
         }
         quick = await raceCancel(providerId, driver.readTokens()).catch(() => null)
+        throwIfBrowserClosed(driver)
         if (quick && quick.tokens && quick.tokens.accessToken) break
         await new Promise((resolve) => setTimeout(resolve, 1000))
       }
@@ -1330,24 +1419,13 @@ export async function runBrowserLogin(providerId, options = {}) {
         if (/\/login|signin|sign-in/i.test(url)) {
           return await manual('login-not-completed', '页面还停在登录页：请在弹出的窗口里完成验证/登录')
         }
-        const dbg = await driver.debugShot?.().catch(() => null)
-        return {
-          phase: 'needs-manual',
-          reason: 'login-not-completed',
-          captchaType: captcha.type,
-          expiresAt: null,
-          chain: null,
-          keepOpen: false,
-          debugShot: dbg && dbg.debugShot,
-          debugUrl: dbg && dbg.url,
-          debugText: dbg && dbg.text,
-          detail: '提交后 15 秒没有拿到新令牌，也没有检测到验证码环节；已留下 last-error.png 与页面文本供排查',
-        }
+        return await manual('login-not-completed', '提交后 15 秒没有拿到新令牌，也没有检测到验证码环节：请在弹出的窗口里检查页面提示并手动完成登录')
       }
     }
 
     // 有些站要求「先过验证码、登录按钮才真正生效」：验证码过了再提交一次。
     // 对第一遍就成功的站，这次重复提交无害（页面只是重新走一遍登录）。
+    throwIfBrowserClosed(driver)
     try { await driver.fillAndSubmit(credential.user, credential.password) } catch { /* 重复提交失败不致命 */ }
 
     // 4) 等登录写回令牌（提交后站点自己调登录接口，把 token 写进 localStorage）
@@ -1355,6 +1433,7 @@ export async function runBrowserLogin(providerId, options = {}) {
       const deadline = Date.now() + (options.loginTimeoutMs || 60000)
       while (Date.now() < deadline) {
         throwIfCancelled(providerId)
+        throwIfBrowserClosed(driver)
         const found = await raceCancel(providerId, driver.readTokens())
         if (found && found.tokens && found.tokens.accessToken
           && String(found.tokens.accessToken) !== String(existing && existing.tokens && existing.tokens.accessToken)) {
@@ -1367,13 +1446,7 @@ export async function runBrowserLogin(providerId, options = {}) {
     if (!after) {
       let hint = ''
       try { hint = (await driver.readText?.()) || '' } catch { hint = '' }
-      return {
-        phase: 'needs-manual',
-        reason: 'login-not-completed',
-        expiresAt: null,
-        chain: null,
-        detail: `页面提交了但没拿到新令牌（可能账号密码不对、验证码没被接受、或被风控）${hint ? `；页面提示：${hint}` : ''}`,
-      }
+      return await manual('login-not-completed', `页面提交了但没拿到新令牌（可能账号密码不对、验证码没被接受、或被风控）${hint ? `；页面提示：${hint}` : ''}。请在弹出的窗口里手动完成登录`)
     }
     const done = await adopt(after.tokens, 'login-submitted')
     // 本次带上来的账号密码，成功后就存下来（下次不必再输）；明文只在内存里
@@ -1389,9 +1462,24 @@ export async function runBrowserLogin(providerId, options = {}) {
     return done
   } catch (error) {
     // 取消不是失败：一个字节都不写库（令牌/到期时间保持原样），只回报 cancelled
+    const closedByUser = Boolean((error && error.code === 'BROWSER_LOGIN_CLOSED') || driver?.isClosed?.())
+    if (closedByUser) {
+      options.__phase = 'cancelled'
+      options.__reason = 'browser-closed'
+      try { options.logger?.info?.('[后台登录] 浏览器窗口被用户关闭', { providerId }) } catch { /* ignore */ }
+      return {
+        phase: 'cancelled',
+        reason: 'browser-closed',
+        captchaType: options.__captchaType || null,
+        expiresAt: null,
+        chain: null,
+        detail: '浏览器窗口已被关闭，已停止等待（没有改动任何令牌）',
+      }
+    }
     const cancelled = Boolean((error && error.code === 'BROWSER_LOGIN_CANCELLED') || aborts.get(providerId)?.cancelled)
     if (cancelled) {
       options.__phase = 'cancelled'
+      options.__reason = 'cancelled'
       try { options.logger?.info?.('[后台登录] 已取消', { providerId }) } catch { /* ignore */ }
       return {
         phase: 'cancelled',
@@ -1427,6 +1515,7 @@ export async function runBrowserLogin(providerId, options = {}) {
           p.browserLogin = {
             at: nowIso(),
             phase: options.__phase || 'unknown',
+            reason: options.__reason || null,
             captchaType: options.__captchaType || null,
             closed: true,
           }

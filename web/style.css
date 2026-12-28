@@ -1349,6 +1349,14 @@ button.with-icon { display: inline-flex; align-items: center; gap: 6px; white-sp
 /* 徽标做成按钮（如价目表里的「可疑」，点一下进编辑态）：去掉浏览器默认按钮外观 */
 button.badge { border: 0; font: inherit; font-size: 12px; line-height: inherit; cursor: pointer; }
 button.badge:hover { filter: brightness(0.96); }
+.gateway-toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 9px; line-height: 1.6; transition: filter 0.15s, transform 0.1s;
+}
+.gateway-toggle svg { width: 11px; height: 11px; }
+.gateway-toggle:hover { filter: brightness(0.94); }
+.gateway-toggle:active { transform: scale(0.97); }
+.gateway-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 模型名 + 徽标不许折行（折了会把行高撑成两倍，表看起来像错位）；
    名字太长就省略号，别把整张表撑出横向滚动条 */
 .pl-model { max-width: 300px; }
@@ -2674,27 +2682,30 @@ body.prov-dragging .drop-zone { display: flex; }
 .token-advanced textarea { resize: vertical; }
 
 /* ---- 登录弹窗：一段状态 + 一个主表单 + 折叠的其它方式 ---- */
-.login-panel { width: min(560px, calc(100vw - 40px)); }
-#login-modal .modal-body { overflow-x: hidden; display: flex; flex-direction: column; gap: 14px; }
+.login-panel { width: min(600px, calc(100vw - 40px)); }
+#login-modal .modal-body { overflow-x: hidden; display: flex; flex-direction: column; gap: 12px; line-height: 1.6; }
 .login-summary {
-  padding: 8px 12px; border-radius: 10px; background: var(--code-bg);
+  padding: 9px 12px; border-radius: 10px; background: var(--code-bg);
   color: var(--muted); font-size: 12px; line-height: 1.6;
 }
 .login-error {
   padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px;
   color: var(--warn); font-size: 12px; line-height: 1.7;
 }
-.login-form { display: flex; flex-direction: column; gap: 12px; margin: 0; }
-.login-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.login-form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.login-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .login-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-.login-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.login-grid input { padding: 7px 10px; font-size: 13px; }
+.login-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.login-actions .primary { min-width: 108px; }
 .login-captcha-row {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   padding-top: 10px; border-top: 1px dashed var(--border);
 }
-.login-captcha-row label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.login-captcha-row select { width: 180px; max-width: 100%; }
-.login-captcha-row .hint { font-size: 11px; color: var(--faint); flex: 1 1 220px; min-width: 0; }
+.login-captcha-row label { display: flex; align-items: center; gap: 10px; width: 100%; font-size: 12px; color: var(--muted); }
+.login-captcha-label { flex: none; white-space: nowrap; }
+.login-captcha-row select { width: auto; flex: 1 1 auto; min-width: 0; max-width: none; padding: 5px 8px; font-size: 12px; }
+.login-captcha-row .hint { margin: 0; font-size: 11px; line-height: 1.55; color: var(--faint); }
 .login-status {
   padding: 9px 12px; border-radius: 10px; background: var(--code-bg);
   font-size: 12px; line-height: 1.7; white-space: pre-wrap;
@@ -2705,12 +2716,12 @@ body.prov-dragging .drop-zone { display: flex; }
 
 .login-alt-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--code-bg); }
 .login-alt-row .hint { margin: 0; font-size: 12px; }
-.login-body { gap: 14px; }
-.login-tip { margin: 0; font-size: 11px; line-height: 1.6; color: var(--faint); }
-.login-more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; position: relative; }
+.login-body { gap: 12px; }
+.login-tip { margin: 0; font-size: 11px; line-height: 1.55; color: var(--faint); }
+.login-more { display: flex; flex-direction: column; gap: 4px; }
 .login-option {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  display: flex; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 3px 10px;
+  width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--surface); color: var(--text); text-align: left; cursor: pointer;
   font: inherit; transition: border-color 0.15s, background 0.15s;
 }
@@ -2718,14 +2729,15 @@ body.prov-dragging .drop-zone { display: flex; }
 .login-option b { font-size: 12px; font-weight: 600; color: var(--text); }
 .login-option span { font-size: 11px; line-height: 1.5; color: var(--faint); font-weight: 400; }
 .login-more > .ghost[hidden] { display: none; }
-.login-more > .ghost { grid-column: 1 / -1; justify-self: start; }
+.login-more > .ghost { align-self: flex-end; padding: 2px 4px; font-size: 11px; color: var(--faint); }
+.login-more > .ghost:hover { color: var(--muted); }
 .token-advanced--hidden-summary { margin-top: 0; padding-top: 0; border-top: 0; }
 .token-advanced--hidden-summary > summary { display: none; }
-.login-block { display: flex; flex-direction: column; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.login-block { display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .login-block:last-of-type { border-bottom: 0; padding-bottom: 0; }
 .login-block-title { font-size: 12px; font-weight: 600; color: var(--text); }
 .login-block .hint { font-size: 12px; }
-.login-block .login-actions { margin-top: 2px; }
+.login-block .login-actions { margin-top: 0; }
 .lt-guide { display: flex; flex-direction: column; gap: 8px; }
 .lt-guide > div { display: flex; flex-direction: column; gap: 2px; }
 .lt-guide-text { font-size: 13px; color: var(--text); line-height: 1.7; }

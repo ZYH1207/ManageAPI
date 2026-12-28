@@ -1366,11 +1366,13 @@
             <div id="login-cred-hint" class="hint" hidden></div>
             <div class="login-actions">
               <button type="submit" class="primary" title="先自动用账号密码登录；需要验证码时程序自动打开后台浏览器，能自动过验证就直接过，不能就弹窗口让你过一次">登录并续期</button>
+              <button type="button" class="ghost" data-act="manual-login" title="自动登录过不去时用：直接打开可见的浏览器窗口，自己完成登录/验证，程序会自动读回令牌并续期。不需要先填账号密码">手动登录</button>
               <button type="button" class="ghost" data-act="cancel-browser-login" hidden title="中止后台登录，令牌不会被改动">取消后台登录</button>
             </div>
             <!-- 验证码类型：人已经知道这站是什么类型，就别每次都重新探一遍 -->
             <div id="captcha-kind-row" class="login-captcha-row">
-              <label>验证码类型
+              <label>
+                <span class="login-captcha-label">验证码类型</span>
                 <select id="captcha-kind-select" name="captchaKind">
                   <option value="" title="每次登录时自动探测这个站有没有验证码">自动探测（默认）</option>
                   <option value="none" title="已标注为没有验证码，登录不再探测">没有验证码</option>
@@ -1382,21 +1384,22 @@
               </label>
               <span class="hint" id="captcha-kind-hint"></span>
             </div>
-            <p class="login-tip">点一下就够：能自动登录就直接登录；被验证码拦住时自动打开后台浏览器，能自动过验证的直接过，过不了的让你在窗口里完成验证。</p>
+            <p class="login-tip">自动登录失败时会保留窗口，也可随时点「手动登录」；浏览器已有登录态会直接复用，换账号请先点「清除浏览器配置」。</p>
           </form>
         </section>
 
         <div class="login-more">
           <button type="button" class="login-option" data-act="toggle-token-import">
-            <b>粘贴令牌导入</b>
-            <span>已有 access_token 或长期令牌</span>
+            <b>粘贴令牌导入（兜底）</b>
+            <span>账号/浏览器登录都过不去、或已有现成令牌时用</span>
           </button>
+          <button type="button" class="ghost login-clear-profile" data-act="clear-browser-profile" title="清除这个站的后台浏览器配置：换账号登录、或浏览器里残留旧登录态时用。不会动账号密码和站点令牌">清除浏览器配置（换账号时用）</button>
         </div>
 
         <details id="token-advanced" class="token-advanced token-advanced--hidden-summary">
           <summary>导入令牌</summary>
           <div class="login-advanced-body">
-            <p class="hint" style="margin:0">不用账号密码：把站点登录后拿到的 access_token 或登录响应 JSON 粘贴进来，程序会校验并保存。适合站点没有密码登录，或你手上已经有令牌的情况。</p>
+            <p class="hint" style="margin:0">什么时候用：账号密码登录和浏览器登录都过不去、站点没有密码登录，或你手上已经有别处拿到的令牌。只粘贴 access_token 可以临时登录，但通常不能自动续期；粘贴包含 refresh_token 的完整登录响应 JSON，导入后才可以自动续期。</p>
             <form id="form-import-session" class="login-form">
               <div class="login-advanced-head">
                 <b>导入访问令牌 / 登录响应</b>
