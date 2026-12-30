@@ -1434,6 +1434,7 @@ const browserLoginJobs = new Map()
 /** 捕获成功后先把余额刷出来（页面轮询马上看到），其余采集随后在后台跑 */
 function capturedHook(providerId) {
   return async () => {
+    await inv.refreshSiteUnitPrice(providerId).catch(() => null)
     await awaitLoginBalance(providerId)
     collectProviderSnapshots({ providerId }).catch(() => {})
   }
@@ -1602,6 +1603,21 @@ route('POST', /^\/api\/providers\/([\w-]+)\/import-session$/, async (ctx) => {
   return buildState()
 })
 
+/** 体检站内访问令牌（新版 new-api）：只校验权限，不跑完整同步、不返回令牌原文。 */
+route('POST', /^\/api\/providers\/([\w-]+)\/access-token\/probe$/, async (ctx) => {
+  const db = await store.readDb()
+  const provider = db.providers.find((p) => p && p.id === ctx.params[0])
+  if (!provider) throw new HttpError(404, '站点不存在')
+  const adminToken = await inv.revealAdminToken(provider.id)
+  const baseUrl = inv.apiBaseOf(provider) || provider.siteUrl || ''
+  const probe = adminToken
+    ? await providers.probeAccessToken({ baseUrl, adminToken })
+    : { ok: false, self: false, tokenList: false, reveal: null, userId: null, balanceUsd: null, message: '还没有填写访问令牌' }
+  const record = { at: new Date().toISOString(), ...probe }
+  await inv.updateProvider(provider.id, { accessTokenCheck: record })
+  return { ...(await buildState()), accessTokenCheck: record }
+})
+
 /** 显式生成旧版长期令牌，调用者必须确认它会替换旧管理令牌。 */
 route('POST', /^\/api\/providers\/([\w-]+)\/long-lived-token$/, async (ctx) => {
   if (ctx.body?.confirmReplace !== true) throw new HttpError(400, '请先确认生成会使该账号旧管理令牌失效')
@@ -1750,9 +1766,12 @@ route('DELETE', /^\/api\/credentials\/([\w-]+)$/, async (ctx) => {
  *
  * @returns {Promise<{added:number,revived:number,repriced:number,delisted:number,groups:Array}|{error:string}>}
  */
-async function adoptFreeOffersFromPricing(provider, credentials = []) {
+async function adoptFreeOffersFromPricing(provider, credentials = [], options = {}) {
   try {
-    const { pricing } = await loadProviderPricing(provider.id, { fresh: false })
+    const pricing = options.pricing || (await loadProviderPricing(provider.id, {
+      fresh: false,
+      prefetchedPricing: options.prefetchedPricing || null,
+    })).pricing
     const byGroup = pricing?.byGroup || []
     if (byGroup.length === 0) return { added: 0, revived: 0, repriced: 0, delisted: 0, groups: [] }
 
@@ -1824,6 +1843,17 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
   // 两把就能等一分半；而 mutate 是读-改-写，并发写会互相覆盖。
   const startedAt = Date.now()
   const syncTimeoutMs = Math.min(Number(db.settings.probeTimeoutMs) || SYNC_TIMEOUT_DEFAULT_MS, SYNC_TIMEOUT_MAX_MS)
+  // 价目表公布了分组时，按「分组 → 模型」过滤 /v1/models 返回的跨组模型
+  const groupModelNames = new Map()
+  try {
+    const loaded = await loadProviderPricing(provider.id, { fresh: false })
+    for (const m of loaded.pricing.byGroup || []) {
+      if (!m?.group || !m?.name) continue
+      const g = inv.normalizeGroup(m.group)
+      if (!groupModelNames.has(g)) groupModelNames.set(g, new Set())
+      groupModelNames.get(g).add(inv.normalizeModelKey(m.name))
+    }
+  } catch { /* 没有价目表就不做分组过滤 */ }
   const fetched = await Promise.all(
     targets.map(async (credential) => {
       const apiKey = await inv.revealSecret(credential.id)
@@ -1836,7 +1866,12 @@ route('POST', /^\/api\/providers\/([\w-]+)\/sync$/, async (ctx) => {
           apiKey,
           timeoutMs: syncTimeoutMs,
         })
-        return { credential, models: result.models }
+        let models = result.models
+        const allowed = groupModelNames.get(inv.normalizeGroup(credential.group || ''))
+        if (allowed && allowed.size > 0) {
+          models = models.filter((name) => allowed.has(inv.normalizeModelKey(name)))
+        }
+        return { credential, models, rawCount: result.models.length }
       } catch (error) {
         return { credential, error: error.message || String(error) }
       }
@@ -2461,7 +2496,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     startedAt: new Date(startedAt).toISOString(),
     identity: null,
     pricing: null,
-    keys: { existing: 0, matched: 0, imported: 0, importedKeys: [], groupRenamed: [], groupUnresolved: [] },
+    keys: { existing: 0, matched: 0, imported: 0, repaired: 0, masked: 0, maskedKeys: [], importedKeys: [], groupRenamed: [], groupUnresolved: [] },
     models: { fetched: 0, added: 0, pruned: 0, perKey: [] },
     balance: null,
     changes: { offersPriced: 0, offersUnpriced: 0, offersKept: 0, groups: 0, manualStale: [] },
@@ -2506,6 +2541,17 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       report.notes.push(`系别识别为 ${identity.kind}（${identity.evidence}）`)
     }
   }
+
+  // 充值比例（1 美元额度值多少元）：new-api 的 /api/status.price 就是它。
+  // 币种判定（decidePriceCurrency）与「实际花费」折算都要用；手填过的绝不覆盖。
+  // 以前只在账号登录时刷新，纯 API Key 的站在 full-sync 里拿不到，币种只能靠猜。
+  try {
+    const unitPrice = await inv.refreshSiteUnitPrice(provider.id, { value: identity?.unitPrice })
+    if (unitPrice && !(provider.unitPriceSource === 'manual' && Number(provider.unitPrice) > 0)) {
+      provider.unitPrice = unitPrice
+      provider.unitPriceSource = provider.unitPriceSource || 'auto'
+    }
+  } catch { /* 读不到就沿用现有值 */ }
 
   // ---- 2. 站点价目表：/api/pricing 是 one-api/new-api 唯一公开计价公式的地方
   let ratioTable = null
@@ -2581,8 +2627,15 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
 
   for (const item of items) {
     if (!item?.key) continue
+    // 站点只给掩码 Key（含 * / •）：调用 /v1/models 必然 401，绝不能当完整 Key 入库。
+    // 需要站内「访问令牌」带「查看完整密钥」权限，或用户手动粘贴 API Key。
+    if (item.masked || /[*•]/.test(String(item.key))) {
+      report.keys.masked += 1
+      report.keys.maskedKeys.push({ name: item.name || '', group: item.group || '' })
+      continue
+    }
     const owner = [...secretOf.entries()].find(([, secret]) =>
-      providers.matchTokenBySecret([item], secret),
+      Boolean(secret) && !/[*•]/.test(secret) && providers.matchTokenBySecret([item], secret),
     )
     if (owner) {
       const credentialId = owner[0]
@@ -2647,6 +2700,31 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       report.keys.matched += 1
       continue
     }
+    // 之前从令牌列表导入了掩码 Key（旧版本没有拦截）：这次拿到完整 Key 就原地修复，
+    // 不新建第二把重复 Key。按名字优先认领，名字对不上时只在「仅一把掩码 Key」时兜底。
+    const maskedIds = [...secretOf.entries()]
+      .filter(([, secret]) => Boolean(secret) && /[*•]/.test(secret))
+      .map(([credentialId]) => credentialId)
+    const maskedOwner = maskedIds.find((credentialId) => {
+      const credential = existing.find((c) => c.id === credentialId)
+      if (!credential) return false
+      if (item.name && (credential.tokenName === item.name || credential.label === item.name)) return true
+      return maskedIds.length === 1 && Boolean(item.group)
+        && inv.normalizeGroup(credential.group || '') === inv.normalizeGroup(item.group)
+    })
+    if (maskedOwner) {
+      const secret = /^sk-/i.test(item.key) ? item.key : `sk-${item.key}`
+      await inv.updateCredentialSecret(maskedOwner, secret)
+      await inv.updateCredential(maskedOwner, {
+        tokenName: item.name || null,
+        tokenRate: item.rate ?? null,
+        ...(item.group ? { group: inv.normalizeGroup(item.group), groupSource: 'auto' } : {}),
+      })
+      secretOf.set(maskedOwner, secret)
+      report.keys.matched += 1
+      report.keys.repaired += 1
+      continue
+    }
     // 后台有、我们没导入的 Key：直接补进来（用户登录后本来就拥有它）。
     // 这是「填令牌之后能拿到的信息」里最容易被漏掉的一项。
     // 令牌列表给的是裸 key（new-api/sub2api 都去掉 sk- 前缀存），实际调用要带 sk-，
@@ -2670,6 +2748,39 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     report.keys.imported += 1
     report.keys.importedKeys.push({ tail, name: item.name || '', group: item.group || '' })
   }
+  if (report.keys.masked > 0) {
+    const names = report.keys.maskedKeys.slice(0, 3).map((k) => k.name || k.group || '未命名').join('、')
+    report.errors.push(
+      `令牌列表：站点只返回了掩码 Key（${names}）${report.keys.repaired ? `，其中 ${report.keys.repaired} 把已用完整 Key 修复` : '，没有导入'}。` +
+        '请在站点「访问令牌」里勾选「查看完整密钥」后重新同步，或手动粘贴完整 API Key。',
+    )
+  }
+
+  // ---- 3b. 价目表：模型同步前先读一次，用「分组 → 模型」过滤 /v1/models 返回的跨组模型
+  // （站点 /v1/models 常常返回账号下全部模型，比如 Deepseek官Key 的 Key 也会列出
+  //  只属于 gpt-images 的图片模型；不过滤就会把别的分组的模型全塞进这一档）
+  let pricing = { groups: [], source: null }
+  let match = () => null
+  let byGroupModel = new Map()
+  let benchTable = {}
+  let pricingError = null
+  try {
+    const loaded = await loadProviderPricing(provider.id, { fresh: true, prefetchedPricing: ratioTable?.raw })
+    pricing = loaded.pricing
+    match = loaded.match
+    byGroupModel = loaded.byGroupModel
+    benchTable = loaded.benchTable
+  } catch (error) {
+    pricingError = error
+    benchTable = await bench.readBenchmarks()
+  }
+  const groupModelNames = new Map()
+  for (const m of pricing.byGroup || []) {
+    if (!m?.group || !m?.name) continue
+    const g = inv.normalizeGroup(m.group)
+    if (!groupModelNames.has(g)) groupModelNames.set(g, new Set())
+    groupModelNames.get(g).add(inv.normalizeModelKey(m.name))
+  }
 
   // ---- 4. 同步模型：每把 Key 用自己的分组，避免不同套餐的模型挂错组
   const credentials = (await store.readDb()).credentials.filter((c) => c.providerId === provider.id)
@@ -2681,13 +2792,21 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     credentials.map(async (credential) => {
       const apiKey = await inv.revealSecret(credential.id)
       if (!apiKey) return { credential, error: 'Key 解密失败，可能是 master.key 被替换过' }
+      if (/[*•]/.test(apiKey)) {
+        return { credential, error: '库里这把 Key 是掩码（站点令牌列表未返回完整密钥）。请使用勾选「查看完整密钥」权限的站内访问令牌重新同步，或手动粘贴完整 API Key' }
+      }
       try {
         const result = await providers.listModels({
           baseUrl: inv.apiBaseOf(provider),
           apiKey,
           timeoutMs: syncTimeoutMs,
         })
-        return { credential, models: result.models }
+        let models = result.models
+        const allowed = groupModelNames.get(inv.normalizeGroup(credential.group || ''))
+        if (allowed && allowed.size > 0) {
+          models = models.filter((name) => allowed.has(inv.normalizeModelKey(name)))
+        }
+        return { credential, models, rawCount: result.models.length }
       } catch (error) {
         return { credential, error: error.message || String(error) }
       }
@@ -2727,12 +2846,17 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       added: saved.added,
       pruned: pruned.delisted,
     })
+    if (Number.isFinite(row.rawCount) && row.rawCount !== row.models.length) {
+      report.notes.push(
+        `模型列表（${row.credential.label}）：/v1/models 返回 ${row.rawCount} 个，按分组「${row.credential.group || '未分组'}」只保留 ${row.models.length} 个（其余不在该分组的价目表里）`,
+      )
+    }
   }
 
   // ---- 4b. 免费模型：价目表里「原价 0」的模型常常不在 /v1/models 里
   // （中转站对这一组返回空列表是常态），按价目表把它们认领成免费供给，
   // 顺带把该组里已经消失的旧免费行标下线
-  const freeAdopted = await adoptFreeOffersFromPricing(provider, credentials)
+  const freeAdopted = await adoptFreeOffersFromPricing(provider, credentials, { prefetchedPricing: ratioTable?.raw, pricing: pricingError ? null : pricing })
   report.models.freeAdopted = freeAdopted
   for (const entry of freeAdopted?.groups || []) {
     report.notes.push(
@@ -2759,22 +2883,11 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
   }
 
   // ---- 5. 认分组 + 落价：价格表优先，缺的分组用 /api/pricing 的 group_ratio 补
-  let pricing = { groups: [], source: null }
-  let match = () => null
-  let byGroupModel = new Map()
-  let benchTable = {}
-  try {
-    const loaded = await loadProviderPricing(provider.id, { fresh: true })
-    pricing = loaded.pricing
-    match = loaded.match
-    byGroupModel = loaded.byGroupModel
-    benchTable = loaded.benchTable
-  } catch (error) {
+  if (pricingError) {
     // 站上没有 channels/广场接口时这是常态：/api/pricing 已经给了分组倍率，
     // 缺的只是「每个模型的单价」，不该在报告里当成失败吓用户一跳
     const where = ratioTable?.ok ? report.notes : report.errors
-    where.push(`价格表：${error.message || error}`)
-    benchTable = await bench.readBenchmarks()
+    where.push(`价格表：${pricingError.message || pricingError}`)
   }
   const rateOfGroup = new Map(pricing.groups.map((g) => [inv.normalizeGroup(g.name), g.rate]))
   for (const group of ratioTable?.groups || []) {
@@ -2936,7 +3049,9 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
     matchesCurrent: verdict.currency ? verdict.currency === (decision.currency || currentPriceCurrency) : null,
   }
   report.currency = priceCurrencyVerdict
-  if (!verdict.currency) {
+  // 已经用更硬的证据（充值比例 / 站点声明 / 倍率反推）定下币种时，就别说「没判出来」了
+  const decidedByHardEvidence = Boolean(decision.currency && decision.source && decision.source !== 'kept')
+  if (!verdict.currency && !decidedByHardEvidence) {
     report.notes.push(`币种：没判出来（${verdict.reason}），沿用库里现有口径 ${currentPriceCurrency || '未定'}`)
   } else if (verdict.currency && verdict.currency !== (decision.currency || currentPriceCurrency)) {
     // 官方价旁证与实际采用的判据打架时，明确说「以哪条为准」，否则用户只看到一句
@@ -2945,7 +3060,7 @@ route('POST', /^\/api\/providers\/([\w-]+)\/full-sync$/, async (ctx) => {
       `币种：官方价旁证倾向 ${verdict.currency}，但按「${decision.reason}」定为 ${decision.currency || currentPriceCurrency || '未定'}（旁证在这些站会退化：站点把官方价也印成同一套数字）`,
     )
   }
-  if (verdict.source === 'official' && !verdict.confident) {
+  if (verdict.source === 'official' && !verdict.confident && !decidedByHardEvidence) {
     report.notes.push(`币种：官方价样本不足（${verdict.samples ?? 0} 条），判定只当旁证`)
   }
   if (Number.isFinite(drift) && drift > 0.3) {
@@ -3355,7 +3470,7 @@ function invalidatePricing(providerId) {
   pricingCache.delete(providerId)
 }
 
-async function loadProviderPricing(providerId, { fresh = false } = {}) {
+async function loadProviderPricing(providerId, { fresh = false, prefetchedPricing = null } = {}) {
   const db = await store.readDb()
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) throw new HttpError(404, '站点不存在')
@@ -3381,6 +3496,8 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
       pricing = await providers.fetchProviderPricing({
         baseUrl: inv.apiBaseOf(provider),
         adminToken,
+        kind: provider.kind,
+        prefetchedPricing,
       })
       pricingCache.set(providerId, { at: Date.now(), data: pricing })
     } catch (error) {
@@ -3395,6 +3512,8 @@ async function loadProviderPricing(providerId, { fresh = false } = {}) {
           const retried = await providers.fetchProviderPricing({
             baseUrl: inv.apiBaseOf(provider),
             adminToken: relogin.token,
+            kind: provider.kind,
+            prefetchedPricing,
           })
           pricingCache.set(providerId, { at: Date.now(), data: retried })
           pricing = retried
@@ -3718,6 +3837,24 @@ function applyPricingRow(offer, { match, group, rate, byGroupModel, benchTable, 
     return { via: 'manual-kept', key }
   }
   if (!hit && requireHit) return { unmatched: true }
+  // 站点公布了分组、该模型也在别组价目表里，但不在本 Key 的分组里：
+  // 不能拿「基准价 × 本组倍率」硬估一个谁都没报过的价（跨组的图片模型尤其明显）。
+  // 清掉旧同步可能留下的派生价，保持「未定价」等用户手填或换分组。
+  if (!hit && group && (groups || []).length > 0 && byGroupModel && byGroupModel.size > 0) {
+    const modelKey = offer.modelKey || inv.normalizeModelKey(offer.upstreamName || '')
+    const existsElsewhere = modelKey && [...byGroupModel.keys()].some((k) => k.endsWith(`::${modelKey}`))
+    if (existsElsewhere) {
+      offer.pricingMode = 'manual'
+      offer.ratio = null
+      offer.ratioIn = null
+      offer.ratioOut = null
+      offer.inPrice = null
+      offer.outPrice = null
+      offer.priceUnit = 'per_mtok'
+      offer.updatedAt = new Date().toISOString()
+      return { via: 'skip', key }
+    }
+  }
   // 分组自带的峰谷声明：站点要是明确说了「这个分组不按峰谷计费」，
   // 就不该再拿基准价的谷价去猜（Fox 这类站就是这样被算高一倍的）
   const groupMeta = (groups || []).find((g) => inv.normalizeGroup(g.name) === inv.normalizeGroup(group)) || null
@@ -5345,7 +5482,7 @@ route('POST', /^\/api\/benchmarks\/import-plaza$/, async (ctx) => {
   }
 
   const adminToken = await inv.revealAdminToken(provider.id)
-  const pricing = await providers.fetchProviderPricing({ baseUrl: inv.apiBaseOf(provider), adminToken })
+  const pricing = await providers.fetchProviderPricing({ baseUrl: inv.apiBaseOf(provider), adminToken, kind: provider.kind })
 
   // 读-改-写走 benchmark.js 的串行队列，与手动改价 / 载入参考价 / 从站导入互斥，
   // 并发到达时不再互相覆盖
@@ -5427,7 +5564,7 @@ route('POST', /^\/api\/benchmarks\/rebuild$/, async (ctx) => {
       continue
     }
     try {
-      const pricing = await providers.fetchProviderPricing({ baseUrl: inv.apiBaseOf(provider), adminToken })
+      const pricing = await providers.fetchProviderPricing({ baseUrl: inv.apiBaseOf(provider), adminToken, kind: provider.kind })
       // 站点没声明价目表币种时留 null：宁可不动条目上原有的币种，
       // 也不要把人民币标价的站悄悄改成美元（那正好是差 7 倍的错）
       const currency = declaredPriceCurrency(provider)

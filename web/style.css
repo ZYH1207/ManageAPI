@@ -1070,6 +1070,7 @@ a.icon-btn:hover { text-decoration: none; }
   --vendor-free-border: hsl(258 30% 31%);
 }
 .vchip-free { --g-bg: var(--vendor-free-soft); --g-fg: var(--vendor-free); --g-ring: var(--vendor-free-border); }
+.vchip-neutral { --g-bg: var(--hover, hsl(0 0% 96%)); --g-fg: var(--muted, hsl(0 0% 45%)); --g-ring: var(--border, hsl(0 0% 88%)); }
 .vchip-cn { --g-bg: hsl(226 70% 93%); --g-fg: hsl(226 70% 40%); --g-ring: hsl(226 60% 84%); }
 .vchip-openai { --g-bg: hsl(166 55% 92%); --g-fg: hsl(166 65% 26%); --g-ring: hsl(166 45% 82%); }
 .vchip-anthropic { --g-bg: hsl(18 70% 94%); --g-fg: hsl(18 65% 33%); --g-ring: hsl(18 55% 86%); }
@@ -2736,6 +2737,16 @@ body.prov-dragging .drop-zone { display: flex; }
 .login-block { display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .login-block:last-of-type { border-bottom: 0; padding-bottom: 0; }
 .login-block-title { font-size: 12px; font-weight: 600; color: var(--text); }
+/* .login-block 用了 display:flex，会盖掉 hidden 属性的 UA 样式；显式兜底 */
+.login-block[hidden] { display: none; }
+.login-other-methods { margin-top: 4px; }
+.login-other-methods > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 0; }
+.login-other-methods > summary:hover { color: var(--text); }
+.login-other-methods > summary[hidden] { display: none; }
+.login-other-methods[open] > summary { margin-bottom: 8px; }
+.at-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.at-item { font-size: 12px; color: var(--muted); }
+.at-msg { margin-top: 4px; font-size: 12px; color: var(--warn, var(--muted)); }
 .login-block .hint { font-size: 12px; }
 .login-block .login-actions { margin-top: 0; }
 .lt-guide { display: flex; flex-direction: column; gap: 8px; }

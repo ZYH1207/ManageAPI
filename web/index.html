@@ -1352,6 +1352,26 @@
         <div id="token-renew-result" class="hint" role="status" hidden></div>
         <div id="token-login-error" role="alert" hidden class="login-error"></div>
 
+        <section id="access-token-block" class="login-block" hidden>
+          <div class="login-block-title">站内访问令牌（推荐）</div>
+          <p class="hint" style="margin:0">在站点「个人设置 → 访问令牌」创建一个令牌，勾选：个人资料-查看、API 密钥-查看 + 查看完整密钥、钱包-查看。保存后不需要登录，也不需要续期。</p>
+          <form id="form-access-token" class="login-form">
+            <div class="login-grid">
+              <label>访问令牌
+                <input name="token" required autocomplete="off" spellcheck="false" placeholder="粘贴站点生成的访问令牌（不是 sk- 模型 API Key）" />
+              </label>
+            </div>
+            <div class="login-actions">
+              <button type="submit" class="primary" title="保存后立即校验权限；不会自动执行完整同步">验证并保存</button>
+              <a id="access-token-site-link" class="ghost-btn" target="_blank" rel="noreferrer">打开站点后台 ↗</a>
+            </div>
+          </form>
+          <div id="access-token-check" class="hint" role="status" hidden></div>
+        </section>
+
+        <details id="login-other-methods" class="login-other-methods">
+          <summary id="login-other-methods-summary">其他登录方式（备用）</summary>
+
         <section class="login-block">
           <div class="login-block-title">账号密码登录</div>
           <form id="form-login" class="login-form">
@@ -1418,6 +1438,7 @@
               </div>
             </div>
           </div>
+        </details>
         </details>
 
         <div class="login-status" id="capture-login-status" role="status" hidden></div>

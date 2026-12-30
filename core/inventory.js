@@ -203,6 +203,10 @@ export async function updateProvider(id, patch) {
       // 换令牌（包括清空）都把上一次的失效结论清掉，重新判
       provider.tokenStatus = null
       provider.tokenStatusAt = null
+      provider.accessTokenCheck = null
+    }
+    if (patch.accessTokenCheck !== undefined) {
+      provider.accessTokenCheck = patch.accessTokenCheck || null
     }
     if (patch.adminUserId !== undefined) {
       const uid = String(patch.adminUserId ?? '').trim()
@@ -426,6 +430,23 @@ export async function createCredential({ providerId, label, secret, group = '', 
       createdAt: nowIso(),
     }
     db.credentials.push(credential)
+    return credential
+  })
+}
+
+/**
+ * 替换一把 Key 的密钥（不动它的 id / 分组 / 名下 offers）。
+ * 用于「之前从令牌列表导入了掩码 Key，后来用带查看完整密钥权限的访问令牌
+ * 重新同步，拿到了完整 Key」时原地修复，避免新旧两把 Key 并存。
+ */
+export async function updateCredentialSecret(id, secret) {
+  if (!secret || !String(secret).trim()) throw new Error('API Key 不能为空')
+  const encrypted = await encryptSecret(String(secret).trim())
+  return mutate((db) => {
+    const credential = db.credentials.find((c) => c.id === id)
+    if (!credential) throw new Error(`凭据不存在：${id}`)
+    credential.secret = encrypted
+    credential.tail = String(secret).trim().slice(-4)
     return credential
   })
 }
@@ -1275,11 +1296,38 @@ export function applySitePricing(offer, { exact, rate, sitePrice, hasBench, curr
 
   if (sitePrice) {
     const mult = siteRatio ?? 1
-    if (sitePrice.inPrice !== null && sitePrice.inPrice !== undefined) {
-      offer.inPrice = Math.round(sitePrice.inPrice * mult * 1000) / 1000
+    // 没有基准价的模型也要吃站点声明的时段倍率（如 new-api billing_expr 的
+    // peak/off_peak 两档）：标价按谷价存，峰价 = 谷价 × maxMultiplier
+    const peakMult = Number(sitePrice.peakWindows?.maxMultiplier)
+    const declaredPeak = Number.isFinite(peakMult) && peakMult > 1
+    const unitIn = sitePrice.inPrice !== null && sitePrice.inPrice !== undefined
+      ? Math.round(sitePrice.inPrice * mult * 1000) / 1000
+      : null
+    const unitOut = sitePrice.outPrice !== null && sitePrice.outPrice !== undefined
+      ? Math.round(sitePrice.outPrice * mult * 1000) / 1000
+      : null
+    if (unitIn !== null) {
+      if (declaredPeak) {
+        offer.offPeakIn = unitIn
+        offer.inPrice = Math.round(unitIn * peakMult * 1000) / 1000
+      } else {
+        offer.inPrice = unitIn
+      }
     }
-    if (sitePrice.outPrice !== null && sitePrice.outPrice !== undefined) {
-      offer.outPrice = Math.round(sitePrice.outPrice * mult * 1000) / 1000
+    if (unitOut !== null) {
+      if (declaredPeak) {
+        offer.offPeakOut = unitOut
+        offer.outPrice = Math.round(unitOut * peakMult * 1000) / 1000
+      } else {
+        offer.outPrice = unitOut
+      }
+    }
+    if (declaredPeak) {
+      offer.peakBasis = 'offpeak'
+      offer.peakBasisSource = 'site-time'
+      offer.peakBasisEvidence = `site-time:${peakMult}x`
+      offer.peakFactor = peakMult
+      offer.peakBasisAt = new Date().toISOString()
     }
     // 币种取站点价目表的口径（见 core/currency.js），不再写死 CNY、也不再靠
     // sitePrice.currency 这个「广场层猜的字段」——广场接口根本不给币种
@@ -1793,13 +1841,17 @@ async function importAndSaveSession(providerId, input) {
  *
  * @returns {Promise<number|null>} 读到并写入的汇率；读不到/被手填挡住返回 null
  */
-export async function refreshSiteUnitPrice(providerId) {
+export async function refreshSiteUnitPrice(providerId, options = {}) {
   const db = await readDb()
   const provider = db.providers.find((p) => p.id === providerId)
   if (!provider) return null
-  const unitPrice = await providers
-    .fetchSiteUnitPrice({ baseUrl: authBaseOf(provider), timeoutMs: 5000 })
-    .catch(() => null)
+  const prefetched = Number(options.value)
+  let unitPrice = Number.isFinite(prefetched) && prefetched > 0 ? prefetched : null
+  if (!unitPrice) {
+    unitPrice = await providers
+      .fetchSiteUnitPrice({ baseUrl: authBaseOf(provider), timeoutMs: 5000 })
+      .catch(() => null)
+  }
   if (!unitPrice) return null
   await mutate((db2) => {
     const p = db2.providers.find((x) => x.id === providerId)
@@ -1821,6 +1873,24 @@ export function autoRelogin(providerId, options = {}) {
   const pending = renewProviderSession(providerId, options).finally(() => renewals.delete(providerId))
   renewals.set(providerId, pending)
   return pending
+}
+
+/**
+ * 令牌策略（界面、续期、调度共用的展示口径）：
+ *   access-token  新版 new-api 的站内访问令牌（manual）——不需要登录和续期
+ *   auto-renew    有 refresh/login 可自动续期
+ *   long-lived    官方长期令牌
+ *   manual        其他手动令牌
+ *   none          没有令牌
+ */
+export function tokenPolicyOf(p) {
+  if (!p) return 'none'
+  const hasToken = Boolean(p.adminToken || p.hasAdminToken)
+  if (!hasToken) return 'none'
+  if (p.kind === 'new-api' && p.adminTokenSource === 'manual') return 'access-token'
+  if (p.adminTokenSource === 'long-lived') return 'long-lived'
+  if (renewModeOf(p)) return 'auto-renew'
+  return 'manual'
 }
 
 /** 这个站的令牌能不能自动续、靠什么续（界面、续期、调度共用这一口径）。 */
@@ -1862,6 +1932,7 @@ async function renewProviderSession(providerId, { force = false, ignoreCooldown 
           baseUrl: authBaseOf(provider),
           refreshToken: await decryptSecret(provider.refreshTokenEnc),
           browserHeaders: loginBrowserHeadersOf(db),
+          kind: provider.kind,
         })
         method = 'refresh'
       } catch (error) {
@@ -2049,6 +2120,7 @@ async function probeRefreshOnly(providerId) {
     const result = await providers.refreshProviderToken({
       baseUrl: authBaseOf(provider), refreshToken,
       browserHeaders: loginBrowserHeadersOf(db),
+      kind: provider.kind,
     })
     const tokenEnc = await encryptSecret(result.token)
     const refreshEnc = result.refreshToken ? await encryptSecret(result.refreshToken) : provider.refreshTokenEnc
@@ -2756,8 +2828,24 @@ export function publicProvider(p) {
     tokenDeadline: tokenDeadlineOf(p, tokenRenewal),
     // 自动登录的三态：能自续（账号/刷新）/ 没凭据要用户填 / 被验证码拦（只能浏览器同步）
     autoLogin,
+    tokenPolicy: tokenPolicyOf(p),
+    accessTokenCheck: p.accessTokenCheck || null,
     // 长期验证分档：探测结果优先（有证据就用证据），否则按存量字段推导
     longTerm: (() => {
+      const policy = tokenPolicyOf(p)
+      const staticToken = policy === 'access-token'
+      // 站内访问令牌不靠续期活着：直接给「无需续期」的绿色结论，不判根因/动作
+      if (staticToken) {
+        return {
+          tier: 'auto',
+          reason: '站内访问令牌，无需续期',
+          tier4: 'silent',
+          reason4: '站内访问令牌，无需续期',
+          rootCause: null,
+          action: null,
+          note: null,
+        }
+      }
       // 按证据**实时重算**，不沿用库里存的 probe.tier：判档口径改过几次，
       // 旧 probe 存的是旧代码的结论（秋/rapid 就因此卡在错的档上）。
       const base = (p.longTermProbe && p.longTermProbe.evidence)

@@ -154,6 +154,7 @@ function cacheHitCell(candidate) {
 
 /** 续期方式：refresh=官方刷新令牌 / login=账号重登 / long=官方长期令牌 / manual=手动 / none=未配置 */
 function tokenRenewalKind(p) {
+  if (p?.tokenPolicy === 'access-token') return 'access-token'
   if (p?.tokenRenewal === 'refresh') return 'refresh'
   if (p?.tokenRenewal === 'login') return 'login'
   if (p?.adminTokenSource === 'long-lived') return 'long'
@@ -162,6 +163,7 @@ function tokenRenewalKind(p) {
 
 function tokenRenewalBadge(p) {
   const kind = tokenRenewalKind(p)
+  if (kind === 'access-token') return `<span class="badge ok">${t('访问令牌')}</span>`
   if (kind === 'refresh') return '<span class="badge ok">自动刷新</span>'
   if (kind === 'login') return '<span class="badge">账号重登</span>'
   if (kind === 'long') return '<span class="badge ok">官方长期</span>'
@@ -291,6 +293,9 @@ function longTermTier(p) {
 function longTermBadge(p) {
   const lt = (p && p.longTerm) || {}
   const tier = longTermTier(p)
+  if (p && p.tokenPolicy === 'access-token') {
+    return { label: '访问令牌 · 无需续期', cls: 'ok', tier, reason: '站内访问令牌，无需续期', rootCause: null, note: '' }
+  }
   const hasTier4 = Boolean(lt.tier4)
   // 新后端给 reason4（四档专用原因）；老后端退回 reason
   const reason = (hasTier4 ? lt.reason4 : lt.reason) || ''
@@ -469,23 +474,27 @@ function renewalTile(p) {
   }
   const cls = guide.tone === 'ok' ? 'ok' : guide.tone === 'warn' ? 'warn' : guide.tone === 'bad' ? 'danger' : ''
   // 与续期弹窗同一个结论，只是缩短到卡片放得下
+  const isAccessToken = p.tokenPolicy === 'access-token'
   const label = guide.title === '可持久续期' ? t('可持久')
     : guide.title === '待持久' ? t('待持久')
       : guide.title === '自动刷新续期（重登需验证码）' ? t('自动刷新·重登验证')
         : guide.title === '刷新令牌已失效' ? t('刷新已失效')
         : guide.title === '续期已失败' ? t('续期失败')
           : guide.title === '还没开启自动续期' ? t('未开启')
-            : guide.title
+            : guide.title === '访问令牌（无需续期）' ? t('无需续期')
+              : guide.title
   const left = p.tokenStatus === 'invalid' ? '' : timeLeftText(p.adminTokenExpiresAt)
   const leftText = left === '已过期' ? t('已过期') : left ? `${left}${t('到期')}` : ''
   const exactTip = p.adminTokenExpiresAt ? `${fmtDateTime(p.adminTokenExpiresAt)} ${t('到期')}${left ? `（${left}）` : ''}` : ''
-  return `<span class="k" title="${esc(title)}">${t('自动续期')}</span>
+  return `<span class="k" title="${esc(title)}">${t(isAccessToken ? '访问令牌' : '自动续期')}</span>
             <b style="flex-wrap:wrap;gap:4px">
               <span class="badge ${cls}" title="${esc(title)}">${esc(label)}</span>
               ${leftText ? `<span class="of" title="${esc(exactTip)}">${esc(leftText)}</span>` : ''}
             </b>
             <span style="display:flex;gap:4px;flex-wrap:wrap">
-              <button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="${esc(t('自动续期状态、到期时间与续期操作'))}">${t('续期')}</button>
+              ${isAccessToken
+                ? `<button class="ghost tiny" data-act="open-login" data-provider="${esc(p.id)}" title="${esc(t('更换站内访问令牌'))}">${t('更换')}</button>`
+                : `<button class="ghost tiny" data-act="open-longterm" data-provider="${esc(p.id)}" title="${esc(t('自动续期状态、到期时间与续期操作'))}">${t('续期')}</button>`}
             </span>`
 }
 
@@ -525,15 +534,23 @@ function groupChipClass(groupOffers) {
       ? Number(o.inPrice) === 0 && Number(o.outPrice) === 0
       : Number(o.ratio) === 0
   if (groupOffers.every(isFree)) return 'vchip-free'
+  // 厂商色按「真正定了价的供给」聚合：站点 /v1/models 可能返回别组的模型（这里没给价），
+  // 它们不该把一档 DeepSeek 分组拖成混合色
+  const priced = groupOffers.filter(
+    (o) => o.inPrice !== null && o.inPrice !== undefined
+      || o.outPrice !== null && o.outPrice !== undefined
+      || o.ratio !== null && o.ratio !== undefined,
+  )
+  const basis = priced.length ? priced : groupOffers
   const chips = new Set()
-  for (const o of groupOffers) {
+  for (const o of basis) {
     const cls = vendorChipClass(o.modelKey || o.upstreamName)
     if (cls) chips.add(cls)
   }
-  if (chips.size === 0) return ''
+  if (chips.size === 0) return 'vchip-neutral'
   if ([...chips].every((c) => c === 'vchip-cn')) return 'vchip-cn'
   if (chips.size === 1) return [...chips][0]
-  return ''
+  return 'vchip-neutral'
 }
 
 /**
@@ -2890,9 +2907,15 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
         // 优先用「单价 ÷ 基准价」算出来的倍率：站点后台给 Key 配的那个数是另一回事
         // （站点改价后它不会跟着变），两处不一致时以算出来的为准。
         const effective = (o) => (Number.isFinite(o.ratioIn) && o.ratioIn > 0 ? o.ratioIn : o.ratio)
-        const ratios = new Set(rows.map((o) => (effective(o) === null || effective(o) === undefined ? '' : String(Math.round(effective(o) * 1e4) / 1e4))))
+        // 未定价的行（ratio=null）不算「倍率不同」；只有真正有倍率的行之间不一致才叫混合
+        const ratios = new Set(
+          rows
+            .map(effective)
+            .filter((v) => Number.isFinite(v) && v > 0)
+            .map((v) => String(Math.round(v * 1e4) / 1e4)),
+        )
         if (ratios.size > 1) return `<span class="chip-note">${t('混合')}</span>`
-        const only = [...ratios][0] ?? ''
+        const only = ratios.size ? [...ratios][0] : ''
         // 手填价没有倍率；整档都是 0 价就是免费池，标「免费」比空白有用
         if (only === '') {
           if (rows.every((o) => Number(o.inPrice) === 0 && Number(o.outPrice) === 0)) {
@@ -2969,7 +2992,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
             <span class="k">余额</span>
             <b>${hasQuota ? `${priceSym()}${money(dispAmount(p.quotaRemaining, p.currency))}` : '—'}</b>
           </div>
-          <div>
+          <div title="${esc(t('有明确单价，或可按基准价 × 倍率算价的模型数'))}">
             <span class="k">已定价</span>
             <b>${priced.length} <span class="of">/ ${offers.length}</span></b>
           </div>
@@ -3294,6 +3317,18 @@ function renewalGuide(p) {
       secondary: null,
     }
   }
+  if (p?.tokenPolicy === 'access-token') {
+    return {
+      tone: 'ok',
+      title: '访问令牌（无需续期）',
+      why: '使用站点个人访问令牌调用管理接口，不需要登录和续期。',
+      now: '不用操作；令牌过期或失效时重新粘贴一次即可。',
+      before: '访问令牌不自动续期；建议在站点里设置较长的有效期。',
+      fail: '令牌失效后到站点重新生成/查看访问令牌，粘到「登录」弹窗里即可。',
+      primary: { act: 'open-login', label: '更换访问令牌' },
+      secondary: null,
+    }
+  }
   if (longLived) {
     return {
       tone: 'ok',
@@ -3480,8 +3515,11 @@ function openLongTermModal(providerId) {
   const body = $('#longterm-modal-body')
   if (!body) return
   const bodyTop = body.scrollTop || 0
+  const isAccessToken = provider.tokenPolicy === 'access-token'
   const left = expiry.when ? timeLeftText(provider.adminTokenExpiresAt) : ''
-  const expiryText = expiry.when ? `${expiry.when}${left ? `（${left}）` : ''}` : expiry.label
+  const expiryText = isAccessToken
+    ? '无需续期（以站点设置为准）'
+    : expiry.when ? `${expiry.when}${left ? `（${left}）` : ''}` : expiry.label
   const errLine = friendlyRenewError(provider.tokenRenewError)
   const btn = (spec, cls) =>
     spec
@@ -3503,8 +3541,8 @@ function openLongTermModal(providerId) {
     <div class="lt-facts">
       <div><span class="lt-k">到期时间</span><b>${esc(expiryText)}</b></div>
       <div><span class="lt-k">上次续期</span><b>${esc(lastRenew || '暂无记录')}</b></div>
-      <div><span class="lt-k">刷新令牌</span><b>${esc(refreshTokenStateText(provider))}</b></div>
-      <div><span class="lt-k">续期方式</span><b>${esc(renewMethodText(provider.tokenRenewMethod) || '—')}</b></div>
+      <div><span class="lt-k">刷新令牌</span><b>${esc(isAccessToken ? '—' : refreshTokenStateText(provider))}</b></div>
+      <div><span class="lt-k">续期方式</span><b>${esc(isAccessToken ? '访问令牌' : renewMethodText(provider.tokenRenewMethod) || '—')}</b></div>
     </div>
     <div class="lt-timeline">
       ${guide.why ? `<div><span class="lt-tl-k">为什么</span><span class="lt-tl-v">${esc(guide.why)}</span></div>` : ''}
@@ -4266,18 +4304,42 @@ async function fillSavedPassword(providerId, provider, form) {
   showHint('已填入库里保存的密码；要换成新的就直接改这个框')
 }
 
+function renderAccessTokenCheck(check) {
+  const box = $('#access-token-check')
+  if (!box) return
+  if (!check) {
+    box.hidden = true
+    box.innerHTML = ''
+    return
+  }
+  const item = (label, ok) =>
+    `<span class="at-item">${ok === true ? '✓' : ok === false ? '✗' : '—'} ${esc(t(label))}</span>`
+  box.hidden = false
+  box.innerHTML =
+    `<div class="at-head"><span class="badge ${check.ok ? 'ok' : 'warn'}">${esc(t(check.ok ? '权限校验通过' : '权限不完整'))}</span>` +
+    item('个人资料', check.self) +
+    item('令牌列表', check.tokenList) +
+    item('查看完整密钥', check.reveal) +
+    '</div>' +
+    (check.message ? `<div class="at-msg">${esc(t(check.message))}</div>` : '')
+  translateDom(box)
+}
+
 function openLoginModal(providerId) {
   const modal = $('#login-modal')
   if (!modal) return
   const provider = (state.providers || []).find((p) => p.id === providerId)
+  const isNewApi = provider?.kind === 'new-api'
   $('#login-modal-title').textContent = `${provider?.name || '站点'} · 登录`
   modal.dataset.provider = providerId
   const stateLine = $('#login-current-state')
   if (stateLine) {
     const expiry = tokenExpiryInfo(provider)
-    stateLine.textContent = !provider?.hasAdminToken
-      ? '还没登录 · 登录后系统会自动保存令牌并续期'
-      : `已登录${expiry.when ? ` · 到期 ${expiry.when}` : ''} · 重新登录会更新令牌`
+    stateLine.textContent = isNewApi && provider?.tokenPolicy === 'access-token'
+      ? '已保存站内访问令牌 · 无需登录和续期'
+      : !provider?.hasAdminToken
+        ? '还没登录 · 登录后系统会自动保存令牌并续期'
+        : `已登录${expiry.when ? ` · 到期 ${expiry.when}` : ''} · 重新登录会更新令牌`
     stateLine.hidden = false
   }
   const renewResult = $('#token-renew-result')
@@ -4287,6 +4349,22 @@ function openLoginModal(providerId) {
   }
   $('#token-site-link').href = siteLinkOf(provider) || '#'
   $('#browser-login-site-link').href = $('#token-site-link').href
+  const accessBlock = $('#access-token-block')
+  if (accessBlock) accessBlock.hidden = !isNewApi
+  const accessLink = $('#access-token-site-link')
+  if (accessLink) accessLink.href = $('#token-site-link').href
+  const accessForm = $('#form-access-token')
+  if (accessForm) {
+    accessForm.dataset.provider = providerId
+    accessForm.reset()
+    renderAccessTokenCheck(isNewApi ? provider?.accessTokenCheck || null : null)
+  }
+  const otherMethods = $('#login-other-methods')
+  if (otherMethods) {
+    otherMethods.open = !isNewApi
+    const summary = otherMethods.querySelector('summary')
+    if (summary) summary.hidden = !isNewApi
+  }
   $('#token-login-error').hidden = true
   $('#token-login-error').textContent = ''
   // 换站/重开弹窗时，上一次捕获的进度别留在新站的界面上
@@ -4297,8 +4375,9 @@ function openLoginModal(providerId) {
   const sessionForm = $('#form-import-session')
   sessionForm.hidden = !['sub2api', 'one-api', 'new-api', 'unknown'].includes(provider?.kind)
   sessionForm.style.display = sessionForm.hidden ? 'none' : ''
-  $('#legacy-token-options').hidden = provider?.kind === 'sub2api'
-  $('#legacy-token-options').style.display = provider?.kind === 'sub2api' ? 'none' : ''
+  const hideLegacy = provider?.kind === 'sub2api' || provider?.kind === 'new-api'
+  $('#legacy-token-options').hidden = hideLegacy
+  $('#legacy-token-options').style.display = hideLegacy ? 'none' : ''
   sessionForm.dataset.provider = providerId
   sessionForm.reset()
   modal.querySelector('[data-act="get-long-token"]').disabled = !provider?.hasAdminToken || !['one-api', 'new-api'].includes(provider?.kind)
@@ -9574,6 +9653,35 @@ document.addEventListener('click', async (event) => {
 })
 
 document.addEventListener('submit', async (event) => {
+  const accessTokenForm = event.target.closest('#form-access-token')
+  if (accessTokenForm) {
+    event.preventDefault()
+    const providerId = accessTokenForm.dataset.provider
+    const token = accessTokenForm.elements.token.value.trim().replace(/^Bearer\s+/i, '')
+    if (!providerId || !token) return
+    const btn = accessTokenForm.querySelector('button[type="submit"]')
+    await withBusy(btn, async () => {
+      try {
+        state = await api('PATCH', `/api/providers/${providerId}`, { adminToken: token })
+        const probed = await api('POST', `/api/providers/${providerId}/access-token/probe`, {})
+        state = probed
+        const check = probed.accessTokenCheck || (state.providers || []).find((p) => p.id === providerId)?.accessTokenCheck
+        accessTokenForm.reset()
+        renderAccessTokenCheck(check)
+        render()
+        const box = $('#token-login-error')
+        if (box) { box.hidden = true; box.textContent = '' }
+        toast(check?.ok ? '访问令牌已保存，权限校验通过' : '访问令牌已保存，但权限不完整，请查看下方提示', !check?.ok)
+      } catch (error) {
+        const box = $('#token-login-error')
+        if (box) {
+          box.hidden = false
+          box.textContent = withProxyHint(error.message)
+        }
+      }
+    })
+    return
+  }
   const importForm = event.target.closest('#form-import-session')
   if (importForm) {
     event.preventDefault()
