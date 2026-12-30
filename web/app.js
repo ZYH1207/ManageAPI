@@ -912,7 +912,7 @@ function render() {
   if (badges) {
     const gw = state.gateway
     const enabled = Boolean(gw?.enabled)
-    const hint = enabled ? '点击暂停网关（同时暂停探针/采集/续期）' : '点击开启网关'
+    const hint = enabled ? '点击暂停网关（探针/采集停止，自动续期继续）' : '点击开启网关'
     badges.innerHTML = `
       <button type="button" class="badge gateway-toggle ${enabled ? 'ok' : 'warn'}" data-act="toggle-gateway" title="${hint}" aria-label="${hint}">${icon(enabled ? 'pause' : 'play')}网关${enabled ? '运行中' : '已关闭'}</button>`
   }
@@ -6299,9 +6299,6 @@ function renderGateway() {
         <div>
           <h3>网关入口</h3>
           <div class="meta">客户端填这个地址和任意一把 Key，就能访问全部站点</div>
-        </div>
-        <div class="card-actions">
-          <button data-act="toggle-gateway">${gateway.enabled ? '关闭网关' : '开启网关'}</button>
         </div>
       </div>
       <div class="keyrow">
