@@ -12,7 +12,7 @@ import { rename, unlink, writeFile } from 'node:fs/promises'
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 let seq = 0
 
-export async function renameWithRetry(from, to, attempts = 8) {
+export async function renameWithRetry(from, to, attempts = 12) {
   for (let i = 0; i < attempts; i += 1) {
     try {
       await rename(from, to)
@@ -23,7 +23,9 @@ export async function renameWithRetry(from, to, attempts = 8) {
         await unlink(from).catch(() => {})
         throw error
       }
-      await new Promise((resolve) => setTimeout(resolve, 5 * (i + 1)))
+      // Windows 上杀毒/备份扫描刚写完的 db.json 会短暂占住目标文件（EPERM），
+      // 原来的 5+10+…+35 ≈ 140ms 窗口太短；拉长到约 1.3 秒，别让一次扫描把整次同步写坏
+      await new Promise((resolve) => setTimeout(resolve, 20 * (i + 1)))
     }
   }
 }
