@@ -2551,7 +2551,7 @@ Object.assign(EN, {
 })
 
 Object.assign(EN, {
-  "点击暂停网关（同时暂停探针/采集/续期）": "Click to pause gateway (also pauses probes / collection / renewal)"
+  "点击暂停网关（探针/采集停止，自动续期继续）": "Click to pause gateway (probes / collection stop, auto-renewal keeps running)"
 })
 
 
