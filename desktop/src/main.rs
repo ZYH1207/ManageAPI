@@ -79,8 +79,8 @@ fn main() {
             .inner_size(1280.0, 860.0)
             .min_inner_size(900.0, 600.0)
             .visible(false)
-            .drag_drop_enabled(false)
-            .on_navigation(|url| {
+            .disable_drag_drop_handler()
+            .on_navigation(|url: &tauri::Url| {
                 // 主窗口只允许本机回环地址与内部页面；外链交给系统浏览器
                 let local = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"));
                 let internal = matches!(url.scheme(), "about" | "tauri");
@@ -109,8 +109,12 @@ fn main() {
                 .ok()
                 .and_then(|p| p.parent().map(|x| x.to_path_buf()))
                 .unwrap_or_else(|| resource_dir.clone());
-            let node = find_node_binary(&resource_dir, &exe_dir);
-            let app_dir = find_app_dir(&resource_dir);
+            // 开发模式（未经 tauri CLI 打包）下资源仍在 desktop/ 源目录里，兜底从 CARGO_MANIFEST_DIR 找
+            let dev_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let node = find_node_binary(&resource_dir, &exe_dir)
+                .or_else(|| find_node_binary(&dev_dir.join("resources"), &dev_dir.join("binaries")));
+            let app_dir = find_app_dir(&resource_dir)
+                .or_else(|| find_app_dir(&dev_dir.join("resources")));
             let (node, app_dir) = match (node, app_dir) {
                 (Some(node), Some(app_dir)) => (node, app_dir),
                 _ => {

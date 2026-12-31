@@ -14,18 +14,24 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/icon.ico"],
-    "externalBin": ["binaries/node"],
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/node"
+    ],
     "resources": {
       "resources/app/": "app/"
     },
     "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
       "nsis": {
-        "installMode": "currentUser",
-        "webviewInstallMode": {
-          "type": "embedBootstrapper"
-        }
+        "installMode": "currentUser"
       }
     }
   }

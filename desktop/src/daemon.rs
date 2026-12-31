@@ -69,6 +69,7 @@ pub struct Started {
 pub fn find_node_binary(resource_dir: &Path, exe_dir: &Path) -> Option<PathBuf> {
     let names = [
         "node-x86_64-pc-windows-msvc.exe",
+        "node-x86_64-pc-windows-gnu.exe",
         "node.exe",
     ];
     let roots = [exe_dir.to_path_buf(), resource_dir.to_path_buf(), resource_dir.join("binaries")];
