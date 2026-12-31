@@ -914,7 +914,7 @@ function render() {
     const enabled = Boolean(gw?.enabled)
     const hint = enabled ? '点击暂停网关（探针/采集停止，自动续期继续）' : '点击开启网关'
     badges.innerHTML = `
-      <button type="button" class="badge gateway-toggle ${enabled ? 'ok' : 'warn'}" data-act="toggle-gateway" title="${hint}" aria-label="${hint}">${icon(enabled ? 'pause' : 'play')}网关${enabled ? '运行中' : '已关闭'}</button>`
+      <button type="button" class="badge gateway-toggle ${enabled ? 'ok' : 'warn'}" data-act="toggle-gateway" title="${hint}" aria-label="${hint}" aria-pressed="${enabled}">${icon(enabled ? 'pause' : 'play')}网关${enabled ? '运行中' : '已关闭'}</button>`
   }
   renderNotifications()
   // 顶栏、徽标、通知这些外壳和所有页面都共用一套文案翻译
@@ -7539,6 +7539,7 @@ const SIDEBAR_KEY = 'manageapi.sidebarCollapsed'
     const collapsedParam = new URLSearchParams(location.search).get('collapsed') === '1'
     if (collapsedParam || localStorage.getItem(SIDEBAR_KEY) === '1') {
       document.querySelector('.sidebar')?.classList.add('collapsed')
+      document.querySelector('[data-act="toggle-sidebar"]')?.setAttribute('aria-expanded', 'false')
     }
   } catch {
     /* 隐私模式下 localStorage 可能不可用 */
@@ -7609,7 +7610,7 @@ function setTab(name) {
   // 「使用说明」不在侧边栏里，但 #help 要能直接打开（弹窗里那个「在新页面打开」链接）
   if (name === 'help') {
     activeTab = 'help'
-    document.querySelectorAll('#nav button').forEach((b) => b.classList.remove('active'))
+    document.querySelectorAll('#nav button').forEach((b) => { b.classList.remove('active'); b.removeAttribute('aria-current') })
     for (const tabName of TABS) {
       const el = $(`#view-${tabName}`)
       if (el) el.hidden = true
@@ -7626,7 +7627,14 @@ function setTab(name) {
 
   if (!TABS.includes(name)) name = 'overview'
   activeTab = name
-  document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name))
+  document.querySelectorAll('#nav button').forEach((b) => {
+    const active = b.dataset.tab === name
+    b.classList.toggle('active', active)
+    if (active) b.setAttribute('aria-current', 'page')
+    else b.removeAttribute('aria-current')
+  })
+  // 窄屏导航是横向滚动条：切页后把选中项滚进可视区
+  document.querySelector('#nav button.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   for (const tabName of TABS) {
     const el = $(`#view-${tabName}`)
     if (el) el.hidden = tabName !== name
@@ -7905,13 +7913,15 @@ document.addEventListener('keydown', (event) => {
     }
   }
   if (event.key !== 'Escape') return
+  // 弹窗栈：Esc 只退最上层，不把叠在下面的弹窗一起关掉
+  const topModal = topOpenModal()
+  if (topModal) {
+    topModal.hidden = true
+    return
+  }
   closeTopbarMore()
   closeLangMenu()
-  for (const id of ['help-modal', 'contact-modal', 'group-modal', 'pf-accounts-modal', 'add-provider-modal', 'prov-modal', 'login-modal', 'longterm-modal']) {
-    const modal = document.getElementById(id)
-    if (modal && !modal.hidden) modal.hidden = true
-  }
-  // 动态创建的诊断弹窗与通知面板也一并收起
+  // 没有弹窗时：收起动态诊断框与通知面板
   document.getElementById('diagnose-box')?.remove()
   const notify = $('#notify-panel')
   if (notify && !notify.hidden) notify.hidden = true
@@ -7948,8 +7958,10 @@ document.addEventListener('click', async (event) => {
     const sidebar = document.querySelector('.sidebar')
     if (!sidebar) return
     sidebar.classList.toggle('collapsed')
+    const collapsedNow = sidebar.classList.contains('collapsed')
+    document.querySelector('[data-act="toggle-sidebar"]')?.setAttribute('aria-expanded', collapsedNow ? 'false' : 'true')
     try {
-      localStorage.setItem(SIDEBAR_KEY, sidebar.classList.contains('collapsed') ? '1' : '0')
+      localStorage.setItem(SIDEBAR_KEY, collapsedNow ? '1' : '0')
     } catch {
       /* 忽略 */
     }
