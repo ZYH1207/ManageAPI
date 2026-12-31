@@ -14,6 +14,7 @@ cd "$ROOT" || exit 1
 TMPBASE="$(mktemp -d "${TMPDIR:-/tmp}/ma-verify.XXXXXX")" || exit 1
 echo "临时目录 $TMPBASE"
 SUMMARY=""
+FAILED=0
 
 cycle() {
   local name=$1
@@ -44,6 +45,7 @@ cycle() {
   wait "$dp" 2>/dev/null
 
   printf '%-12s exit=%s\n' "$name" "$rc"
+  [ "$rc" -ne 0 ] && FAILED=1
   SUMMARY="$SUMMARY$name:$rc "
 }
 
@@ -57,14 +59,19 @@ unit() {
   local rc=$?
 
   printf '%-12s exit=%s\n' "$name" "$rc"
+  [ "$rc" -ne 0 ] && FAILED=1
   SUMMARY="$SUMMARY$name:$rc "
 }
 
 unit currency .test/check-currency.mjs
 unit responses .test/check-responses.mjs
 
-cycle e2e        .test/run-e2e.mjs         good:5101 good:5102 bogus:5103
-cycle gateway    .test/run-gateway.mjs     good:5101 good:5102 bogus:5103
+cycle e2e        .test/run-e2e.mjs         good:5101 degraded:5102 truncated:5103
+cycle gateway    .test/run-gateway.mjs     good:5101 good:5102 fail:5103
 cycle commitgate .test/run-commit-gate.mjs good:5101 good:5102 roleonly:5104
 
 echo "SUMMARY $SUMMARY"
+if [ "$FAILED" -ne 0 ]; then
+  echo "verify-all: 有分组失败"
+  exit 1
+fi

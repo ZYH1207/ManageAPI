@@ -2,6 +2,7 @@
  * 单实例锁 + 自动备份的本地检查。
  * 全程使用临时数据目录，不碰真实的 ~/.manage-api。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -64,5 +65,5 @@ try {
 
   console.log('instance lock + backup: ok')
 } finally {
-  await rm(root, { recursive: true, force: true })
+  await cleanupTmp(root)
 }

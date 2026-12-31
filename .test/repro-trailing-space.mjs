@@ -6,6 +6,7 @@
  *   node .test/mock-trailing-space.mjs &        # 先起 mock 站（5150）
  *   node .test/repro-trailing-space.mjs         # 再跑这个
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -86,4 +87,4 @@ if (finalRows.length === 3 && dups === 0) {
   for (const o of finalRows) console.log('     ', JSON.stringify(o.group), o.upstreamName)
 }
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)

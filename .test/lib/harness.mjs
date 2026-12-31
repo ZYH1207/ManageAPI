@@ -11,13 +11,13 @@
  *   assert（抛异常即失败），runner 只看退出码。
  */
 import { spawn } from 'node:child_process'
-import { rmSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { createServer } from 'node:net'
+import { cleanupTmpSync } from './recycle.mjs'
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -143,15 +143,9 @@ export async function tmpHome(prefix = 'mapi-test-') {
 }
 
 process.on('exit', () => {
-  for (const home of ownedHomes) {
-    // 只删自己用 mkdtemp 建出来的目录；路径必须仍在系统临时目录下。
-    if (!home.startsWith(tmpdir())) continue
-    try {
-      rmSync(home, { recursive: true, force: true })
-    } catch {
-      /* Windows 上子进程可能还占着文件，清不掉就留着 */
-    }
-  }
+  // 只清理自己用 mkdtemp 建出来的临时目录；Windows 上走回收站助手（见 recycle.mjs），
+  // 助手不可用或失败时保留现场并报告，不退回永久删除。
+  if (ownedHomes.size > 0) cleanupTmpSync([...ownedHomes])
   ownedHomes.clear()
 })
 

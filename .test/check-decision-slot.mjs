@@ -86,7 +86,11 @@ const peakRow = peakMode.find((r) => r.offer.id === 'o_peak')
 ok(Boolean(offRow?.hasOffPeak), '挂谷价的站：hasOffPeak = true')
 ok(Number.isFinite(offRow?.sortValueOff), '挂谷价的站：sortValueOff 有值')
 ok(Number.isFinite(offRow?.priceOff) && offRow.priceOff > 0, '挂谷价的站：priceOff 有值')
-ok(Number(offRow?.peakFactor) === 1, `挂谷价的站：peakFactor = 2（实际 ${offRow?.peakFactor}）`)
+// peakFactor 是「倍率口径」下界面提示用的峰时倍率系数（ratioPeakFactor）；
+// 手动价（pricingMode=manual）的 resolveOfferPrice 返回 peakFactor=1，谷价按
+// 基准价的谷/峰比折算（见 core/pricing.js 的手动价分支），所以这里断言 1。
+// 旧提示文字写的「= 2」与实现不符，已按实际口径改正。
+ok(Number(offRow?.peakFactor) === 1, `挂谷价的手动价站：peakFactor = 1（实际 ${offRow?.peakFactor}）`)
 ok(offRow?.sortValueOff < offRow?.sortValue, '谷段排序键比峰段更低（谷价确实更便宜）')
 ok(!peakRow?.hasOffPeak, '官方峰价的站：hasOffPeak = false（不凭空造谷价）')
 ok(peakRow?.sortValueOff === null, '官方峰价的站：sortValueOff = null')

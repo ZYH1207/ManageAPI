@@ -6,6 +6,7 @@
  *  2. 0 价基准不收（倍率乘上去会把整行算成免费）
  *  3. 倍率行的币种跟着基准价走（价格是「基准价 × 倍率」算出来的，不在站点报价的币种里）
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -118,7 +119,7 @@ ok(
   '折后基准价（0.72 vs 9）正好让价格少算 12.5 倍',
 )
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)
 if (failed > 0) {
   console.error(failed + ' 项失败')
   process.exit(1)

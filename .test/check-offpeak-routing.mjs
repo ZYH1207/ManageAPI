@@ -1,104 +1,172 @@
 // 谷段按谷价选站：网关（后台决策预览）与页面必须同口径。
-// 断言三件事：
-//   1. 谷段时 decisions[].slot === 'offpeak'，排头是从「谷价有效成本」算出来的那条（不是峰价最便宜那条）
-//   2. 关掉开关后 slot 变回 'peak'，排头回到峰价口径的老答案（= 改造前的行为）
-//   3. 页面拿到的 sortValueOff / hasOffPeak 足以复算出同一个排头（前端不另抄一套口径）
-import { spawn } from 'node:child_process'
-import { cp, mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { openSync } from 'node:fs'
+//
+// 全程使用确定性虚构夹具（.test/lib/fixture.mjs），不读取、不复制本机真实数据目录。
+// 时段相关断言拆成两部分：
+//   1. 纯函数部分（不依赖系统时间）：指定 slot='offpeak' / 'peak'，验证谷价确实改变排头；
+//      复用 check-decision-slot.mjs 的同一份样例口径。
+//   2. daemon 部分：验证老参数 settings.offPeakRouting 已不存在、PATCH 它也不会生效，
+//      以及 decisions[].slot 与当前时段判定一致。
+import { selectCandidates } from '../core/router.js'
+import { peakStateAt } from '../core/peak.js'
+import { api, eq, failures, ok, startDaemon, tmpHome } from './lib/harness.mjs'
+import { healthyProbes, TEST_MODEL, writeFixture } from './lib/fixture.mjs'
 
-const SRC = 'C:/Users/ZYH/.manage-api'
-const PORT = 4465
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-// 临时目录放系统 temp，不往仓库里丢（AGENTS.md：仓库不留一次性文件）
-const home = await mkdtemp(join(tmpdir(), 'mapi-offpeak-'))
-await cp(SRC, home, { recursive: true })
-await rm(join(home, 'daemon.lock'), { force: true })
-const logFd = openSync(join(home, 'daemon.log'), 'a')
-const daemon = spawn(process.execPath, ['daemon/index.js', '--port', String(PORT)], {
-  cwd: process.cwd(),
-  env: { ...process.env, MANAGE_API_HOME: home },
-  stdio: ['ignore', logFd, logFd],
-})
-const base = `http://127.0.0.1:${PORT}`
-let fails = 0
-const ok = (cond, label, extra = '') => {
-  if (cond) console.log(`  ✓ ${label}${extra ? ` —— ${extra}` : ''}`)
-  else {
-    fails += 1
-    console.log(`  ✗ ${label}${extra ? ` —— ${extra}` : ''}`)
+const MODEL = TEST_MODEL
+const now = new Date().toISOString()
+
+// ── 1. 纯函数：指定时段下谷价确实改变排头 ────────────────────────────────
+// 挂谷价的站：原价 1/4、倍率 0.09 → 标价 0.18/0.72，峰价还原为 0.18（谷价 0.09）
+// 按官方峰价卖的站：标价 0.13/0.52，没有谷价
+const offpeakOffer = {
+  id: 'o_off',
+  providerId: 'p_off',
+  credentialId: 'c_off',
+  modelKey: MODEL,
+  upstreamName: MODEL,
+  pricingMode: 'manual',
+  priceUnit: 'per_mtok',
+  currency: 'USD',
+  currencySource: 'custom',
+  inPrice: 0.18,
+  outPrice: 0.72,
+  ratio: 0.09,
+  siteBaseIn: 1,
+  siteBaseOut: 4,
+  ratioSource: 'site',
+}
+const peakOffer = {
+  id: 'o_peak',
+  providerId: 'p_peak',
+  credentialId: 'c_peak',
+  modelKey: MODEL,
+  upstreamName: MODEL,
+  pricingMode: 'manual',
+  priceUnit: 'per_mtok',
+  currency: 'USD',
+  currencySource: 'custom',
+  inPrice: 0.13,
+  outPrice: 0.52,
+  ratio: 1,
+  siteBaseIn: 2,
+  siteBaseOut: 8,
+  ratioSource: 'site',
+}
+const pureProviders = [
+  { id: 'p_off', name: '挂谷价站' },
+  { id: 'p_peak', name: '峰价站' },
+]
+const pureCredentials = [
+  { id: 'c_off', providerId: 'p_off', group: '' },
+  { id: 'c_peak', providerId: 'p_peak', group: '' },
+]
+const healthy = { status: 'healthy', samples: 5, availability: 0.99, quality: 1, confidence: 'high', ttftMs: 100 }
+const pureScores = { o_off: healthy, o_peak: healthy }
+const pureBenchmarks = {
+  [MODEL]: { in: 2, out: 8, offPeakIn: 1, offPeakOut: 4, currency: 'USD', source: 'reference:test' },
+}
+const pureSettings = {
+  blendInputWeight: 0.25,
+  fx: { base: 'USD', rates: { USD: 1, CNY: 7.2 } },
+  decisionMode: 'value',
+  costBasis: 'conservative',
+  costProfile: { mode: 'legacy', inputShare: 'auto', cacheDiscount: 0.9, cacheDiscountEnabled: true },
+}
+
+const headFor = (slot) => {
+  const rows = selectCandidates({
+    offers: [structuredClone(offpeakOffer), structuredClone(peakOffer)],
+    providers: pureProviders,
+    credentials: pureCredentials,
+    scores: pureScores,
+    benchmarks: pureBenchmarks,
+    settings: pureSettings,
+    model: MODEL,
+    order: [],
+    profiles: {},
+    slot,
+  })
+  return {
+    head: rows[0]?.offer.id ?? null,
+    rows,
   }
 }
 
-/** 按「此刻这一档」算排序键：谷段且这条有谷价就用谷价 */
-const slotKey = (c, slot) =>
-  slot === 'offpeak' && c.hasOffPeak && Number.isFinite(c.sortValueOff) ? c.sortValueOff : c.sortValue
-
-/** 复算页面该看到的排头（可用优先 + 排序键 + 证据量） */
-const expectedHead = (decision, slot) => {
-  const list = decision.candidates.slice().sort((a, b) => {
-    if (a.routable !== b.routable) return a.routable ? -1 : 1
-    const ka = Number.isFinite(slotKey(a, slot)) ? slotKey(a, slot) : Number.POSITIVE_INFINITY
-    const kb = Number.isFinite(slotKey(b, slot)) ? slotKey(b, slot) : Number.POSITIVE_INFINITY
-    if (ka !== kb) return ka - kb
-    return (Number(b.samples) || 0) - (Number(a.samples) || 0)
-  })
-  return list[0]?.offerId ?? null
-}
-
-for (let i = 0; i < 160; i += 1) {
-  try {
-    if ((await fetch(`${base}/api/state`)).ok) break
-  } catch {}
-  await sleep(250)
-}
-
-const on = await (await fetch(`${base}/api/state`)).json()
-console.log(`\n=== 口径：peak.state=${on.peak?.state}，settings.offPeakRouting=${on.settings?.offPeakRouting}`)
-ok(on.settings?.offPeakRouting === undefined, '没有「谷段按谷价选站」开关了（settings 里不再有这个键）')
-const slotsOn = (on.decisions || []).map((d) => d.slot)
-ok(slotsOn.every((s) => s === (on.peak.state === 'offpeak' ? 'offpeak' : 'peak')), 'decisions[].slot 与峰值判定一致', [...new Set(slotsOn)].join(','))
-let offPeakModel = null
-for (const d of on.decisions || []) {
-  const head = expectedHead(d, d.slot)
-  const marked = d.candidates.find((c) => c.offerId === d.chosenOfferId)
-  const headRow = d.candidates.find((c) => c.offerId === head)
-  // 只挑「谷价确实改变了名次」的模型做实证，否则这条断言没有区分力
-  const changed = d.slot === 'offpeak' && headRow && headRow.hasOffPeak && !headRow.routable === false
-  if (changed && !offPeakModel) offPeakModel = { d, head, marked, headRow }
-}
-if (offPeakModel) {
-  const { d, head, marked, headRow } = offPeakModel
-  console.log(`\n=== 谷价改变了名次的模型：${d.modelKey}`)
-  ok(d.chosenOfferId === head, '后端选中的就是「谷价口径」最便宜那条', `${marked?.providerName} sortValue=${marked?.sortValue} sortValueOff=${marked?.sortValueOff}`)
-  const peakHead = d.candidates.find((c) => c.offerId === expectedHead(d, 'peak'))
-  ok(peakHead.offerId !== head, '它与「峰价口径」的排头不是同一条（说明谷价口径真的在起作用）', `峰价排头=${peakHead.providerName} sortValue=${peakHead.sortValue}`)
-  ok(headRow.hasOffPeak && Number.isFinite(headRow.sortValueOff), '前端有 sortValueOff/hasOffPeak，能自己复算出同一排头', `sortValueOff=${headRow.sortValueOff}`)
-} else {
-  console.log('\n=== 本次没有「谷价改变名次」的模型（可能此刻不是谷段），跳过实证')
-}
-
-// 老前端/老脚本可能还在 PATCH 这个键：服务端应该当无事发生，口径不能被人为改回峰价
-const patched = await (
-  await fetch(`${base}/api/settings`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ offPeakRouting: false }),
-  })
-).json()
-console.log(`\n=== 发一个老的 offPeakRouting=false：settings.offPeakRouting=${patched.settings?.offPeakRouting}`)
-ok(patched.settings?.offPeakRouting === undefined, '这个键不会被写进 settings')
-const slotsAfter = (patched.decisions || []).map((d) => d.slot)
+const peakRun = headFor('peak')
+const offRun = headFor('offpeak')
+eq(peakRun.head, 'o_peak', '峰段口径：按峰价卖的站排头')
+eq(offRun.head, 'o_off', '谷段口径：挂谷价的站排头（谷价确实改变名次）')
 ok(
-  slotsAfter.every((s) => s === (patched.peak.state === 'offpeak' ? 'offpeak' : 'peak')),
-  '口径仍跟着当前时段走，不受老参数影响',
-  [...new Set(slotsAfter)].join(','),
+  offRun.head !== peakRun.head,
+  '峰/谷两个口径排头不同（说明时段口径真的在起作用）',
 )
+const offRow = offRun.rows.find((r) => r.offer.id === 'o_off')
+ok(offRow?.hasOffPeak === true, '挂谷价的站带 hasOffPeak')
+ok(Number.isFinite(offRow?.sortValueOff), '挂谷价的站带 sortValueOff，前端能自己复算排头')
+ok(offRow?.sortValueOff < offRow?.sortValue, '谷段排序键低于峰段排序键')
+const peakRow = peakRun.rows.find((r) => r.offer.id === 'o_peak')
+ok(peakRow?.hasOffPeak === false && peakRow?.sortValueOff === null, '按峰价卖的站不凭空造谷价')
 
-daemon.kill()
-await sleep(400)
-await rm(home, { recursive: true, force: true }).catch(() => {})
-console.log(fails === 0 ? '\n全部通过' : `\n失败 ${fails} 项`)
-process.exit(fails === 0 ? 0 : 1)
+// ── 2. daemon：老开关已移除、PATCH 不生效、slot 与时段一致 ────────────────
+const home = await tmpHome('mapi-offpeak-')
+const providers = [
+  { id: 'p_off', name: '挂谷价站', baseUrl: 'https://off.example.invalid/v1', kind: 'sub2api', priceCurrency: 'USD', priceCurrencySource: 'declared', note: '', createdAt: now, updatedAt: now },
+  { id: 'p_peak', name: '峰价站', baseUrl: 'https://peak.example.invalid/v1', kind: 'sub2api', priceCurrency: 'USD', priceCurrencySource: 'declared', note: '', createdAt: now, updatedAt: now },
+]
+const credentials = [
+  { id: 'c_off', providerId: 'p_off', label: '默认', secret: null, tail: '1001', group: '', createdAt: now },
+  { id: 'c_peak', providerId: 'p_peak', label: '默认', secret: null, tail: '1002', group: '', createdAt: now },
+]
+const offers = [offpeakOffer, peakOffer].map((o) => ({
+  ...o,
+  benchmarkKey: null,
+  listedAt: now,
+  updatedAt: now,
+}))
+const probes = [
+  ...healthyProbes(offers[0], { cacheHitRate: 0 }),
+  ...healthyProbes(offers[1], { cacheHitRate: 0 }),
+]
+const benchmarks = {
+  [MODEL]: { display: 'Demo Model', in: 2, out: 8, offPeakIn: 1, offPeakOut: 4, currency: 'USD', source: 'reference:test', updatedAt: now },
+}
+await writeFixture(home, { providers, credentials, offers, probes, benchmarks })
+
+const daemon = await startDaemon({ home, port: Number(process.env.MANAGE_API_TEST_APP_PORT) || 4500 })
+try {
+  const base = daemon.base
+  const on = await api('GET', '/api/state', undefined, base)
+  console.log(`\n=== 口径：peak.state=${on.peak?.state}，settings.offPeakRouting=${on.settings?.offPeakRouting}`)
+  eq(on.settings?.offPeakRouting, undefined, '没有「谷段按谷价选站」开关了（settings 里不再有这个键）')
+  const expectedSlot = peakStateAt(new Date()) === 'offpeak' ? 'offpeak' : 'peak'
+  const slotsOn = (on.decisions || []).map((d) => d.slot)
+  ok(
+    slotsOn.length > 0 && slotsOn.every((s) => s === expectedSlot),
+    'decisions[].slot 与当前峰值判定一致',
+    `期望 ${expectedSlot}，实际 ${[...new Set(slotsOn)].join(',')}`,
+  )
+
+  // 当前若正好是谷段，顺带核对 daemon 的选站与纯函数一致
+  if (expectedSlot === 'offpeak') {
+    const d = on.decisions.find((x) => x.modelKey === MODEL)
+    eq(d?.chosenOfferId, 'o_off', '谷段时 daemon 选中的就是谷价排头')
+  }
+
+  // 老前端/老脚本可能还在 PATCH 这个键：服务端应该当无事发生，口径不能被人为改回峰价
+  const patched = await api('PATCH', '/api/settings', { offPeakRouting: false }, base)
+  console.log(`\n=== 发一个老的 offPeakRouting=false：settings.offPeakRouting=${patched.settings?.offPeakRouting}`)
+  eq(patched.settings?.offPeakRouting, undefined, '这个键不会被写进 settings')
+  const slotsAfter = (patched.decisions || []).map((d) => d.slot)
+  ok(
+    slotsAfter.length > 0 && slotsAfter.every((s) => s === expectedSlot),
+    '口径仍跟着当前时段走，不受老参数影响',
+    [...new Set(slotsAfter)].join(','),
+  )
+} finally {
+  await daemon.stop()
+}
+
+if (failures() > 0) {
+  console.log(`\n失败 ${failures()} 项`)
+  process.exit(1)
+}
+console.log('\n全部通过')

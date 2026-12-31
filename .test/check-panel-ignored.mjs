@@ -11,6 +11,7 @@
  *
  * 用法：node .test/check-panel-ignored.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -131,7 +132,7 @@ try {
   app.kill()
   mock.kill()
   await new Promise((r) => setTimeout(r, 300))
-  await rm(HOME, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(HOME)
 }
 
 if (failed) {

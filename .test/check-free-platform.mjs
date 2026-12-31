@@ -4,6 +4,7 @@
  * 用 MANAGE_API_HOME 指到一个临时目录，跑完删掉——
  * 绝不能碰到本机真实的 ~/.manage-api/free.json。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -142,5 +143,5 @@ try {
 
   console.log('\n全部 7 步通过')
 } finally {
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }

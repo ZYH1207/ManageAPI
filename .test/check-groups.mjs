@@ -7,6 +7,7 @@
  *   3. 合并重复行时把「已定价」的那条删掉、留下空壳
  *   4. 预览（plan）不能改数据
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -120,7 +121,7 @@ db = await readDb()
 const plan2 = planDuplicateMerges(db)
 ok(plan2.drop.size === 0, '没有 Key 的孤立行不参与合并（避免误删）')
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)
 if (failed > 0) {
   console.error(failed + ' 项失败')
   process.exit(1)

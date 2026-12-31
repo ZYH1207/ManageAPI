@@ -15,10 +15,11 @@
  * 新测试使用 .test/lib/harness.mjs 时可以直接消费它们。
  */
 import { spawn } from 'node:child_process'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { cleanupTmp } from './lib/recycle.mjs'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(TEST_DIR, '..')
@@ -149,7 +150,6 @@ async function runOne(name, index) {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      await rm(home, { recursive: true, force: true }).catch(() => {})
       resolve({
         name,
         code,
@@ -157,6 +157,7 @@ async function runOne(name, index) {
         timedOut,
         ms: Date.now() - startedAt,
         output,
+        home,
       })
     }
 
@@ -184,6 +185,7 @@ async function main() {
   console.log('')
 
   const failures = []
+  const homes = []
   let passed = 0
 
   for (let i = 0; i < run.length; i += 1) {
@@ -191,6 +193,7 @@ async function main() {
     const label = `[${String(i + 1).padStart(2, ' ')}/${total}] ${name}`
     process.stdout.write(`${label} ... `)
     const result = await runOne(name, i)
+    homes.push(result.home)
     const seconds = (result.ms / 1000).toFixed(1)
     if (result.code === 0 && !result.timedOut) {
       passed += 1
@@ -205,6 +208,9 @@ async function main() {
     console.log('')
     failures.push({ ...result, why })
   }
+
+  // 统一回收本轮创建的临时数据目录（AGENTS.md：Windows 走回收站，失败则保留并报告）
+  await cleanupTmp(homes)
 
   console.log('')
   console.log(

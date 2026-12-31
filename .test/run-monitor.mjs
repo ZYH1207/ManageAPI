@@ -4,6 +4,7 @@
  *
  * 用法：node .test/run-monitor.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -146,7 +147,7 @@ try {
   app.kill()
   upstream.close()
   await new Promise((r) => setTimeout(r, 200))
-  await rm(HOME, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(HOME)
 }
 
 // ---- 花费双口径（模型消费 / 实际消费）

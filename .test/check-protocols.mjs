@@ -3,6 +3,7 @@
  * 自带 mock 上游与 daemon，跑完自动清理：
  *   node .test/check-protocols.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -372,6 +373,6 @@ try {
   console.error('\n测试中断:', error)
 } finally {
   for (const child of children) child.kill()
-  if (home) await rm(home, { recursive: true, force: true }).catch(() => {})
+  if (home) await cleanupTmp(home)
   process.exit(failures ? 1 : 0)
 }

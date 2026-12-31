@@ -14,6 +14,7 @@
  *
  * 用法：node .test/check-session-renewal.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -370,7 +371,7 @@ try {
   )
 } finally {
   await new Promise((resolve) => server.close(resolve))
-  await rm(home, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(home)
 }
 
 console.log(`\n${pass} 项通过${fail ? `，${fail} 项失败` : '，全部通过'}`)

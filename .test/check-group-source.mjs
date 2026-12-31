@@ -4,6 +4,7 @@
  *
  * 用法：node .test/check-group-source.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -60,5 +61,5 @@ try {
     process.exitCode = 1
   }
 } finally {
-  await rm(home, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(home)
 }

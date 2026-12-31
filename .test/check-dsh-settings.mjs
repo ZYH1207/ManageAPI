@@ -10,6 +10,7 @@
  *
  * 用法：node .test/check-dsh-settings.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -92,7 +93,7 @@ try {
   ok(db.settings.dshFreeModels === false, '值写入 db.json（重启不丢）')
 } finally {
   app.kill()
-  await rm(HOME, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(HOME)
 }
 
 console.log('')

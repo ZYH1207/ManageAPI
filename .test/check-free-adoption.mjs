@@ -10,6 +10,7 @@
  *
  * 用法：node .test/check-free-adoption.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -203,5 +204,5 @@ try {
   console.log(failed === 0 ? '\n全部通过 ✓' : `\n失败 ${failed} 项 ✗`)
   process.exitCode = failed === 0 ? 0 : 1
 } finally {
-  await rm(HOME, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(HOME)
 }

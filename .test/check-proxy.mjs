@@ -12,6 +12,7 @@
  *
  * 用法：node .test/check-proxy.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -146,7 +147,7 @@ try {
 } finally {
   proxy.close()
   local.close()
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }
 
 console.log(`\n${pass} 通过，${fail} 失败`)

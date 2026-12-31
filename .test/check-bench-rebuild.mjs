@@ -13,6 +13,7 @@
  *
  * 用法：node .test/check-bench-rebuild.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
@@ -258,7 +259,7 @@ try {
   app.kill()
   await new Promise((r) => upstream.close(r))
   const { rm } = await import('node:fs/promises')
-  await rm(HOME, { recursive: true, force: true })
+  await cleanupTmp(HOME)
 }
 
 if (failed > 0) {

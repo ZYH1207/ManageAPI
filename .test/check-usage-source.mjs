@@ -5,6 +5,7 @@
  * providerId=dsh:<渠道名>），还顺手把「走网关」的调用也推了一遍（providerId=dsh:dsh-manage-api），
  * 于是用量页「按站点」里凭空多出几个不存在的站，而且网关流量被算了两次。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,7 +52,7 @@ ok(all.totals.input === 1500, '全部口径的 token 也是两者之和，没有
 const dflt = await usage.usageSummary({ days: 30 })
 ok(dflt.totals.requests === 1, '不传 source 时默认就是网关口径')
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)
 if (failed > 0) {
   console.error(failed + ' 项失败')
   process.exit(1)

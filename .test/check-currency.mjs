@@ -10,6 +10,7 @@
  *
  * 用法：node .test/check-currency.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -233,7 +234,7 @@ try {
     mislabeled.blendedUsdPerMtok,
   )
 } finally {
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }
 
 console.log(fail === 0 ? `\n全部 ${pass} 项通过` : `\n失败 ${fail} 项 / 共 ${pass + fail} 项`)

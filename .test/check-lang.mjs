@@ -1,13 +1,30 @@
 /**
  * 验证语言切换能来回切干净：切到英文再切回中文，静态文案必须复位。
- * 用法：chrome --headless=new --remote-debugging-port=9222 about:blank &
- *       node .test/check-lang.mjs
+ *
+ * 与 check-i18n-leaks / capture-shots 共用同一套环境变量，默认对准同一个虚构实例：
+ *   SHOT_APP / I18N_APP（默认 http://127.0.0.1:4400）
+ *   SHOT_CDP / I18N_CDP（默认 http://127.0.0.1:9222）
+ *
+ * 判据（失败退出码 1）：
+ *   - 快照里的选择器必须都有内容（消除空选择器导致的「看起来一致」假通过）
+ *   - 切到英文后至少若干项确实变了（证明翻译真的生效）
+ *   - 两轮往返切回中文后与初始快照完全一致
  */
-const APP = process.env.SHOT_APP || 'http://127.0.0.1:4319'
-const CDP = process.env.SHOT_CDP || 'http://127.0.0.1:9222'
+const APP = process.env.SHOT_APP || process.env.I18N_APP || 'http://127.0.0.1:4400'
+const CDP = process.env.SHOT_CDP || process.env.I18N_CDP || 'http://127.0.0.1:9222'
+
+let failed = 0
+const ok = (cond, msg) => {
+  if (cond) console.log(`  ✓ ${msg}`)
+  else {
+    failed += 1
+    console.error(`  ✗ ${msg}`)
+  }
+}
 
 const list = await (await fetch(`${CDP}/json/list`)).json()
 const page = list.find((t) => t.type === 'page')
+if (!page) throw new Error('没有可用的 page target')
 const ws = new WebSocket(page.webSocketDebuggerUrl)
 let seq = 0
 const pending = new Map()
@@ -60,6 +77,10 @@ await sleep(2500)
 const zh1 = await ev(SNAPSHOT)
 console.log('① 初始中文：', JSON.stringify(zh1))
 
+const keys = Object.keys(zh1)
+const emptyKeys = keys.filter((k) => !zh1[k] || String(zh1[k]).startsWith('EXC'))
+ok(emptyKeys.length === 0, `快照选择器都有内容${emptyKeys.length ? `（空：${emptyKeys.join(',')}）` : ''}`)
+
 /** 语言是下拉菜单：先点按钮展开，再点具体那一项 */
 const pickLang = async (lang) => {
   await ev(`document.querySelector('#lang-btn').click()`)
@@ -71,23 +92,21 @@ const pickLang = async (lang) => {
 await pickLang('en')
 const en = await ev(SNAPSHOT)
 console.log('② 切到英文：', JSON.stringify(en))
+const changed = keys.filter((k) => en[k] !== zh1[k])
+ok(changed.length >= 3, `切到英文后文案确实改变（${changed.length}/${keys.length} 项变化）`)
 
 await pickLang('zh')
 const zh2 = await ev(SNAPSHOT)
 console.log('③ 切回中文：', JSON.stringify(zh2))
-
-const same = JSON.stringify(zh1) === JSON.stringify(zh2)
-console.log(same ? '✅ 来回切换后完全一致' : '❌ 切回来有残留，逐项对比：')
-if (!same) {
-  for (const k of Object.keys(zh1)) {
-    if (zh1[k] !== zh2[k]) console.log(`   ${k}: ${JSON.stringify(zh1[k])} → ${JSON.stringify(zh2[k])}`)
-  }
-}
+ok(JSON.stringify(zh1) === JSON.stringify(zh2), '来回切换后完全一致')
 
 // 再切一次，确认多次往返也稳
 await pickLang('en')
 await pickLang('zh')
 const zh3 = await ev(SNAPSHOT)
-console.log(JSON.stringify(zh1) === JSON.stringify(zh3) ? '✅ 二次往返仍然一致' : '❌ 二次往返出现偏差')
+ok(JSON.stringify(zh1) === JSON.stringify(zh3), '二次往返仍然一致')
 
+if (failed === 0) console.log('✅ 语言切换检查通过')
+else console.log(`❌ 语言切换检查失败 ${failed} 项`)
 ws.close()
+process.exit(failed === 0 ? 0 : 1)

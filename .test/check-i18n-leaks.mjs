@@ -15,8 +15,8 @@
  * 退出码：有漏翻时为 1。
  */
 
-const APP = process.env.I18N_APP || 'http://127.0.0.1:4400'
-const CDP = process.env.I18N_CDP || 'http://127.0.0.1:9222'
+const APP = process.env.I18N_APP || process.env.SHOT_APP || 'http://127.0.0.1:4400'
+const CDP = process.env.I18N_CDP || process.env.SHOT_CDP || 'http://127.0.0.1:9222'
 
 // 用户数据与站点侧数据：虚构站点/分组名（短名字，命中即可跳过）
 const IGNORE = [

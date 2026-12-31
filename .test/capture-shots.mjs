@@ -13,11 +13,16 @@
  * 注意：探针记录的时间是「跑脚本那一刻」，评分有效期只有 6 小时。所以抓图前要重新
  * seed 一次，否则截出来全是「评分过期」。
  */
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-const APP = process.env.SHOT_APP || 'http://127.0.0.1:4400'
-const CDP = process.env.SHOT_CDP || 'http://127.0.0.1:9222'
-const OUT = process.env.SHOT_OUT || 'docs'
+const APP = process.env.SHOT_APP || process.env.I18N_APP || 'http://127.0.0.1:4400'
+const CDP = process.env.SHOT_CDP || process.env.I18N_CDP || 'http://127.0.0.1:9222'
+// 默认输出到系统临时目录（仓库外）；发布素材需要覆盖 docs/site 时显式传 SHOT_OUT
+const OUT = process.env.SHOT_OUT || join(tmpdir(), `mapi-shots-${Date.now()}`)
+await mkdir(OUT, { recursive: true })
+console.log('截图输出目录:', OUT)
 
 const MOCK_GROUPS = {
   providerId: 'p_show01',

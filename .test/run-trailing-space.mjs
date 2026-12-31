@@ -9,6 +9,7 @@
  * 用法（自包含，会自己起 mock 站和 daemon）：
  *   node .test/run-trailing-space.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -64,7 +65,7 @@ const cleanup = async () => {
       /* 已退出 */
     }
   }
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }
 
 try {

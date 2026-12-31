@@ -2,6 +2,7 @@
  * 汇率模块自测：不联网也能跑（用假 fetch），重点是「手动优先」「拉取失败不炸」。
  * 用 mkdtemp 当数据目录，跑完删掉。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -123,7 +124,7 @@ try {
   const rejected = await fx.fetchRates({ fetchImpl: noCny })
   check('备用源不报 CNY 就整体作废（不拿 EUR 冒充）', rejected === null)
 } finally {
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }
 
 console.log(fail === 0 ? `\n全部 ${pass} 项通过` : `\n失败 ${fail} 项 / 共 ${pass + fail} 项`)

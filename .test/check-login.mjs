@@ -5,6 +5,7 @@
  *
  * 用法：node .test/check-login.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
@@ -184,5 +185,5 @@ try {
 } finally {
   app.kill()
   up.close()
-  await rm(HOME, { recursive: true, force: true }).catch(() => {})
+  await cleanupTmp(HOME)
 }

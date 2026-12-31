@@ -6,6 +6,7 @@
  *
  * 用法：node .test/check-group-dedupe.mjs
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -90,5 +91,5 @@ else {
   process.exitCode = 1
 }
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)
 

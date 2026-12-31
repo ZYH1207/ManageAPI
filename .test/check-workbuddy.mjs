@@ -5,6 +5,7 @@
  * 把「授权流 → 业务码中间态 → 落库加密 → 余额解析 → 过期刷新 → 错误翻译」
  * 这些分支都跑一遍。数据目录指到临时目录，跑完删掉，绝不碰本机 ~/.manage-api。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -301,5 +302,5 @@ try {
 
   console.log('\n全部 10 步通过')
 } finally {
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }

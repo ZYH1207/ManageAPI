@@ -4,6 +4,7 @@
  * 这些数字会折进价格参与选站，所以每一条规则都要能指着测例说清楚，
  * 而不是靠「看起来差不多」。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -168,7 +169,7 @@ console.log('cacheHitRateOf')
   ok(once.source !== 'unsupported', '只有一条「不支持」不足以判 0')
 }
 
-await rm(home, { recursive: true, force: true })
+await cleanupTmp(home)
 if (failed > 0) {
   console.error(failed + ' 项失败')
   process.exit(1)

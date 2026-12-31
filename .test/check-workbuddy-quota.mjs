@@ -9,6 +9,7 @@
  *
  * 用假 fetch 注入真实结构的返回，不联网、不碰本机 ~/.manage-api。
  */
+import { cleanupTmp } from './lib/recycle.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -147,5 +148,5 @@ try {
 
   console.log('\n全部 4 步通过')
 } finally {
-  await rm(home, { recursive: true, force: true })
+  await cleanupTmp(home)
 }
