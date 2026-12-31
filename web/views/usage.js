@@ -1,3 +1,5 @@
+import { usageBarsHtml } from '../ui/charts.js'
+
 /**
  * 用量页纯模板：只接收数据与格式化函数，返回 HTML 字符串。
  * 事件仍由 app.js 统一委托；状态与路由仍在 app.js。
@@ -28,17 +30,7 @@ export function renderUsageView(ctx) {
       ${[7, 30, 90].map((d) => `<button data-range="${d}" class="${d === usageRange ? 'active' : ''}">${d} 天</button>`).join('')}
     </div>`
 
-  const maxTokens = Math.max(1, ...dayEntries.map(([, row]) => tokenTotal(row)))
-  const showLabels = dayEntries.length <= 10
-  const bars = dayEntries.map(([day, row], index) => {
-    const total = tokenTotal(row)
-    const height = total ? Math.max(Math.round((total / maxTokens) * 100), 3) : 1
-    const label = showLabels || index % 5 === 0 || index === dayEntries.length - 1 ? day.slice(5) : ''
-    return `<div class="bar-item ${total ? '' : 'zero'}" title="${day} · ${total} token · ${row.requests || 0} 次请求">
-      <div class="bar" style="height:${height}%"></div>
-      <span class="bar-label">${label}</span>
-    </div>`
-  }).join('')
+  const bars = usageBarsHtml({ dayEntries, tokenTotal, formatTokens, t, esc })
 
   const keyRows = Object.entries(usage.byKey || {})
     .sort((a, b) => tokenTotal(b[1]) - tokenTotal(a[1]))
@@ -104,7 +96,7 @@ export function renderUsageView(ctx) {
 
     <h3 class="section-title">按天</h3>
     <div class="card" style="padding:14px 16px 10px">
-      <div class="bars">${bars}</div>
+      ${bars}
       <div class="hint" style="margin-top:8px">柱高按 token 总量，悬停看当天明细。</div>
     </div>
 

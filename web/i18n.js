@@ -1072,6 +1072,12 @@ Object.assign(EN, {
 
   // 用量
   '柱高按 token 总量，悬停看当天明细。': 'Bar height is total tokens; hover for that day.',
+  '查看数据表': 'View data table',
+  '调整站点顺序：方向键上移/下移，Home 置顶': 'Reorder sites: Arrow keys move, Home pins to top',
+  '调整选站顺序：方向键上移/下移，Home 置顶': 'Reorder candidates: Arrow keys move, Home pins to top',
+  '日期': 'Date',
+  '合计': 'Total',
+  '{day}：{total} token，{req} 次请求': '{day}: {total} tokens, {req} requests',
 
   // 基准价（<b>标题</b> 后面的片段）
   '：优先用「令牌」读该站的「可用渠道」（数据最全，不要求开广场），读不到再回落「模型广场」。只补空缺、不覆盖你已有的条目。':

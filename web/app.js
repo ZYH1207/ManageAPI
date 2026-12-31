@@ -5,6 +5,8 @@ import { renderFreePlatformPane } from './free-platform.js'
 import { renderUsageView } from './views/usage.js'
 import { renderProbesView } from './views/probes.js'
 import { renderOverviewView } from './views/overview.js'
+import { renderPricingView } from './views/pricing.js'
+import { monitorChartSvg, seriesColorOf, seriesHueMap, seriesVarsOf } from './ui/charts.js'
 
 const $ = (sel, root = document) => root.querySelector(sel)
 
@@ -1007,55 +1009,6 @@ let overviewSpendRange = 'today'
 // Token 卡：今天 / 近 7 天 / 近 30 天，同样只切视图
 let overviewTokenRange = 'today'
 const OVERVIEW_MONITOR_TTL = 60 * 1000
-/** 站点配色按 providerId 稳定取色，不再按「第几个」分配：
- *  以前颜色 = 余额升序里的位置，某站余额一浮动、或者新站补上余额，后面所有站就整体换色，
- *  同一个站在两小时里能变三种颜色；站点超过 8 个还会两两撞色（秋 和 RapidApi 同色分不清）。
- *  现在哈希只决定「从哪个槽开始找」，同一张图的站点共用一张色相表，撞槽就顺延，
- *  18 个槽保证两两色相至少差 20°（直接把哈希换算成色相会出现 120°/122°/123° 挤成一团）。 */
-const SERIES_SLOTS = 18
-
-function seriesSlotOf(providerId) {
-  const text = String(providerId || '')
-  let hash = 2166136261
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0) % SERIES_SLOTS
-}
-
-/** 给一组 providerId 分槽：按 id 排序依次落座，槽被占了就往后找空位，结果对同一组站点稳定 */
-function seriesHueMap(providerIds = []) {
-  const ids = [...new Set(providerIds.filter(Boolean))].sort()
-  const used = new Set()
-  const map = new Map()
-  for (const id of ids) {
-    let slot = seriesSlotOf(id)
-    let guard = 0
-    while (used.has(slot) && guard < SERIES_SLOTS) {
-      slot = (slot + 1) % SERIES_SLOTS
-      guard += 1
-    }
-    used.add(slot)
-    map.set(id, Math.round((slot * 360) / SERIES_SLOTS))
-  }
-  return map
-}
-
-function seriesColorOf(providerId, dark = false, hueMap = null) {
-  const hue = hueMap?.get(providerId) ?? Math.round((seriesSlotOf(providerId) * 360) / SERIES_SLOTS)
-  return dark ? `hsl(${hue} 62% 66%)` : `hsl(${hue} 52% 45%)`
-}
-
-/** 明暗两套色一起挂在元素上，切主题不用重新渲染（CSS 变量按 data-theme 选） */
-function seriesVarsOf(providerId, hueMap = null) {
-  return `--series:${seriesColorOf(providerId, false, hueMap)};--series-dark:${seriesColorOf(
-    providerId,
-    true,
-    hueMap,
-  )}`
-}
-
 function loadOverviewMonitor(force = false) {
   if (overviewLoading) return
   if (!force && overviewMonitor && Date.now() - overviewMonitorAt < OVERVIEW_MONITOR_TTL) return
@@ -1313,6 +1266,7 @@ function overviewTrendCard() {
     colorOf,
     seriesVarsOf: (pid) => seriesVarsOf(pid, hueMap),
     fx: rateCny(),
+    helpers: { t, esc, priceSym, money, dispPrice },
   })
   // 悬停上下文：选中单站时，余额线换成该站的值（USD 余额按汇率折成 CNY）
   const chartCtx = {
@@ -2869,7 +2823,7 @@ function providersHtml({ withForm = true, panel = '', actions = '' } = {}) {
           </div>
           <div class="prov-head-right">
             <span class="hint">${p.quotaUpdatedAt ? agoText(p.quotaUpdatedAt) : '还没同步过'}</span>
-            <span class="prov-pri" draggable="true" data-provider="${esc(p.id)}" title="${t('拖动这张卡片调整顺序')}">
+            <span class="prov-pri" draggable="true" tabindex="0" role="button" data-provider="${esc(p.id)}" title="${t('拖动这张卡片调整顺序')}" aria-label="${esc(t('调整站点顺序：方向键上移/下移，Home 置顶'))}">
               <span class="prov-pri-no">${rank}</span>
               <span class="prov-pri-grip">${icon('grip')}</span>
             </span>
@@ -4657,243 +4611,21 @@ function searchEmptyHtml(scope) {
 
 function renderPricing() {
   const view = $('#view-pricing')
-
-  // 未定价的供给：不管有没有已定价的，都要给出来填——否则新用户进来是一片空白
-  const unpricedBlock = state.unpriced.length === 0 ? '' : `
-    <h3 class="section-title">还没定价的供给（${state.unpriced.length}）</h3>
-    <p class="hint">填「倍率」最省事：实际价 = 基准价 × 倍率。不知道倍率就直接填输入/输出单价。站上真的白送就点「标为免费」。</p>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th>站点</th><th>上游模型名</th><th class="num">基准价</th>
-          <th class="num">输入价</th><th class="num">输出价</th><th class="num">倍率</th><th>单位 / 币种</th><th></th>
-        </tr></thead>
-        <tbody>
-          ${state.unpriced.map((offer) => {
-            const bench = state.benchmarks[offer.modelKey] || state.benchmarks[offer.upstreamName]
-            const hasBench = bench && (bench.in !== null || bench.out !== null)
-            const benchText = hasBench
-              ? `${bench.currency === 'CNY' ? '¥' : '$'}${bench.in ?? '—'}/${bench.out ?? '—'}`
-              : '<span style="color:var(--faint)">无基准</span>'
-            return `
-            <tr data-offer="${esc(offer.id)}">
-              <td>${esc(providerName(offer.providerId))}</td>
-              <td class="mono">${esc(offer.upstreamName)}${offer.group ? ` <span class="badge ${groupChipOf(offer.providerId, offer.group)}">${groupNameHtml(offer.group)}</span>` : ''}</td>
-              <td class="num" style="color:var(--faint)">${benchText}</td>
-              <td class="num"><input type="number" step="0.001" placeholder="—" value="${offer.inPrice ?? ''}" data-field="inPrice" /></td>
-              <td class="num"><input type="number" step="0.001" placeholder="—" value="${offer.outPrice ?? ''}" data-field="outPrice" /></td>
-              <td class="num"><input class="ratio" type="number" step="0.01" placeholder="倍率" value="${offer.ratio ?? ''}" data-field="ratio" /></td>
-              <td>
-                <select data-field="priceUnit" style="width:64px" title="计价单位：每百万 token 或每千 token">
-                  <option value="per_mtok" ${offer.priceUnit !== 'per_1k' ? 'selected' : ''}>/M</option>
-                  <option value="per_1k" ${offer.priceUnit === 'per_1k' ? 'selected' : ''}>/1k</option>
-                </select>
-                <select data-field="currency" style="width:64px">
-                  <option value="USD" ${offer.currency === 'USD' ? 'selected' : ''}>USD</option>
-                  <option value="CNY" ${offer.currency === 'CNY' ? 'selected' : ''}>CNY</option>
-                </select>
-              </td>
-              <td><button class="ghost tiny" data-act="mark-free" data-offer="${esc(offer.id)}" title="把输入/输出价都设为 0，这条就进免费池（不进比价和自动选站）">标为免费</button></td>
-            </tr>`
-          }).join('')}
-        </tbody>
-      </table>
-    </div>`
-
-  if (state.ranked.length === 0) {
-    view.innerHTML = `
-      <div class="empty" style="margin-bottom:18px">
-        <h3>${state.unpriced.length ? '模型已同步，但还没定价' : '还没有模型'}</h3>
-        <p>${state.unpriced.length
-          ? '在下面的表格里给每个模型填一个倍率（或直接填单价），就能开始比价。'
-          : '先去「站点」同步模型列表。'}</p>
-        <button class="primary" data-goto="${state.unpriced.length ? 'benchmark' : 'providers'}">
-          ${state.unpriced.length ? '先去载入基准价' : '去站点页'}
-        </button>
-      </div>
-      ${unpricedBlock}`
-    return
-  }
-
-  const filterText = filters.pricing.trim().toLowerCase()
-  const visibleGroups = state.ranked.filter(
-    (group) => !filterText || group.modelKey.toLowerCase().includes(filterText),
-  )
-  const ignoredCount = (state.settings?.ignoredModels || []).length
-
-  const groups = visibleGroups.map((group) => {
-    const panelKey = `pricing:${group.modelKey}`
-    const isCollapsed = collapsedPanels.has(panelKey)
-    // 排序口径：一律按「此刻真实单价」。峰段=峰价；谷段时，挂谷价的站按谷价、
-    // 没挂谷价的站仍按峰价（它本来就没有折扣）。不给开关：拿峰价排在谷段推荐，
-    // 等于把此刻多花的钱藏起来。
-    const peakState = state.peak?.state || null
-    // 时段状态页头右上角已经显示（「当前 10:25 处于峰段」），表格里不再重复
-    const slotAware = peakState === 'offpeak'
-    // 综合成本一律用「期望口径」（按真实 token 结构折算，不是 25/75），
-    // 否则同一行里入/出价与实际加权对不上，也和榜单/决策页的口径分家。
-    const peakCostOf = (row) => row.blendedCnyPerMtokExpected ?? row.blendedCnyPerMtok
-    const offCostOf = (row) => row.offPeakBlendedCnyPerMtokExpected ?? row.offPeakBlendedCnyPerMtok
-    const priceBasisOf = (row) =>
-      peakState === 'offpeak' && row.hasOffPeak && offCostOf(row) !== null
-        ? offCostOf(row)
-        : peakCostOf(row)
-    const orderedRows = [...group.rows].sort((a, b) => {
-      // 不可信的供给（探针不过关）永远排在后面：否则谷价一打折，
-      // 那些「便宜但只剩 11% 可用性」的站会顶到第一行当「最便宜」。
-      const trustRank = (row) => (row.trusted === false ? 1 : 0)
-      const rankDiff = trustRank(a) - trustRank(b)
-      if (rankDiff) return rankDiff
-      const x = priceBasisOf(a)
-      const y = priceBasisOf(b)
-      return (x === null ? Infinity : x) - (y === null ? Infinity : y)
-    })
-    const minBasis = orderedRows.reduce((min, row) => {
-      if (row.trusted === false) return min
-      const v = priceBasisOf(row)
-      return v !== null && (min === null || v < min) ? v : min
-    }, null)
-    const rows = orderedRows.map((row) => {
-      const score = state.scores[row.offerId]
-      const badge =
-        score?.probeTrusted === false ? ' <span class="badge warn">可疑</span>' : ''
-      const cacheCell =
-        row.cacheHitRate === null || row.cacheHitRate === undefined
-          ? '—'
-          : `<span title="${esc(cacheHitTitle(row))}">${Math.round(row.cacheHitRate * 100)}%</span>`
-      // 已定价的供给在本页只读：输入/输出价由 core/pricing.js 算好
-      // （按倍率的行 = 基准价 × 倍率，手填价的行 = 站点申报的单价），
-      // 展示币种跟随顶栏的全局币种开关，行内不再有下拉和输入框。
-      const perCall = Boolean(row.perCall)
-      const showOff = row.hasOffPeak && offCostOf(row) !== null
-      const useOffPeak = slotAware && showOff
-      // 输入/输出单价跟「综合成本」同一个时段：谷段就显示谷段的入/出价，
-      // 否则一行里综合价是谷价、入出价是峰价，怎么看都不一致。
-      const inText = perCall
-        ? '—'
-        : priceText(useOffPeak && row.offPeakInCnyPerMtok != null ? row.offPeakInCnyPerMtok : row.inCnyPerMtok)
-      const outText = perCall
-        ? '—'
-        : priceText(useOffPeak && row.offPeakOutCnyPerMtok != null ? row.offPeakOutCnyPerMtok : row.outCnyPerMtok)
-      // 折扣倍率 = 单价 ÷ 基准价（后端算好的 ratioIn），站点自己填的倍率只当参考；
-      // 老数据没有 ratioIn 时退回站点账面值，别让这列变成一片「—」
-      const shownRatio = Number.isFinite(row.ratioIn) && row.ratioIn > 0 ? row.ratioIn : row.ratio
-      const ratioText =
-        shownRatio === null || shownRatio === undefined ? '—' : `${Math.round(Number(shownRatio) * 1e4) / 1e4}`
-      // 综合成本列：/百万 token 口径（按次行暂时不参与比价，显示「—」）。
-      // 峰谷：主数字 = 此刻真实单价。峰段显示峰价（谷价退到副行当参考）；
-      // 谷段且这一行挂了谷价时，主数字换成谷价、峰价退副行——排序和数字永远同口径。
-      // 「现在峰段/谷段」只在表头上写一次（原来每行都挂，纯噪音）。
-      const mainPrice = useOffPeak ? offCostOf(row) : peakCostOf(row)
-      const otherPrice = useOffPeak ? peakCostOf(row) : offCostOf(row)
-      const costCell = perCall
-        ? '—'
-        : `${mainPrice === null ? '—' : priceText(mainPrice)}${
-            showOff && otherPrice !== null
-              ? `<div class="sub">${useOffPeak ? t('峰') : t('谷')} ${priceText(otherPrice)}</div>`
-              : ''
-          }`
-      // 「最便宜 / 价差」永远按当前显示的这档价（期望口径 × 当前时段）重算，
-      // 否则标签会指错行；不可信的供给不参与，价差留空。
-      const basis = priceBasisOf(row)
-      // 实测成本：按这条供给自己的命中率 + 真实输入占比（拿不到才 0.9）折算缓存，
-      // 与「标价折算」并排——两者差多少，就是缓存带来的实惠。
-      const measuredCost = perCall
-        ? null
-        : useOffPeak
-          ? row.measuredOffPeakCnyPerMtok ?? row.measuredCnyPerMtok
-          : row.measuredCnyPerMtok
-      const measuredCell = perCall
-        ? '—'
-        : `${measuredCost === null || measuredCost === undefined ? '—' : priceText(measuredCost)}${
-            row.cacheHitRate === null || row.cacheHitRate === undefined
-              ? ''
-              : `<div class="sub" title="${esc(
-                  row.cacheHitSource === 'prior'
-                    ? t('这条供给还没有缓存样本，按全局先验收敛值折算——不是实测，别当准数')
-                    : row.cacheHitSource === 'probe'
-                      ? t('命中率来自探针样本，样本还不多')
-                      : t('命中率来自这条供给的逐单记账'),
-                )}">${Math.round(row.cacheHitRate * 100)}% ${
-                  row.cacheHitSource === 'prior' ? t('先验') : row.cacheHitSource === 'probe' ? t('探针') : t('实测')
-                }</div>`
-          }`
-      const isCheapest =
-        row.trusted !== false && basis !== null && minBasis !== null && Math.abs(basis - minBasis) < 1e-9
-      // 价差照常算：不可信的供给也要有数字，否则那行看起来像「没有价格」。
-      // 可信度是另一件事，用行尾的小字标出来，别拿空白代替数据。
-      const deltaPct =
-        basis === null || minBasis === null || !(minBasis > 0)
-          ? null
-          : Math.round((basis / minBasis - 1) * 100)
-      return `
-      <tr class="${isCheapest ? 'cheapest' : ''}" data-offer="${esc(row.offerId)}">
-        <td>${esc(providerName(row.providerId))}</td>
-        <td class="mono">${esc(row.upstreamName)}${badge}</td>
-        <td class="num sub-cell">${cacheCell}</td>
-        <td><span class="group-chip-cell">${row.group ? `<span class="badge ${groupChipOf(row.providerId, row.group)}" title="${esc(t('这个分组来自该行所属的 Key；同一个模型要挂到另一档套餐，就在站点页给那个分组加一把 Key'))}">${groupNameHtml(row.group)}</span>` : `<span style="color:var(--faint)" title="${t('该行的 Key 没有分组')}">${t('默认')}</span>`}</span></td>
-        <td class="num">${inText}</td>
-        <td class="num">${outText}</td>
-        <td class="num" title="倍率 = 单价 ÷ 基准价，比价页只读；要改分组请到「分组与价格」">${ratioText}${
-          (Number(row.peakFactor) || 1) > 1
-            ? `<div class="sub" title="${esc(t('站点声明了这个模型有峰时段：峰时按 {factor} 倍计价，上格是谷时价', { factor: Number(row.peakFactor) }))}">${t('峰时 ×{f}', { f: Number(row.peakFactor) })}</div>`
-            : ''
-        }${
-          // 口径判不了的只做标记，不再给行内按钮：修正入口统一在「同步后的待补价提示」里，
-          // 一次列清楚哪站哪组缺什么，比每行挂个四态小按钮更容易被发现，也不会误点。
-          row.peakBasisDeclared === 'auto' &&
-          (row.peakBasisEvidence === 'unknown' || row.peakBasisEvidence === 'custom-base')
-            ? `<div class="sub" title="${esc(t('这条供给的峰谷口径判断不了：同步后会提示你补基准价或站点倍率，补完自动重判'))}">${t('口径：待补')}</div>`
-            : ''
-        }</td>
-        <td class="num">${costCell}</td>
-        <td class="num">${measuredCell}</td>
-        <td class="num">${isCheapest ? '<span class="badge ok">最便宜</span>' : deltaPct === null ? '—' : `${deltaPct > 0 ? '+' : ''}${deltaPct}%`}${
-          row.trusted === false
-            ? `<div class="sub" title="${esc(t('这条供给被判为不可信（探针可用率不达标），价差仅供参考，不影响它自己的标价'))}">${t('不可信')}</div>`
-            : ''
-        }</td>
-      </tr>`
-    }).join('')
-
-    return `
-      <div class="table-wrap">
-        <div class="group-head">
-          <button class="ghost tiny" data-act="toggle-panel" data-panel="${esc(panelKey)}">${isCollapsed ? '▸' : '▾'}</button>
-          <span class="model mono">${esc(group.modelKey)}</span>
-          ${group.spreadPct === null ? '' : `<span class="spread">价差 ${group.spreadPct}%</span>`}
-          <span class="count">${group.providerCount} 个站 · ${group.rows.length} 条供给</span>
-        </div>
-        ${isCollapsed ? '' : `
-        <table class="pricing-table">
-          <thead><tr>
-            <th>站点</th><th>上游模型名</th><th class="num">缓存</th><th>分组</th>
-            <th class="num">输入价</th><th class="num">输出价</th>
-            <th class="num">倍率</th>
-            <th class="num">${t('标价折算')}<div class="sub">${t('{sym}/M', { sym: priceSym() })}</div></th>
-            <th class="num">${t('实测成本')}<div class="sub">${t('{sym}/M · 含缓存', { sym: priceSym() })}</div></th>
-            <th class="num">价差</th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>`}
-      </div>`
-  }).join('')
-
-  view.innerHTML = `
-    <div class="toolbar toolbar--pricing">
-      <input id="pricing-search" class="search" type="search" placeholder="搜索模型名…" value="${esc(filters.pricing)}" />
-      <span class="hint" style="margin:0">${visibleGroups.length} / ${state.ranked.length} 个模型</span>
-      <span class="grow"></span>
-      ${state.peak ? `<span class="phase-pill ${state.peak.state === 'offpeak' ? 'is-off' : 'is-peak'}" title="${esc(t('峰段：工作日 09-12、14-18；其余时段与周末按谷价'))}"><span class="phase-dot"></span>${t('当前 {time} 处于{slot}', {
-        time: state.peak.clock || '',
-        slot: state.peak.state === 'peak' ? t('峰段') : t('谷段'),
-      })}</span>` : ''}
-    </div>
-    <p class="hint">已定价的供给是只读的：输入/输出价 = 站点广场单价（手填价的行显示手填值），倍率是「单价 ÷ 基准价」算出来的、不在这里改，币种跟随右上角开关。要改价或换分组去「站点」页的「分组与价格」，还没定价的在下面的表格里填。</p>
-    ${ignoredCount ? `<p class="hint">已忽略 ${ignoredCount} 个模型：它们不出现在比价、智能决策、探针和网关里。<button class="ghost tiny" data-act="ignored-models">管理</button></p>` : ''}
-    ${groups || (filterText ? searchEmptyHtml('pricing') : '')}${unpricedBlock}`
+  view.innerHTML = renderPricingView({
+    state,
+    filters,
+    collapsedPanels,
+    t,
+    esc,
+    providerName,
+    groupChipOf,
+    groupNameHtml,
+    priceText,
+    priceSym,
+    searchEmptyHtml,
+    cacheHitTitle,
+  })
 }
-
 
 // --------------------------------------------------------------- 刷新
 
@@ -4964,6 +4696,7 @@ async function runRefresh({ silent = false, force = false } = {}) {
     // 以前只拉 state，于是概览的余额/花费（60 秒 TTL）、监控页、以及
     // 选了非 30 天的用量页，点刷新都不动——它们读的是各自的缓存。
     if (force) {
+      const usageSeq = ++usageRequestSeq
       usageData = null
       await Promise.all([
         api('GET', `/api/monitor?days=${overviewDays}`)
@@ -4982,7 +4715,7 @@ async function runRefresh({ silent = false, force = false } = {}) {
           }),
         api('GET', `/api/usage?days=${usageRange}`)
           .then((data) => {
-            usageData = data?.usage ?? data
+            if (usageSeq === usageRequestSeq) usageData = data?.usage ?? data
           })
           .catch(() => {}),
       ])
@@ -5705,9 +5438,9 @@ function renderDecision() {
       // 拖拽把手：只有「可用」的行能拖。不可信的站被后端强制压在最后，
       // 让它可拖只会得到一个「怎么拖都弹回去」的表格。
       const grip = candidate.routable
-        ? `<span class="dec-grip" draggable="true" data-grip="${esc(candidate.offerId)}" title="${esc(
+        ? `<span class="dec-grip" draggable="true" tabindex="0" role="button" data-grip="${esc(candidate.offerId)}" title="${esc(
             t('拖动改变顺序，拖完立刻生效'),
-          )}" aria-label="${esc(t('拖动改变顺序'))}">${icon('grip')}</span>`
+          )}" aria-label="${esc(t('调整选站顺序：方向键上移/下移，Home 置顶'))}">${icon('grip')}</span>`
         : ''
       return `
         <tr class="dec-row${isChosen ? ' cheapest' : ''}" data-offer="${esc(candidate.offerId)}">
@@ -6203,6 +5936,8 @@ function renderGateway() {
 
 let usageRange = 30
 let usageData = null
+/** 用量请求序号：快速切换 7/30/90 天时只应用最后一次请求的结果 */
+let usageRequestSeq = 0
 
 function tokenTotal(row) {
   return (row?.input || 0) + (row?.output || 0)
@@ -6537,163 +6272,6 @@ function agoText(iso) {
  * 互相穿插，看不出任何东西（实测 5 个站就糊成一片）。想看单站切过去，
  * 轴刻度会跟着缩放到该站的量级。
  */
-function monitorChartSvg(balanceSeries = [], spendSeries = [], options = {}) {
-  const W = 760
-  const H = 240
-  const padL = 54
-  const padR = 54
-  const padT = 14
-  const padB = 26
-  const innerW = W - padL - padR
-  const innerH = H - padT - padB
-  const n = Math.max(balanceSeries.length, spendSeries.length)
-  if (n === 0) return ''
-
-  const {
-    selected = 'ALL',
-    providerIds = [],
-    colorOf = () => 'var(--accent)',
-    seriesVarsOf = () => '',
-    fx = 7.2,
-  } = options
-  const isAll = selected === 'ALL'
-  const accent = isAll ? 'var(--accent)' : colorOf(selected)
-  // 深色主题下同一站用亮一档的色（切主题只换 CSS 变量，不重新渲染）
-  const accentDark = isAll ? 'var(--accent)' : colorOf(selected, true)
-
-  // 余额序列：全部用后端 total（人民币），单站用该站余额折人民币
-  const balVals = balanceSeries.map((d) => {
-    if (isAll) return typeof d.total === 'number' ? d.total : null
-    const raw = d.perProvider?.[selected]
-    return typeof raw === 'number' ? raw * fx : null
-  })
-
-  const known = balVals.filter((v) => v !== null).map((v) => dispPrice(v))
-  const hasSpend = spendSeries.some((d) => {
-    if (isAll) return providerIds.some((pid) => (d.byProvider?.[pid] || 0) > 0)
-    return (d.byProvider?.[selected] || 0) > 0
-  })
-  if (known.length === 0 && !hasSpend) return ''
-
-  let min = known.length ? Math.min(...known) : 0
-  let max = known.length ? Math.max(...known) : 1
-  if (min === max) {
-    min = Math.max(0, min - 1)
-    max += 1
-  }
-  max += (max - min) * 0.15
-
-  // 花费：全部按当日所有站合计定轴，单站按该站
-  const spendVals = spendSeries.map((d) => {
-    const cny = isAll
-      ? providerIds.reduce((sum, pid) => sum + (d.byProvider?.[pid] || 0), 0)
-      : (d.byProvider?.[selected] || 0)
-    return dispPrice(cny) ?? 0
-  })
-  const spendMax = Math.max(0.01, ...spendVals) * 1.15
-
-  const x = (i) => padL + (n === 1 ? innerW / 2 : (i / (n - 1)) * innerW)
-  const yBal = (v) => padT + innerH - ((v - min) / (max - min)) * innerH
-  const ySpend = (v) => padT + innerH - (v / spendMax) * innerH
-  const barW = Math.max(3, Math.min(24, (innerW / Math.max(n, 1)) * 0.5))
-
-  // 网格 + 双轴刻度
-  const grid = [0, 1, 2, 3]
-    .map((i) => {
-      const ratio = i / 3
-      const py = padT + innerH * (1 - ratio)
-      const balLabel = min + (max - min) * ratio
-      const spendLabel = spendMax * ratio
-      return `<line class="grid-line" x1="${padL}" x2="${W - padR}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" />
-      <text class="axis-label" x="${padL - 8}" y="${(py + 3.5).toFixed(1)}" text-anchor="end">${priceSym()}${money(balLabel)}</text>
-      <text class="axis-label" x="${W - padR + 8}" y="${(py + 3.5).toFixed(1)}">${priceSym()}${money(spendLabel)}</text>`
-    })
-    .join('')
-
-  // 柱子
-  let bars = ''
-  spendSeries.forEach((d, i) => {
-    const cx = x(i)
-    if (isAll) {
-      let acc = 0
-      for (const pid of providerIds) {
-        const cny = d.byProvider?.[pid] || 0
-        if (cny <= 0) continue
-        const v = dispPrice(cny) ?? 0
-        if (v <= 0) continue
-        const y0 = ySpend(acc)
-        const y1 = ySpend(acc + v)
-        bars += `<rect class="spend-seg" style="${seriesVarsOf(pid)}" x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0.8, y0 - y1).toFixed(1)}" rx="1" opacity="0.85" />`
-        acc += v
-      }
-    } else {
-      const v = spendVals[i]
-      if (v <= 0) return
-      const y1 = ySpend(v)
-      bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, padT + innerH - y1).toFixed(1)}" rx="1" fill="${accent}" opacity="0.3" />`
-    }
-  })
-
-  // 余额折线（连续有效点才连）
-  const segments = []
-  let current = []
-  balVals.forEach((raw, i) => {
-    const v = raw === null ? null : dispPrice(raw)
-    if (v === null) {
-      if (current.length) segments.push(current)
-      current = []
-      return
-    }
-    current.push([x(i), yBal(v)])
-  })
-  if (current.length) segments.push(current)
-  const linePaths = segments
-    .filter((seg) => seg.length > 1)
-    .map((seg) => `M${seg.map(([px, py]) => `${px.toFixed(1)} ${py.toFixed(1)}`).join('L')}`)
-    .join(' ')
-  const dots = segments
-    .flat()
-    .map(([px, py]) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" />`)
-    .join('')
-
-  // 逐日命中区：悬停看当天明细（余额 + 各站花费）。
-  // 同时做成可聚焦：键盘 Tab 到某一天也能看到同一份提示（焦点事件在上面的全局监听里）
-  const hits = balanceSeries
-    .map((d, i) => {
-      const w = innerW / Math.max(n, 1)
-      const spendValue = spendVals[i] || 0
-      const balValue = balVals[i]
-      const label = `${d.day}：${t('花费')} ${priceSym()}${money(spendValue)}${
-        balValue === null || balValue === undefined
-          ? ''
-          : `，${t('余额')} ${priceSym()}${money(dispPrice(balValue) ?? 0)}`
-      }`
-      // pointer-events="all" 必须显式写：fill="transparent" 的 rect 在 SVG 里
-      // 默认不接收指针事件（透明填充被当成不可见），悬停会直接穿透到 svg
-      return `<rect x="${(x(i) - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${innerH}" fill="transparent" pointer-events="all" tabindex="0" role="img" aria-label="${esc(label)}" data-chart-day="${i}" />`
-    })
-    .join('')
-
-  const step = Math.max(1, Math.ceil(n / 7))
-  const dayLabels = balanceSeries
-    .map((d, i) => {
-      const keep = (i > 0 && i % step === 0) || (i === n - 1 && n > 1)
-      if (!keep) return ''
-      const anchor = i === n - 1 ? 'end' : 'middle'
-      return `<text class="axis-label" x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${esc(String(d.day).slice(5))}</text>`
-    })
-    .join('')
-
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('余额与花费趋势'))}" style="--chart-accent:${accent};--chart-accent-dark:${accentDark}">
-    ${grid}
-    ${bars}
-    ${linePaths ? `<path class="line" d="${linePaths}" />` : ''}
-    <g class="dots">${dots}</g>
-    ${dayLabels}
-    ${hits}
-  </svg>`
-}
-
 function feedAlertRow(row) {
   const dot = row.level === 'danger' ? 'red' : row.level === 'warn' ? 'yellow' : ''
   return `<div class="monitor-feed-row ${row.readAt ? 'read' : ''}">
@@ -7613,6 +7191,50 @@ document.addEventListener('keydown', (event) => {
   if (notify && !notify.hidden) notify.hidden = true
 })
 
+// 拖拽把手的键盘等价操作：方向键上移/下移一行，Home 置顶（可访问性基线）
+document.addEventListener('keydown', (event) => {
+  if (!['ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return
+  const grip = event.target.closest?.('.dec-grip')
+  if (grip) {
+    const container = grip.closest('.table-wrap[data-model]')
+    const dragged = grip.dataset.grip
+    if (!container || !dragged) return
+    const original = visibleRoutableIds(container)
+    const cur = original.indexOf(dragged)
+    if (cur === -1) return
+    const rest = original.filter((id) => id !== dragged)
+    const at = event.key === 'Home' ? 0 : event.key === 'ArrowUp' ? cur - 1 : cur + 1
+    const clamped = Math.max(0, Math.min(rest.length, at))
+    if (clamped === cur) return
+    event.preventDefault()
+    rest.splice(clamped, 0, dragged)
+    const modelKey = container.dataset.model
+    const name = (state.decisions || [])
+      .find((d) => d.modelKey === modelKey)
+      ?.candidates.find((c) => c.offerId === dragged)?.providerName
+    void persistDecisionOrder(
+      modelKey,
+      rest,
+      t('「{site}」已移到第 {n} 位', { site: name || t('站点'), n: rest.indexOf(dragged) + 1 }),
+    )
+    return
+  }
+  const pri = event.target.closest?.('.prov-pri')
+  if (pri) {
+    const dragged = pri.dataset.provider
+    const order = (state.providers || []).map((p) => p.id)
+    const cur = order.indexOf(dragged)
+    if (cur === -1) return
+    const at = event.key === 'Home' ? 0 : event.key === 'ArrowUp' ? cur - 1 : cur + 1
+    const clamped = Math.max(0, Math.min(order.length - 1, at))
+    if (clamped === cur) return
+    event.preventDefault()
+    order.splice(cur, 1)
+    order.splice(clamped, 0, dragged)
+    void persistOrder(order, dragged)
+  }
+})
+
 document.addEventListener('click', async (event) => {
   if (event.target.closest('#lang-btn')) {
     const wrap = document.querySelector('.lang-wrap')
@@ -7875,7 +7497,10 @@ document.addEventListener('click', async (event) => {
     const days = Number(rangeBtn.dataset.range)
     if (days === usageRange && usageData) return
     await withBusy(rangeBtn, async () => {
+      const seq = ++usageRequestSeq
       const res = await api('GET', `/api/usage?days=${days}`)
+      // 快速连点 7→90→30 时，先发出的慢响应不能覆盖最后一次选择
+      if (seq !== usageRequestSeq) return
       usageData = res.usage
       usageRange = days
       renderUsage()
