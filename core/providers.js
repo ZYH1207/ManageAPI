@@ -6,6 +6,7 @@
  */
 import { fetchModelPlaza, flattenPlaza } from './model-plaza.js'
 import { readVendorBalance } from './balance.js'
+import { isNewApiPricingPayload, buildNewApiPricing } from './newapi-pricing.js'
 
 function describeHttpError(status, bodyText) {
   const snippet = String(bodyText || '').slice(0, 180).replace(/\s+/g, ' ').trim()
@@ -628,7 +629,13 @@ export async function fetchTokenList({ baseUrl, adminToken, timeoutMs = TIMEOUTS
           tried.push(`${where} 200（结构不认识）`)
           continue
         }
-        return { items: raw.map(normalizeToken), raw: payload, source: attempt.source }
+        const items = raw.map(normalizeToken)
+        // 新版 new-api 默认返回掩码 Key（如 ENw***Q9x）：有「查看完整密钥」权限的
+        // 访问令牌可以调 reveal 接口换回完整 Key，否则掩码 Key 调 /v1/models 必 401
+        if (items.some((it) => it.masked)) {
+          await revealMaskedTokens({ origin, items, adminToken, timeoutMs })
+        }
+        return { items, raw: payload, source: attempt.source }
       } catch (error) {
         const message = error.message || String(error)
         tried.push(`${where} ${message}`)
@@ -649,17 +656,157 @@ export async function fetchTokenList({ baseUrl, adminToken, timeoutMs = TIMEOUTS
   )
 }
 
+/**
+ * 体检站点「访问令牌」（新版 new-api 个人设置里的 access token）。
+ * 只验证 ManageAPI 需要的几类接口能不能读，**不返回任何 Key / 令牌原文**。
+ *   self       → /api/user/self（个人资料 + 钱包）
+ *   tokenList  → /api/token/（API 密钥-查看）
+ *   reveal     → /api/token/<id>/key（查看完整密钥；站点还没有 Key 时为 null）
+ */
+export async function probeAccessToken({ baseUrl, adminToken, timeoutMs = 12000 } = {}) {
+  const result = {
+    ok: false,
+    self: false,
+    tokenList: false,
+    reveal: null,
+    userId: null,
+    balanceUsd: null,
+    message: '',
+  }
+  if (!adminToken) return { ...result, message: '还没有填写访问令牌' }
+  const origins = originCandidates(baseUrl)
+  if (origins.length === 0) return { ...result, message: '站点地址未填写或格式不正确' }
+  const origin = origins[0]
+
+  // 1) 个人资料 / 钱包
+  try {
+    const payload = await requestJson(`${origin}/api/user/self`, { apiKey: adminToken, timeoutMs })
+    if (payload?.success === false || (payload?.code != null && payload.code !== 0)) {
+      throw new Error(payload?.message || '站点拒绝了访问令牌')
+    }
+    const data = payload?.data ?? payload
+    if (data && typeof data === 'object') {
+      result.self = true
+      const uid = data.id ?? data.user_id
+      if (uid !== undefined && uid !== null) result.userId = String(uid)
+      const quota = data.quota ?? data.remain_quota
+      if (typeof quota === 'number') result.balanceUsd = Math.round((quota / QUOTA_PER_USD) * 100) / 100
+    }
+  } catch (error) {
+    const message = String(error?.message || error)
+    return {
+      ...result,
+      message: /HTTP (401|403)/.test(message) ? '访问令牌无效或已过期（401/403）' : `读取个人资料失败：${message}`,
+    }
+  }
+
+  // 2) 令牌列表
+  let firstTokenId = null
+  try {
+    const payload = await requestJson(`${origin}/api/token/?p=0&size=1`, { apiKey: adminToken, timeoutMs })
+    if (payload?.success === false) throw new Error(payload?.message || '站点拒绝了访问令牌')
+    const raw = pickTokenArray(payload)
+    result.tokenList = true
+    firstTokenId = raw[0]?.id ?? raw[0]?.token_id ?? null
+  } catch (error) {
+    const message = String(error?.message || error)
+    return {
+      ...result,
+      message: /HTTP (401|403)/.test(message)
+        ? '访问令牌缺少「API 密钥-查看」权限'
+        : `读取令牌列表失败：${message}`,
+    }
+  }
+
+  // 3) 查看完整密钥
+  if (firstTokenId !== null && firstTokenId !== undefined) {
+    try {
+      const payload = await requestJson(
+        `${origin}/api/token/${encodeURIComponent(String(firstTokenId))}/key`,
+        { method: 'POST', apiKey: adminToken, timeoutMs, body: '{}' },
+      )
+      const key = payload?.data?.key ?? payload?.key
+      result.reveal = typeof key === 'string' && key.trim() !== '' && !/[*•]/.test(key)
+      if (!result.reveal) result.message = '「查看完整密钥」接口没有返回完整 Key，请确认该权限已勾选'
+    } catch (error) {
+      result.reveal = false
+      const message = String(error?.message || error)
+      result.message = /HTTP (401|403)/.test(message)
+        ? '缺少「查看完整密钥」权限：令牌列表只能读到掩码 Key，请在访问令牌里勾选该权限后重新保存'
+        : `读取完整密钥失败：${message}`
+    }
+  }
+
+  result.ok = result.self && result.tokenList && result.reveal !== false
+  if (!result.ok && !result.message) result.message = '访问令牌权限不完整'
+  return result
+}
+
 /** 把两种结构统一成 { name, key, group, rate } */
 function normalizeToken(token) {
   const g = token?.group
   const group = typeof g === 'string' ? g : String(g?.name || '')
   const rate = typeof g === 'object' && g ? Number(g.rate_multiplier) : NaN
+  const key = String(token?.key || '')
+  const id = token?.id ?? token?.token_id ?? null
   return {
+    id: id === null || id === undefined || id === '' ? null : id,
     name: String(token?.name || ''),
-    key: String(token?.key || ''),
+    key,
     group,
     rate: Number.isFinite(rate) ? rate : null,
+    // 新版 new-api 的令牌列表默认只返回掩码（含 * / •），除非调用方有「查看完整密钥」
+    // 权限（例如勾选了该权限的站内访问令牌）。掩码 Key 调 /v1/models 必然 401，不能入库。
+    masked: /[*•]/.test(key),
   }
+}
+
+/**
+ * 把令牌列表里的掩码 Key 换成完整 Key（新版 new-api 的 reveal 接口）。
+ *   批量：POST /api/token/batch/keys { ids } → { data: { keys: { "<id>": "<key>" } } }
+ *   单条：POST /api/token/<id>/key      → { data: { key: "<key>" } }
+ * 没有「查看完整密钥」权限时接口会 403，这里静默保留 masked，由调用方给出准确提示。
+ */
+async function revealMaskedTokens({ origin, items, adminToken, timeoutMs = TIMEOUTS.tokenList }) {
+  const targets = items.filter((it) => it.masked && it.id !== null && it.id !== undefined)
+  if (targets.length === 0) return items
+  const applyKey = (item, raw) => {
+    const value = typeof raw === 'object' && raw ? raw.key : raw
+    const key = typeof value === 'string' ? value.trim() : ''
+    if (!key || /[*•]/.test(key)) return false
+    item.key = key
+    item.masked = false
+    return true
+  }
+  try {
+    const payload = await requestJson(`${origin}/api/token/batch/keys`, {
+      method: 'POST',
+      apiKey: adminToken,
+      timeoutMs,
+      body: JSON.stringify({ ids: targets.map((it) => it.id) }),
+    })
+    const keys = payload?.data?.keys
+    if (keys && typeof keys === 'object') {
+      for (const item of targets) {
+        const hit = Array.isArray(keys)
+          ? keys.find((entry) => String(entry?.id) === String(item.id))
+          : keys[String(item.id)] ?? keys[item.id]
+        applyKey(item, hit)
+      }
+    }
+  } catch { /* 回退到逐条 reveal */ }
+  for (const item of targets.filter((it) => it.masked)) {
+    try {
+      const payload = await requestJson(`${origin}/api/token/${encodeURIComponent(String(item.id))}/key`, {
+        method: 'POST',
+        apiKey: adminToken,
+        timeoutMs,
+        body: '{}',
+      })
+      applyKey(item, payload?.data?.key ?? payload?.key)
+    } catch { /* 无权限就保持 masked */ }
+  }
+  return items
 }
 
 function pickTokenArray(payload) {
@@ -685,13 +832,15 @@ function pickTokenArray(payload) {
 export function matchTokenBySecret(items, secret) {
   const bare = String(secret || '').replace(/^sk-/i, '').trim()
   if (!bare) return null
+  // 掩码 Key 不能参与匹配：拿它去比尾号只会把掩码本身当成 Key
+  const usable = (items || []).filter((t) => t && !t.masked && !/[*•]/.test(String(t.key || '')))
 
-  const exact = items.find((t) => String(t.key || '').replace(/^sk-/i, '').trim() === bare)
+  const exact = usable.find((t) => String(t.key || '').replace(/^sk-/i, '').trim() === bare)
   if (exact) return exact
 
   const tail = bare.slice(-6)
   if (tail.length < 6) return null
-  const byTail = items.filter((t) => String(t.key || '').replace(/^sk-/i, '').endsWith(tail))
+  const byTail = usable.filter((t) => String(t.key || '').replace(/^sk-/i, '').endsWith(tail))
   return byTail.length === 1 ? byTail[0] : null
 }
 
@@ -731,6 +880,7 @@ export async function fetchSiteIdentity({ baseUrl, adminToken = '', timeoutMs = 
     chatLink: null,
     topUpLink: null,
     displayInCurrency: null,
+    unitPrice: null,
     startTime: null,
     kind: 'unknown',
     evidence: '',
@@ -747,6 +897,9 @@ export async function fetchSiteIdentity({ baseUrl, adminToken = '', timeoutMs = 
       identity.chatLink = pickText(data.chat_link)
       identity.topUpLink = pickText(data.top_up_link, data.topup_link)
       identity.displayInCurrency = pickText(data.display_in_currency)
+      // 充值比例（1 美元额度值多少元）：/api/status 的 price / usd_exchange_rate。
+      // full-sync 直接用这里读到的值，不再单独再打一次 /api/status
+      identity.unitPrice = pickNumber(data.price, data.usd_exchange_rate)
       identity.startTime = pickNumber(data.start_time)
       identity.kind = identity.version ? 'new-api' : 'one-api'
       identity.evidence = `/api/status${identity.version ? ` v${identity.version}` : ''}`
@@ -808,6 +961,33 @@ export async function fetchRatioTable({ baseUrl, adminToken = '', timeoutMs = TI
     try {
       const payload = await requestJson(`${origin}/api/pricing`, { timeoutMs, apiKey: adminToken })
       const data = payload?.data ?? payload
+      // 新版 new-api（v1.0.0-rc.53+）：data 是数组，group_ratio 在顶层。
+      // 这里只负责存档分组倍率与模型清单；单价的换算在 newapi-pricing.js。
+      if (Array.isArray(data)) {
+        const groupRatioRaw = payload?.group_ratio || payload?.groupRatio || {}
+        const groups = Object.entries(groupRatioRaw && typeof groupRatioRaw === 'object' ? groupRatioRaw : {})
+          .map(([name, rate]) => ({ name: String(name), rate: pickNumber(rate) }))
+          .filter((g) => g.name && g.rate !== null)
+        const rows = data.filter((row) => row && typeof row === 'object')
+        const models = rows
+          .map((row) => ({ name: String(row.model_name || ''), ratio: pickNumber(row.model_ratio) }))
+          .filter((m) => m.name)
+        const prices = rows
+          .map((row) => ({ name: String(row.model_name || ''), price: pickNumber(row.model_price) }))
+          .filter((m) => m.name && m.price !== null)
+        if (groups.length > 0 || models.length > 0 || prices.length > 0) {
+          return {
+            ok: true,
+            groups,
+            models,
+            prices,
+            completionRatio: null,
+            source: 'pricing',
+            raw: payload,
+          }
+        }
+        continue
+      }
       if (!data || typeof data !== 'object') continue
       const groupRatio = data.group_ratio || data.groupRatio || {}
       const modelRatio = data.model_ratio || data.modelRatio || {}
@@ -868,7 +1048,44 @@ export async function fetchRatioTable({ baseUrl, adminToken = '', timeoutMs = TI
  *
  * @returns {Promise<{groups:Array<{name,rate}>, models:Array, byGroup:Array, source:string}>}
  */
-export async function fetchProviderPricing({ baseUrl, adminToken }) {
+async function fetchNewApiPricing({ baseUrl, adminToken, timeoutMs = TIMEOUTS.tokenList }) {
+  let sawArray = false
+  let unsupported = []
+  let lastError = null
+  for (const origin of originCandidates(baseUrl)) {
+    try {
+      const payload = await requestJson(`${origin}/api/pricing`, { timeoutMs, apiKey: adminToken })
+      if (!isNewApiPricingPayload(payload)) continue
+      sawArray = true
+      const built = buildNewApiPricing(payload)
+      if (built.byGroup.length > 0 || built.models.length > 0) return { ok: true, pricing: built }
+      unsupported = built.unsupported || []
+    } catch (error) {
+      lastError = error
+    }
+  }
+  return { ok: false, sawArray, unsupported, error: lastError }
+}
+
+/** 新版 /api/pricing 能解析但一条价都没换算出来时的准确文案（不再误导「填令牌」）。 */
+function newApiPricingFailureMessage({ sawArray, unsupported }) {
+  if (!sawArray) return null
+  const sample = (unsupported || [])
+    .slice(0, 3)
+    .map((u) => `${u.name}${u.group ? `[${u.group}]` : ''} = ${u.expr || u.reason}`)
+    .join('；')
+  return sample
+    ? `该站价目表是新版 new-api 计费表达式（tiered_expr），当前无法换算：${sample}`
+    : '该站 /api/pricing 返回了新版结构，但没有解析出任何可用的模型价格'
+}
+
+export async function fetchProviderPricing({ baseUrl, adminToken, kind = '', prefetchedPricing = null }) {
+  // 同一轮 full-sync 里 fetchRatioTable 已经拉过 /api/pricing：新版数组结构直接复用，
+  // 不再重复请求（站点慢的时候一次就 3~5 秒，full-sync 本来会打 2~3 次）
+  if (prefetchedPricing && isNewApiPricingPayload(prefetchedPricing)) {
+    const built = buildNewApiPricing(prefetchedPricing)
+    if (built.byGroup.length > 0 || built.models.length > 0) return built
+  }
   let channelError = null
 
   // channels 对所有系别都试（混合站可能同时有 status 公告与 channels 倍率）；
@@ -892,6 +1109,15 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
     } catch (error) {
       channelError = error
     }
+  }
+
+  // one-api / new-api 系优先试新版 /api/pricing（数组结构 + tiered_expr）：
+  // 它们本来就没有 Sub2API 的模型广场，先试可省一次必然 404 的请求
+  let pricingAttempt = null
+  const isNewApiFamily = kind === 'new-api' || kind === 'one-api'
+  if (isNewApiFamily) {
+    pricingAttempt = await fetchNewApiPricing({ baseUrl, adminToken })
+    if (pricingAttempt.ok) return pricingAttempt.pricing
   }
 
   try {
@@ -937,6 +1163,16 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
       source: 'plaza',
     }
   } catch (error) {
+    // 广场也不可用时，再试一次新版 /api/pricing（unknown 站或广场 404 的 new-api 站）
+    if (!pricingAttempt) pricingAttempt = await fetchNewApiPricing({ baseUrl, adminToken })
+    if (pricingAttempt.ok) return pricingAttempt.pricing
+    const pricingMsg = newApiPricingFailureMessage(pricingAttempt)
+    if (pricingMsg) {
+      const notSupported = new Error(pricingMsg)
+      notSupported.code = 'NO_PRICING_SOURCE'
+      throw notSupported
+    }
+
     // 两条路都是 404：这个站既没有可用渠道接口、也没开模型广场——它只是不提供
     // 价目来源，不是故障。打上 code 让「可选」调用方（如免费模型认领）能跳过，
     // 而显式点「同步价格」的地方仍然把消息展示给用户。
@@ -954,7 +1190,9 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
             `模型广场也未开启（${error.message}）。`,
         )
       }
-      const combined = `可用渠道读取失败（${channelError.message}），模型广场也不可用（${error.message}）`
+      const combined = isNewApiFamily
+        ? `该站没有可用的模型单价来源：可用渠道（${channelError.message}）与模型广场（${error.message}）都不可用，/api/pricing 也没有新版计费表达式`
+        : `可用渠道读取失败（${channelError.message}），模型广场也不可用（${error.message}）`
       if (missingBoth) {
         const notSupported = new Error(combined)
         notSupported.code = 'NO_PRICING_SOURCE'
@@ -963,9 +1201,10 @@ export async function fetchProviderPricing({ baseUrl, adminToken }) {
       throw new Error(combined)
     }
     if (/404/.test(String(error.message || ''))) {
-      const notSupported = new Error(
-        '该站没有开启模型广场。填一个「令牌」就能读「可用渠道」，那里数据更全。',
-      )
+      const message = isNewApiFamily
+        ? '该站没有公开模型单价（模型广场 /api/v1/model-plaza 返回 404；/api/pricing 只有倍率表、没有模型单价）。可在价目表里手动填价。'
+        : '该站没有开启模型广场。填一个「令牌」就能读「可用渠道」，那里数据更全。'
+      const notSupported = new Error(message)
       notSupported.code = 'NO_PRICING_SOURCE'
       throw notSupported
     }
@@ -1019,9 +1258,102 @@ export function tokenExpiresAt(data, now = Date.now()) {
   return null
 }
 
-/** Sub2API 官方旋转式刷新；失败保留 HTTP 状态供编排层决定是否允许重登。 */
-export async function refreshProviderToken({ baseUrl, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
+function parseSetCookieValue(lines, name) {
+  const pattern = new RegExp(`(?:^|[,\\s])${name}=([^;,\\s]+)`)
+  for (const line of lines || []) {
+    const match = pattern.exec(String(line || ''))
+    if (match) return match[1]
+  }
+  return null
+}
+
+/**
+ * 新版 new-api 的刷新接口：Cookie 里的 HttpOnly `new_api_refresh` 换 access_token。
+ * 响应会轮换 Cookie（Set-Cookie），必须把新值一并返回，否则下一次刷新会失效。
+ */
+async function postNewApiRefresh({ origin, refreshToken, timeoutMs = 12000, browserHeaders = true }) {
+  let response
+  try {
+    response = await fetch(`${origin}/api/user/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        ...browserLikeHeaders(origin, browserHeaders),
+        Accept: 'application/json',
+        Cookie: `new_api_refresh=${refreshToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    if (error?.name === 'TimeoutError') throw new Error(`请求超时（${timeoutMs}ms）：${origin}/api/user/auth/refresh`)
+    const cause = error?.cause?.code || error?.code || error?.message || 'unknown'
+    throw new Error(`连接失败（${cause}）：${origin}/api/user/auth/refresh`)
+  }
+  const text = await response.text()
+  if (!response.ok) {
+    const error = new Error(describeHttpError(response.status, text))
+    error.status = response.status
+    try {
+      const body = JSON.parse(text)
+      if (body?.code) error.code = body.code
+    } catch { /* 非 JSON 错误体 */ }
+    throw error
+  }
+  let payload
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    throw new Error('刷新接口返回的不是 JSON')
+  }
+  const d = payload?.data ?? payload
+  if (payload?.success === false || (payload?.code != null && payload.code !== 0) || !d?.access_token) {
+    const error = new Error(payload?.message || '站点刷新响应未返回 access_token，请重新登录')
+    if (payload?.code) error.code = payload.code
+    throw error
+  }
+  const setCookies = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie')].filter(Boolean)
+  const rotated = parseSetCookieValue(setCookies, 'new_api_refresh')
+  return {
+    token: d.access_token,
+    refreshToken: rotated || refreshToken,
+    expiresAt: tokenExpiresAt(d) || jwtExpiresAt(d.access_token),
+    userId: d.user?.id ?? d.user_id ?? d.id ?? null,
+    kind: 'new-api',
+  }
+}
+
+/**
+ * 刷新令牌。失败保留 HTTP 状态供编排层决定是否允许重登。
+ *   sub2api          POST /api/v1/auth/refresh { refresh_token }
+ *   new-api（新版）  POST /api/user/auth/refresh，Cookie: new_api_refresh=<值>
+ */
+export async function refreshProviderToken({ baseUrl, refreshToken, kind = '', timeoutMs = 12000, browserHeaders = true }) {
   if (!refreshToken) throw new Error('没有可用的刷新令牌')
+  if (kind === 'new-api') {
+    const origins = originCandidates(baseUrl)
+    if (origins.length === 0) throw new Error('站点地址未填写或格式不正确，无法自动续期')
+    let lastError = null
+    for (const origin of origins) {
+      try {
+        return await postNewApiRefresh({ origin, refreshToken, timeoutMs, browserHeaders })
+      } catch (error) {
+        lastError = error
+        if (error.status === 409) {
+          // 前端也可能正在刷新（AUTH_REFRESH_RACE）：稍等重试一次
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          try {
+            return await postNewApiRefresh({ origin, refreshToken, timeoutMs, browserHeaders })
+          } catch (retryError) {
+            lastError = retryError
+            if (retryError.status === 409) break
+          }
+        }
+        if (lastError?.status === 401 || lastError?.status === 403) break
+      }
+    }
+    throw lastError || new Error('站点刷新失败')
+  }
   const origin = originOf(baseUrl, { stripApiPrefix: true }) || originOf(baseUrl)
   if (!origin) throw new Error('站点地址未填写或格式不正确，无法自动续期')
   const payload = await requestJson(`${origin}/api/v1/auth/refresh`, {

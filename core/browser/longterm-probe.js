@@ -111,7 +111,7 @@ export async function probeLongTerm(providerId, options = {}) {
 
   // B. 只测 refresh（不登录）
   const hasRefresh = Boolean(provider.refreshTokenEnc)
-  if (provider.kind === 'sub2api' && hasRefresh) {
+  if ((provider.kind === 'sub2api' || provider.kind === 'new-api') && hasRefresh) {
     try {
       const result = await testTokenRenewal(providerId)
       evidence.refresh = result && result.ok ? 'ok' : 'fail'

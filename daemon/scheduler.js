@@ -44,13 +44,14 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, checkTok
       return
     }
 
-    // 网关暂停 = 暂停全部后台外发任务（探针 / 余额采集 / 令牌续期 / 浏览器同步 / 汇率）。
-    // 手动操作（页面上的立即同步、手动登录等）仍然可用；恢复网关后下一轮调度会按原间隔继续。
-    if (db.settings && db.settings.gateway && db.settings.gateway.enabled === false) return
+    const gatewayPaused = Boolean(db.settings && db.settings.gateway && db.settings.gateway.enabled === false)
+    // 网关暂停只停探针 / 余额采集 / 汇率；续期相关（浏览器同步 / 令牌健康检查 /
+    // 临期续期链 / 后台登录）始终照常跑——避免暂停期间令牌过期。
+    // 手动操作（页面上的立即同步、手动登录等）始终可用；恢复网关后下一轮调度会按原间隔继续。
 
     // --------------------------------------------------------------- 汇率
     // 12 小时一次；手动模式下 shouldRefresh 直接返回 false，不会覆盖用户填的值。
-    if (!refreshingFx) {
+    if (!gatewayPaused && !refreshingFx) {
       const fx = fxLib.ensureFx(db.settings)
       if (fxLib.shouldRefresh(fx)) {
         refreshingFx = true
@@ -225,7 +226,7 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, checkTok
 
     // --------------------------------------------------------------- 监控采集
     // 和探针分开：探测要打真实请求（耗钱），采集只是读后台数据，节奏可以更勤。
-    if (collectMonitor && !collecting) {
+    if (!gatewayPaused && collectMonitor && !collecting) {
       const monitorMinutes = Number(db.settings.monitorIntervalMinutes) || 0
       const lastRun = db.monitor?.lastRunAt ? new Date(db.monitor.lastRunAt).getTime() : 0
       const due = monitorMinutes > 0 && db.providers.length > 0 && (!lastRun || Date.now() - lastRun >= monitorMinutes * 60000)
@@ -242,6 +243,7 @@ export function startProbeScheduler({ runProbes, collectMonitor = null, checkTok
       }
     }
 
+    if (gatewayPaused) return // 探针仍随网关暂停（上面已跑完续期相关任务）
     const intervalMinutes = Number(db.settings.probeIntervalMinutes) || 0
     if (intervalMinutes <= 0) return
     // 不健康 / 证据不足 / 过期的供给加密补测，让问题站点尽快拿到新证据

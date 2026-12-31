@@ -21,6 +21,7 @@ import { readDb, mutate, decryptSecret, encryptSecret } from '../store.js'
 import { importProviderSession, isCaptchaError, revealAdminToken } from '../inventory.js'
 import { runRenewChain } from './renew-chain.js'
 import { verifyBrowserToken } from './longterm-probe.js'
+import { tokenExpiresAt, jwtExpiresAt } from '../providers.js'
 import { pickTokens } from './chrome-local-storage.js'
 import {
   findChromePath, freePort, profileDirOf, launchChrome, waitForCdpPort, pageTarget, Cdp,
@@ -31,6 +32,20 @@ import { desktopNotify } from '../notify/desktop.js'
 
 const inflight = new Set()
 const nowIso = () => new Date().toISOString()
+
+/**
+ * new-api 的刷新 Cookie 会轮换：runRenewChain 在 Node 侧刷新后，把库里最新的
+ * refresh token 写回 Chrome profile，避免浏览器里留着已作废的旧 Cookie。
+ */
+async function syncRenewedRefreshCookie(driver, providerId, previousRefreshToken) {
+  if (!previousRefreshToken || typeof driver?.syncRefreshCookie !== 'function') return
+  try {
+    const live = await readDb()
+    const row = (live.providers || []).find((x) => x && x.id === providerId)
+    const latest = row?.refreshTokenEnc ? await decryptSecret(row.refreshTokenEnc).catch(() => null) : null
+    if (latest && latest !== previousRefreshToken) await driver.syncRefreshCookie(latest)
+  } catch { /* 写回失败不影响登录结果 */ }
+}
 
 /**
  * 自动续期触发、且马上要把浏览器弹给用户做人工验证时，先发一条桌面通知。
@@ -562,6 +577,135 @@ async function realDriver(context) {
       return `${url.protocol}//${host}/login`
     })()
     lastUrl = loginUrl
+    const siteHost = new URL(loginUrl).hostname
+    // ── 新版 new-api：access_token 只在前端内存里，HttpOnly Cookie `new_api_refresh`
+    // 才是会话。WIDE_READ 读不到它；这里在页面上下文里用 credentials:'include' 调
+    // /api/user/auth/refresh，让 Chrome 自己带 Cookie、接 Set-Cookie 轮换，再把
+    // 轮换后的 Cookie 值作为 refreshToken 一并交回（用于脱离浏览器后的自动续期）。
+    const cookieSession = (() => {
+      const MIN_INTERVAL_MS = 1500
+      const FAIL_BACKOFF_MS = 15000
+      let lastAttemptAt = 0
+      let backoffUntil = 0
+      const hostMatches = (cookieDomain, host) => {
+        const d = String(cookieDomain || '').replace(/^\./, '').toLowerCase()
+        const h = String(host || '').toLowerCase()
+        return Boolean(d) && (h === d || h.endsWith(`.${d}`) || d.endsWith(`.${h}`))
+      }
+      const readCookies = async () => {
+        try {
+          const result = await cdp.send('Storage.getCookies', {}, { timeoutMs: 5000 })
+          if (Array.isArray(result?.cookies)) return result.cookies
+        } catch { /* 退回旧接口 */ }
+        try {
+          const result = await cdp.send('Network.getAllCookies', {}, { timeoutMs: 5000 })
+          return Array.isArray(result?.cookies) ? result.cookies : []
+        } catch { return [] }
+      }
+      const findRefreshCookie = (cookies, host) => {
+        const list = cookies.filter((c) => c && c.name === 'new_api_refresh' && hostMatches(c.domain, host))
+        return list.find((c) => c.path === '/api/user/auth') || list[0] || null
+      }
+      const refreshScript = `(async () => {
+        try {
+          const res = await fetch('/api/user/auth/refresh', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { Accept: 'application/json' }
+          });
+          const text = await res.text();
+          let body = null;
+          try { body = JSON.parse(text); } catch (e) {}
+          return JSON.stringify({ status: res.status, body });
+        } catch (e) {
+          return JSON.stringify({ status: 0, error: String(e && e.message || e) });
+        }
+      })()`
+      const read = async () => {
+        const now = Date.now()
+        if (now < backoffUntil || now - lastAttemptAt < MIN_INTERVAL_MS) return null
+        lastAttemptAt = now
+        try {
+          if (!cdp || cdp.closed) return null
+          // 站点可能把登录页重定向到别的子域（code-cli.io → us.code-cli.io）：
+          // 以页面当前 origin 为准，页面内用相对地址 fetch，Cookie 由 Chrome 自己带
+          const pageHref = await cdp.evaluate('location.href').catch(() => '')
+          let pageHost = ''
+          try {
+            const parsed = new URL(pageHref)
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') pageHost = parsed.hostname
+          } catch { /* 页面还没就绪 */ }
+          if (!pageHost) return null
+          const hosts = [...new Set([pageHost, siteHost])]
+          const findForHosts = (cookies) => {
+            for (const host of hosts) {
+              const hit = findRefreshCookie(cookies, host)
+              if (hit && hit.value) return hit
+            }
+            return null
+          }
+          let cookie = findForHosts(await readCookies())
+          if (!cookie || !cookie.value) return null
+          const raw = await cdp.evaluate(refreshScript)
+          if (!raw) return null
+          const result = JSON.parse(raw)
+          if (result.status === 409) return null
+          if (!result.status || result.status < 200 || result.status >= 300) {
+            backoffUntil = Date.now() + FAIL_BACKOFF_MS
+            return null
+          }
+          const payload = result.body || {}
+          const d = payload.data ?? payload
+          if (payload.success === false || !d?.access_token) return null
+          // 刷新会轮换 Cookie：重新读一次，拿最新的 new_api_refresh 存库
+          try {
+            const next = findForHosts(await readCookies())
+            if (next && next.value) cookie = next
+          } catch { /* 用旧值兜底 */ }
+          return {
+            tokens: {
+              accessToken: String(d.access_token),
+              refreshToken: cookie?.value ? String(cookie.value) : null,
+              expiresAt: tokenExpiresAt(d) || jwtExpiresAt(d.access_token),
+              userId: d.user?.id ?? d.user_id ?? d.id ?? null,
+            },
+            source: 'cookie-refresh',
+            url: (await cdp.evaluate('location.href').catch(() => '')) || lastUrl || loginUrl,
+          }
+        } catch {
+          return null
+        }
+      }
+      // 浏览器捕获后 runRenewChain 会在 Node 侧刷新一次（Cookie 会轮换），
+      // 把最新值写回 Chrome，避免 profile 里的 Cookie 过期导致下次打开掉登录态
+      const sync = async (value) => {
+        try {
+          if (!cdp || cdp.closed || !value) return false
+          const pageHref = await cdp.evaluate('location.href').catch(() => '')
+          let pageHost = ''
+          try { pageHost = new URL(pageHref).hostname } catch { /* ignore */ }
+          const cookies = await readCookies()
+          const cookie = findRefreshCookie(cookies, pageHost || siteHost) || findRefreshCookie(cookies, siteHost)
+          if (!cookie) return false
+          const sameSite = ['Strict', 'Lax', 'None'].includes(cookie.sameSite) ? cookie.sameSite : undefined
+          const params = {
+            name: 'new_api_refresh',
+            value: String(value),
+            domain: cookie.domain,
+            path: cookie.path || '/api/user/auth',
+            secure: Boolean(cookie.secure),
+            httpOnly: cookie.httpOnly !== false,
+            ...(sameSite ? { sameSite } : {}),
+            ...(cookie.expires > 0 ? { expires: cookie.expires } : {}),
+          }
+          await cdp.send('Storage.setCookies', { cookies: [params] }, { timeoutMs: 5000 })
+          return true
+        } catch {
+          return false
+        }
+      }
+      return { read, sync }
+    })()
     options.logger?.info?.('[后台登录] navigate', { site, loginUrl, at: new Date().toISOString() })
     reportPhase('navigating')
     await raceCancel(pid, cdp.navigate(loginUrl))
@@ -648,10 +792,16 @@ async function realDriver(context) {
     const readWideTokens = async () => {
       try {
         const raw = await raceCancel(pid, cdp.evaluate(WIDE_READ))
-        if (!raw) return null
-        const parsed = JSON.parse(raw)
-        const tokens = pickWideTokens((parsed && parsed.rows) || [])
-        return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          const tokens = pickWideTokens((parsed && parsed.rows) || [])
+          if (tokens) return { tokens, source: 'browser-login', url: parsed.url }
+        }
+      } catch (error) {
+        if (error && error.code === 'BROWSER_LOGIN_CANCELLED') throw error
+      }
+      try {
+        return await raceCancel(pid, cookieSession.read())
       } catch (error) {
         if (error && error.code === 'BROWSER_LOGIN_CANCELLED') throw error
         return null
@@ -681,14 +831,23 @@ async function realDriver(context) {
       try { await cdp.revealWindow({ pid: launched.pid || null }) } catch { /* 挪不动就留在屏幕外 */ }
     }
     const readStoredTokens = async () => {
-      const raw = await cdp.evaluate(WIDE_READ)
-      if (!raw) return null
-      let parsed = null
-      try { parsed = JSON.parse(raw) } catch { return null }
-      if (parsed && parsed.url) lastUrl = parsed.url
-      const rows = (parsed && parsed.rows) || []
-      const tokens = pickWideTokens(rows)
-      return tokens ? { tokens, source: 'browser-login', url: parsed.url } : null
+      try {
+        const raw = await cdp.evaluate(WIDE_READ)
+        if (raw) {
+          let parsed = null
+          try { parsed = JSON.parse(raw) } catch { parsed = null }
+          if (parsed && parsed.url) lastUrl = parsed.url
+          const rows = (parsed && parsed.rows) || []
+          const tokens = pickWideTokens(rows)
+          if (tokens) return { tokens, source: 'browser-login', url: parsed.url }
+        }
+      } catch { /* 页面导航中 evaluate 失败：继续试 Cookie 会话 */ }
+      const cookie = await cookieSession.read().catch(() => null)
+      if (cookie) {
+        if (cookie.url) lastUrl = cookie.url
+        return cookie
+      }
+      return null
     }
     return {
       isClosed() { return Boolean(cdp?.closed) },
@@ -717,6 +876,7 @@ async function realDriver(context) {
         } catch { return { ok: false, reason: 'altcha-failed' } }
       },
       async readTokens() { return readStoredTokens() },
+      async syncRefreshCookie(value) { return cookieSession.sync(value) },
       async readUrl() {
         try {
           const raw = await cdp.evaluate(WIDE_READ)
@@ -955,8 +1115,10 @@ async function takeOver({ reason, detail, captchaType, driver, providerId, optio
           await importProviderSession(providerId, {
             access_token: found.tokens.accessToken,
             ...(found.tokens.refreshToken ? { refresh_token: found.tokens.refreshToken } : {}),
+            ...(found.tokens.userId ? { user: { id: found.tokens.userId } } : {}),
           })
           const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
+          await syncRenewedRefreshCookie(driver, providerId, found.tokens.refreshToken)
           await mutate((live) => {
             const p = (live.providers || []).find((x) => x && x.id === providerId)
             if (!p) return
@@ -1234,9 +1396,11 @@ export async function runBrowserLogin(providerId, options = {}) {
         current = await importProviderSession(providerId, {
           access_token: tokens.accessToken,
           ...(tokens.refreshToken ? { refresh_token: tokens.refreshToken } : {}),
+          ...(tokens.userId ? { user: { id: tokens.userId } } : {}),
         })
       }
       const chain = await runRenewChain(providerId, { reason: 'after-login', logger: options.logger })
+      await syncRenewedRefreshCookie(driver, providerId, tokens.refreshToken)
       // 导入了不等于站点认：再只读校验一次。站不认就别报「已导入成功」——
       // 用户实测那次就是这样：界面写「已自动登录并导入」，实际 tokenStatus=invalid。
       // 注意：refresh 失败但 access token 本身有效（校验通过）仍算 captured，不要误判。
