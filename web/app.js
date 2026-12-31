@@ -900,7 +900,15 @@ function renderTab(name) {
   if (view) translateDom(view)
 }
 
+function paintBaseUrls() {
+  // 帮助页里的示例地址写死 4319，实际端口可能顺延或被桌面壳接管：统一换成当前 origin
+  document.querySelectorAll('.base-url').forEach((el) => {
+    el.textContent = location.origin
+  })
+}
+
 function render() {
+  paintBaseUrls()
   const focus = focusSignature(document.activeElement)
   // 只画当前页：其它页标脏，setTab 时再画。九页全画一次要几万行 innerHTML，
   // 自动刷新每 15 秒来一遍，浏览器光排版就忙不过来。

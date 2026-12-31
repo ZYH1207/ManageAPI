@@ -349,7 +349,7 @@
               · <b>剩余</b> 指本周期还能用多少，不是套餐总量；重置时间与一次性赠量分开写
             </p>
             <p>
-              免费池只有显式使用时才会被调用：地址换成 <code>http://127.0.0.1:4319/free/v1</code>，
+              免费池只有显式使用时才会被调用：地址换成 <code><span class="base-url">http://127.0.0.1:4319</span>/free/v1</code>，
               或者模型名前缀 <code>free/</code>。免费池用尽返回 402，<b>不会静默回落到付费</b>。
             </p>
 
@@ -450,9 +450,9 @@
             <h4 class="doc-h4">网关</h4>
             <p>
               一个地址接管所有站，客户端只填一个 Key。<br />
-              · <b>地址</b> —— OpenAI 客户端填 <code>http://127.0.0.1:4319/v1</code>，
-              Anthropic 客户端填 <code>http://127.0.0.1:4319</code>（自动拼 <code>/v1/messages</code>），
-              Gemini 客户端也填 <code>http://127.0.0.1:4319</code>（自动拼 <code>/v1beta</code>）<br />
+              · <b>地址</b> —— OpenAI 客户端填 <code><span class="base-url">http://127.0.0.1:4319</span>/v1</code>，
+              Anthropic 客户端填 <code><span class="base-url">http://127.0.0.1:4319</span></code>（自动拼 <code>/v1/messages</code>），
+              Gemini 客户端也填 <code><span class="base-url">http://127.0.0.1:4319</span></code>（自动拼 <code>/v1beta</code>）<br />
               · <b>Key</b> —— <code>sk-mapi-...</code>，点「新建 Key」可以给每个客户端建一把<br />
               · <b>月限额</b> —— 建 Key 时可设月度 token 上限，超了返回 429<br />
               · <b>轮换</b> —— 某把 Key 泄露了单独换，不影响其他客户端
@@ -876,7 +876,7 @@
             </p>
             <p>
               The free pool is used only when you ask for it: point the client at
-              <code>http://127.0.0.1:4319/free/v1</code>, or prefix a model with <code>free/</code>.
+              <code><span class="base-url">http://127.0.0.1:4319</span>/free/v1</code>, or prefix a model with <code>free/</code>.
               When it runs dry it returns 402 — <b>it never silently falls back to paid</b>.
             </p>
 
@@ -987,9 +987,9 @@
             <h4 class="doc-h4">Gateway</h4>
             <p>
               One endpoint in front of every site; the client only needs one key.<br />
-              · <b>URL</b> — OpenAI clients use <code>http://127.0.0.1:4319/v1</code>;
-              Anthropic clients use <code>http://127.0.0.1:4319</code> (the SDK appends <code>/v1/messages</code>);
-              Gemini clients also use <code>http://127.0.0.1:4319</code> (the SDK appends <code>/v1beta</code>)<br />
+              · <b>URL</b> — OpenAI clients use <code><span class="base-url">http://127.0.0.1:4319</span>/v1</code>;
+              Anthropic clients use <code><span class="base-url">http://127.0.0.1:4319</span></code> (the SDK appends <code>/v1/messages</code>);
+              Gemini clients also use <code><span class="base-url">http://127.0.0.1:4319</span></code> (the SDK appends <code>/v1beta</code>)<br />
               · <b>Key</b> — <code>sk-mapi-...</code>; create one per client<br />
               · <b>Monthly limit</b> — optional token cap per key; returns 429 when exceeded<br />
               · <b>Rotate</b> — replace a leaked key without touching the other clients

@@ -1,0 +1,8 @@
+# 构建产物与随包资源（由 scripts/prepare-resources.mjs 生成）
+/target/
+/binaries/
+/resources/app/
+/gen/
+/icons/icon.ico
+/icons/*.png
+!/icons/icon.png

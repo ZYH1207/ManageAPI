@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口权限：只允许默认核心能力，不授予文件、进程或更新 IPC 权限",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
