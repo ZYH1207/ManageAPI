@@ -46,8 +46,10 @@ cargo tauri build --bundles nsis
   `cargo tauri dev` 实测拖拽（`dragDropEnabled=false`）、剪贴板、外链、125%/150% DPI。
 - **阶段 4**：NSIS 当前用户安装、WebView2 引导、Authenticode 签名与时间戳在构建机
   配置；安装包作为 GitHub Release 附加资产。卸载/升级只触及安装资源，不清理用户数据。
-- **阶段 8（可选）**：`tauri-plugin-updater` 签名更新（HTTPS 清单 + 内置公钥验签），
-  首版用手动下载签名整包升级。
+- **阶段 8（可选）**：`src/update.rs` 已提供更新检查/安装入口，Cargo feature `updater`
+  启用 `tauri-plugin-updater`（HTTPS 清单 + 内置公钥验签）；需配置 `plugins.updater.pubkey`
+  与 `endpoints`，测试命令 `cargo test --manifest-path desktop/Cargo.toml --features updater`。
+  首版仍用手动下载签名整包升级。
 
 ## 已知待验证项（需在构建机确认）
 

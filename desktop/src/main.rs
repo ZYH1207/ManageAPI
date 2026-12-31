@@ -2,6 +2,8 @@
 
 mod daemon;
 mod tray;
+#[allow(dead_code)]
+mod update;
 
 use daemon::{find_app_dir, find_node_binary, start, stop_handle, DaemonHandle};
 use std::process::Command;
@@ -56,14 +58,17 @@ pub fn shutdown_and_exit(app: AppHandle) {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-        }))
+        }));
+    #[cfg(feature = "updater")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .setup(|app| {
             let window = WebviewWindowBuilder::new(
                 app,
