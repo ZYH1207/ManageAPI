@@ -2,6 +2,9 @@
 import { getLang, onLangChange, restoreDom, setLang, t, translateDom } from './i18n.js'
 import { renderFreeRelayPane, vendorChipClass, vendorOf, vendorLabel } from './free-relay.js'
 import { renderFreePlatformPane } from './free-platform.js'
+import { renderUsageView } from './views/usage.js'
+import { renderProbesView } from './views/probes.js'
+import { renderOverviewView } from './views/overview.js'
 
 const $ = (sel, root = document) => root.querySelector(sel)
 
@@ -1607,145 +1610,26 @@ let overviewSub = ''
 
 function renderOverview() {
   const view = $('#view-overview')
-  const scores = state.scores || {}
-  const providers = state.providers
-  // 概览要用的余额快照与站点账单在 /api/monitor 里，首次进入时拉一次
-  loadOverviewMonitor()
-
-  if (providers.length === 0) {
-    overviewSub = '还没有数据'
-    setPageSubFor('overview', overviewSub)
-    view.innerHTML = `
-      <div class="empty">
-        <h3>从添加一个中转站开始</h3>
-        <p>填上地址和一个 Key，同步模型列表，就能看到跨站比价。</p>
-        <button class="primary" data-act="add-provider">${icon('plus')}新增站点</button>
-      </div>`
-    return
-  }
-
-  // 探针判定有问题的供给——按站点聚合，避免同一个站刷屏
-  const issueMap = new Map()
-  for (const [offerId, score] of Object.entries(scores)) {
-    if (!['degraded', 'unstable', 'stale'].includes(score.status)) continue
-    const offer = state.offers.find((o) => o.id === offerId)
-    const provider = providers.find((p) => p.id === offer?.providerId)
-    if (!provider) continue
-    const entry =
-      issueMap.get(provider.id) || { name: provider.name, count: 0, reasons: new Set(), severe: false }
-    entry.count += 1
-    if (score.status === 'unstable') entry.severe = true
-    if (score.stale) entry.reasons.add('评分过期')
-    if (score.availability !== null && score.availability < 0.8) entry.reasons.add('可用率低')
-    if (score.fingerprintRate !== null && score.fingerprintRate < 1) entry.reasons.add('指纹不符')
-    if (score.truncationRate !== null && score.truncationRate < 1) entry.reasons.add('输出截断')
-    if (score.billingRate !== null && score.billingRate < 1) entry.reasons.add('计费异常')
-    issueMap.set(provider.id, entry)
-  }
-  const issues = [...issueMap.values()]
-
-  const issueRows = (list) =>
-    list
-      .map(
-        (issue) => `
-        <div class="notice ${issue.severe ? 'danger' : ''}">
-          <span class="name">${esc(issue.name)}</span>
-          <span class="desc">${issue.count} 个模型</span>
-          <span class="grow"></span>
-          <span class="desc">${[...issue.reasons].join(' · ')}</span>
-        </div>`,
-      )
-      .join('')
-
-  const captureRow = overviewCaptureRow()
-
-  const hiddenCount = overviewIssuesOpen ? 0 : Math.max(0, issues.length - OVERVIEW_ISSUE_PREVIEW)
-  const issueBlock =
-    issues.length === 0
-      ? `
-    <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注</h3>
-    <div class="notice-list">
-      ${captureRow}
-      <div class="notice calm">
-        <span class="name">一切正常</span>
-        <span class="grow"></span>
-        <span class="desc">所有探测过的供给都在正常范围</span>
-      </div>
-    </div>`
-      : `
-    <h3 class="section-title"><span class="s-icon">${icon('alert')}</span>需要关注（${issues.length} 个站点）</h3>
-    <div class="notice-list">
-      ${captureRow}
-      ${issueRows(overviewIssuesOpen ? issues : issues.slice(0, OVERVIEW_ISSUE_PREVIEW))}
-      ${
-        hiddenCount > 0
-          ? `<button class="notice-more" data-act="overview-issues-toggle">还有 ${hiddenCount} 个站点，展开全部</button>`
-          : issues.length > OVERVIEW_ISSUE_PREVIEW
-            ? `<button class="notice-more" data-act="overview-issues-toggle">收起</button>`
-            : ''
-      }
-    </div>`
-
-  const rankingMap = new Map((state.siteRanking || []).map((r) => [r.providerId, r]))
-  const orderedProviders = [...providers].sort((a, b) => {
-    const ra = rankingMap.get(a.id)?.score
-    const rb = rankingMap.get(b.id)?.score
-    return (rb ?? -1) - (ra ?? -1)
+  view.innerHTML = renderOverviewView({
+    state,
+    t,
+    esc,
+    icon,
+    priceSym,
+    money,
+    dispAmount,
+    statsHtml,
+    overviewCardsHtml,
+    overviewBoardsHtml,
+    overviewCaptureRow,
+    loadOverviewMonitor,
+    overviewIssuesOpen,
+    OVERVIEW_ISSUE_PREVIEW,
+    setOverviewSub: (value) => {
+      overviewSub = value
+    },
+    setPageSubFor,
   })
-
-  const siteRows = orderedProviders.map((provider) => {
-    const offers = state.offers.filter((o) => o.providerId === provider.id)
-    const healthy = offers.filter((o) => scores[o.id]?.routable).length
-    const hasQuota = typeof provider.quotaRemaining === 'number'
-    const rank = rankingMap.get(provider.id)
-    const issue = issueMap.get(provider.id)
-    const dotClass = issue ? (issue.severe ? 'red' : 'yellow') : rank ? 'green' : 'gray'
-
-    const scoreCell = rank
-      ? `<div class="score-wrap">
-           <b>${rank.score}</b>
-           <div class="score-bar"><i class="${rank.score >= 80 ? 'good' : rank.score >= 60 ? 'mid' : 'bad'}" style="width:${Math.min(rank.score, 100)}%"></i></div>
-         </div>
-         <div class="sub">可用 ${Math.round((rank.uptime ?? 0) * 100)}%${
-           rank.avgQuality !== null ? ` · 质量 ${rank.avgQuality.toFixed(2)}` : ''
-         }${rank.avgTtft ? ` · ${rank.avgTtft}ms` : ''}${rank.probes ? ` · ${rank.probes} 次` : ''}</div>`
-      : '<span style="color:var(--faint)">未探测</span>'
-
-    return `
-      <tr>
-        <td><span class="dot ${dotClass}"></span>${esc(provider.name)}</td>
-        <td class="num">${scoreCell}</td>
-        <td class="num">${offers.length}</td>
-        <td class="num">${healthy ? `<span class="badge ok">${healthy}</span>` : '<span class="badge">0</span>'}</td>
-        <td class="num">${hasQuota ? `${priceSym()}${money(dispAmount(provider.quotaRemaining, provider.currency))}` : '<span style="color:var(--faint)">未录入</span>'}</td>
-        <td class="num">${state.credentials.filter((c) => c.providerId === provider.id).length}</td>
-      </tr>`
-  }).join('')
-
-  const summaryIgnored = state.summary.ignoredOfferCount || 0
-  overviewSub = `${state.summary.providerTotal ?? state.summary.providerCount} 个站点（在售 ${state.summary.providerCount}） · ${state.summary.offerCount} 条模型供给${
-    summaryIgnored > 0 ? `（另有 ${summaryIgnored} 条在忽略名单里）` : ''
-  } · ${state.probeTotal} 次探测`
-  setPageSubFor('overview', overviewSub)
-
-  view.innerHTML = `
-    ${statsHtml()}
-    ${overviewCardsHtml()}
-    ${overviewBoardsHtml()}
-    ${issueBlock}
-    <h3 class="section-title">
-      <span class="s-icon">${icon('table')}</span>站点速览
-      <a class="link" data-goto="providers">全部站点 →</a>
-    </h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th>站点</th><th class="num">长期评分</th><th class="num">模型</th><th class="num">健康供给</th>
-          <th class="num">余额</th><th class="num">Key</th>
-        </tr></thead>
-        <tbody>${siteRows}</tbody>
-      </table>
-    </div>`
 }
 
 // --------------------------------------------------------------- 站点视图
@@ -6145,113 +6029,21 @@ function probesEmptyHtml() {
 
 function renderProbes() {
   const view = $('#view-probes')
-  const providersWithOffers = state.providers.filter((p) => state.offers.some((o) => o.providerId === p.id))
-
-  if (providersWithOffers.length === 0) {
-    view.innerHTML = probesEmptyHtml()
-    return
-  }
-
-  const interval = Number(state.settings.probeIntervalMinutes) || 0
-  const maxAge = Number(state.settings.scoreMaxAgeHours) || 6
-  const intervalOptions = [
-    [0, '关闭'],
-    [30, '30 分钟'],
-    [60, '1 小时'],
-    [180, '3 小时'],
-    [360, '6 小时'],
-  ]
-
-  const intro = `
-    <div class="card">
-      <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
-        <div style="flex:1;min-width:240px">
-          <div style="font-weight:500">主动探测</div>
-          <div class="hint" style="margin:4px 0 0">
-            每个模型发 3~5 个请求：指纹 + 计费、截断，必要时再问身份自述、连发两次缓存。结果进入评分，路由据此排除可疑的站。
-          </div>
-        </div>
-        <button class="primary" data-act="probe-all">探测全部（最多 20 个）</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px dashed var(--border)">
-        <label class="field-inline">自动探测
-          <select id="probe-interval">
-            ${intervalOptions.map(([v, label]) => `<option value="${v}" ${v === interval ? 'selected' : ''}>${label}</option>`).join('')}
-          </select>
-        </label>
-        <label class="field-inline">评分有效期
-          <input id="score-age" type="number" min="1" max="72" value="${maxAge}" style="width:68px" /> 小时
-        </label>
-        <span class="hint" style="margin:0">首字快慢不设上限，统一由「质量」里的快慢按同类站一般值折算</span>
-      </div>
-      <div class="hint" style="margin-top:8px">
-        有效期决定「允许错过几轮探测」：最近一次有效证据（探针或真实调用）超过它就判过期。
-        探测间隔不能超过有效期的一半，否则供给会在两轮探测之间整段过期。
-      </div>
-    </div>`
-
-  const blocks = providersWithOffers.map((provider) => {
-    const offers = state.offers.filter((o) => o.providerId === provider.id)
-    const rows = offers.map((offer) => {
-      const score = state.scores[offer.id]
-      const status = PROBE_STATUS[score?.status || 'unknown']
-      const hasDetail = score && score.samples > 0
-      // 冷却中（额度不足/限流/模型不在分组）单独标出来：可用率看不出问题，
-      // 但路由会跳过它。此时不再并排显示「未探测」——那是两回事，容易看串
-      const statusCell = score?.blocked
-        ? `<span class="badge warn">${esc(blockedLabel(score.blocked))}</span>`
-        : `<span class="badge ${status.cls}">${status.label}</span>${
-            // 证据量：同样的「健康」，1 个样本和 10 个样本确定性差很多
-            score && score.confidence !== 'high'
-              ? `<div class="sub">${(score.samples || 0) + (score.trafficSamples || 0)} ${t('样本')}</div>`
-              : ''
-          }`
-      return `
-        <tr data-offer="${esc(offer.id)}" ${hasDetail ? 'data-act="toggle-detail" tabindex="0" style="cursor:pointer"' : ''}>
-          <td class="mono">${esc(offer.upstreamName)}${offer.group ? ` <span class="badge ${groupChipOf(offer.providerId, offer.group)}">${groupNameHtml(offer.group)}</span>` : ''}${hasDetail ? ' <span style="color:var(--faint);font-size:10px">▾</span>' : ''}</td>
-          <td>${statusCell}</td>
-          <td class="num">${pct(score?.availability)}</td>
-          <td class="num">${pct(score?.fingerprintRate)}</td>
-          <td class="num">${pct(score?.truncationRate)}</td>
-          <td class="num">${pct(score?.billingRate)}</td>
-          <td class="num">${score?.ttftMs ? `${score.ttftMs}ms` : '—'}</td>
-          <td style="color:var(--faint)" title="${esc(t('探针：'))}${relTime(score?.lastProbeAt)}">${relTime(score?.evidenceAt)}</td>
-          <td class="num"><button class="ghost" data-act="probe">探测</button></td>
-        </tr>
-        <tr class="detail-row" data-detail-for="${esc(offer.id)}" ${new URLSearchParams(location.search).has('expand') ? '' : 'hidden'}>
-          <td colspan="9">${probeDetailHtml(score)}</td>
-        </tr>`
-    }).join('')
-
-    const panelKey = `probe:${provider.id}`
-    const isCollapsed = collapsedPanels.has(panelKey)
-
-    return `
-      <div class="table-wrap">
-        <div class="group-head">
-          <button class="ghost tiny" data-act="toggle-panel" data-panel="${esc(panelKey)}">${isCollapsed ? '▸' : '▾'}</button>
-          <span class="model">${esc(provider.name)}</span>
-          <span class="count">${offers.length} 个模型</span>
-        </div>
-        ${isCollapsed ? '' : `
-        <table>
-          <thead><tr>
-            <th>模型</th><th>状态</th>
-            <th class="num">可用率</th><th class="num">指纹</th>
-            <th class="num">截断</th><th class="num">计费</th>
-            <th class="num">TTFT</th><th title="${esc(t('最近一次有效证据（探针或真实调用）'))}">${t('最近证据')}</th><th></th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>`}
-      </div>`
-  }).join('')
-
-  view.innerHTML = `${intro}
-    <p class="hint">
-      指纹 100% 表示每次都精确返回了要求的内容，低于这个值说明上游可能把请求转给了别的模型。
-      截断一栏是「没被截断」的比例，计费一栏是「用量正常」的比例。
-    </p>
-    ${blocks || probesEmptyHtml()}`
+  view.innerHTML = renderProbesView({
+    state,
+    collapsedPanels,
+    expandAll: new URLSearchParams(location.search).has('expand'),
+    t,
+    esc,
+    pct,
+    relTime,
+    probeDetailHtml,
+    groupChipOf,
+    groupNameHtml,
+    probesEmptyHtml,
+    PROBE_STATUS,
+    blockedLabel,
+  })
 }
 
 // --------------------------------------------------------------- 网关视图
@@ -6418,130 +6210,16 @@ function tokenTotal(row) {
 
 function renderUsage() {
   const view = $('#view-usage')
-  const usage = usageData || state.usage || {}
-  const totals = usage.totals || {}
-  const dayEntries = Object.entries(usage.byDay || {}).sort((a, b) => a[0].localeCompare(b[0]))
-
-  if (!totals.requests) {
-    // 副标题只在当前页是 usage 时显示；这里曾误写成 'gateway'，导致空态副标题永远不出现
-    setPageSubFor('usage', '还没有请求经过网关')
-    view.innerHTML = `
-      <div class="empty">
-        <h3>暂无用量数据</h3>
-        <p>在客户端里把 Base URL 指向网关、填上 Key 之后，这里会开始记录。</p>
-        <button class="primary" data-goto="gateway">去配置网关</button>
-      </div>`
-    return
-  }
-
-  const seg = `
-    <div class="seg">
-      ${[7, 30, 90].map((d) => `<button data-range="${d}" class="${d === usageRange ? 'active' : ''}">${d} 天</button>`).join('')}
-    </div>`
-
-  const maxTokens = Math.max(1, ...dayEntries.map(([, row]) => tokenTotal(row)))
-  const showLabels = dayEntries.length <= 10
-  const bars = dayEntries.map(([day, row], index) => {
-    const total = tokenTotal(row)
-    const height = total ? Math.max(Math.round((total / maxTokens) * 100), 3) : 1
-    const label = showLabels || index % 5 === 0 || index === dayEntries.length - 1 ? day.slice(5) : ''
-    return `<div class="bar-item ${total ? '' : 'zero'}" title="${day} · ${total} token · ${row.requests || 0} 次请求">
-      <div class="bar" style="height:${height}%"></div>
-      <span class="bar-label">${label}</span>
-    </div>`
-  }).join('')
-
-  const keyRows = Object.entries(usage.byKey || {})
-    .sort((a, b) => tokenTotal(b[1]) - tokenTotal(a[1]))
-    .map(([keyId, row]) => {
-      const record = state.gateway?.keys?.find((k) => k.id === keyId)
-      const name = record?.name || (keyId === '-' ? '（未认证）' : keyId)
-      return `<tr>
-        <td>${esc(name)}</td>
-        <td class="num">${row.requests}</td>
-        <td class="num">${formatTokens(row.input)}</td>
-        <td class="num">${formatTokens(row.output)}</td>
-        <td class="num">${row.avgTtftMs ? `${row.avgTtftMs}ms` : '—'}</td>
-      </tr>`
-    }).join('')
-
-  const modelRows = Object.entries(usage.byModel || {})
-    .sort((a, b) => tokenTotal(b[1]) - tokenTotal(a[1]))
-    .slice(0, 15)
-    .map(([model, row]) => `<tr>
-      <td class="mono">${esc(model)}</td>
-      <td class="num">${row.requests}</td>
-      <td class="num">${formatTokens(row.input)}</td>
-      <td class="num">${formatTokens(row.output)}</td>
-      <td class="num">${row.avgTtftMs ? `${row.avgTtftMs}ms` : '—'}</td>
-    </tr>`).join('')
-
-  const providerRows = Object.entries(usage.byProvider || {})
-    .sort((a, b) => tokenTotal(b[1]) - tokenTotal(a[1]))
-    .map(([providerId, row]) => {
-      const name =
-        state.providers.find((p) => p.id === providerId)?.name ||
-        (providerId === '-' ? '（未成功）' : providerId)
-      return `<tr>
-        <td>${esc(name)}</td>
-        <td class="num">${row.requests}</td>
-        <td class="num">${formatTokens(row.input)}</td>
-        <td class="num">${formatTokens(row.output)}</td>
-        <td class="num">${row.avgLatencyMs ? `${row.avgLatencyMs}ms` : '—'}</td>
-      </tr>`
-    }).join('')
-
-  const emptyRow = (cols) =>
-    `<tr><td colspan="${cols}" style="text-align:center;color:var(--faint);padding:20px">无数据</td></tr>`
-
-  setPageSubFor(
-    'usage',
-    t('最近 {n} 天 · {req} 次请求 · {tok} token', {
-      n: usageRange,
-      req: totals.requests,
-      tok: formatTokens(tokenTotal(totals)),
-    }),
-  )
-
-  view.innerHTML = `
-    ${seg}
-    <div class="hint" style="margin-top:10px">${t('这里只统计走 ManageAPI 网关的请求。DSH 插件直连渠道的用量记在插件自己那边，不混进这张站点表——它没有供给也没有价格，混进来只会让「按站点」多出几个不存在的站。')}</div>
-    <div class="stats" style="margin-top:16px">
-      <div class="stat"><div class="k">请求数</div><div class="v">${totals.requests}</div></div>
-      <div class="stat"><div class="k">输入 token</div><div class="v">${formatTokens(totals.input)}</div></div>
-      <div class="stat"><div class="k">输出 token</div><div class="v">${formatTokens(totals.output)}</div></div>
-      <div class="stat"><div class="k">错误</div><div class="v">${totals.errors || 0}</div></div>
-    </div>
-
-    <h3 class="section-title">按天</h3>
-    <div class="card" style="padding:14px 16px 10px">
-      <div class="bars">${bars}</div>
-      <div class="hint" style="margin-top:8px">柱高按 token 总量，悬停看当天明细。</div>
-    </div>
-
-    <h3 class="section-title">按 Key</h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Key</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">平均首字</th></tr></thead>
-        <tbody>${keyRows || emptyRow(5)}</tbody>
-      </table>
-    </div>
-
-    <h3 class="section-title">按模型</h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>模型</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">平均首字</th></tr></thead>
-        <tbody>${modelRows || emptyRow(5)}</tbody>
-      </table>
-    </div>
-
-    <h3 class="section-title">按站点</h3>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>站点</th><th class="num">请求</th><th class="num">输入</th><th class="num">输出</th><th class="num">平均耗时</th></tr></thead>
-        <tbody>${providerRows || emptyRow(5)}</tbody>
-      </table>
-    </div>`
+  view.innerHTML = renderUsageView({
+    usage: usageData || state.usage || {},
+    state,
+    usageRange,
+    t,
+    esc,
+    formatTokens,
+    tokenTotal,
+    setPageSubFor,
+  })
 }
 
 // ------------------------------------------------------------- 基准价视图
