@@ -166,6 +166,23 @@
 | 7 复杂交互与发布素材 | web/app.js 的 monitor、decision、gateway、benchmark 区，web/free-*.js、index.html、style.css、i18n.js。验收后单独更新 docs/screenshot-*.png、site/assets/shot-*.webp | `node .test/check-order-reason.mjs`<br>`node .test/check-free-quota-view.mjs`<br>`node .test/check-panel-ignored.mjs`<br>`node .test/check-i18n-leaks.mjs`<br>重跑四组合与桌面场景，覆盖调序保存失败、分组、免费两栏、复制与轮换 | 多页联动或素材误含数据。页面与素材独立回退，截图仅用虚构样本 | 6–9 |
 | 8 可选签名更新 | desktop/src/update.rs、tauri.conf.json、发布清单与签名流程，新增 desktop/tests/updater.rs | `cargo test --locked --manifest-path desktop/Cargo.toml --test updater`<br>`cargo tauri build --bundles nsis`（desktop/ 内）<br>覆盖有效升级、坏签名、断网、降级、取消、长流和安装失败 | 安装时提前关壳。停发更新清单，恢复签名整包手动升级 | 4–7 |
 
+### 思考强度建议
+
+使用 agent 实施时，按阶段设置思考强度：
+
+| 阶段 | 思考强度 | 原因 |
+| --- | --- | --- |
+| 0 测试基线隔离 | high | 改测试工具链，容易出现假通过 |
+| 1 全站样式 / 可访问性 / 窄屏 | medium，自查时 high | 机械替换为主，共享样式影响九页 |
+| 2 daemon 生命周期、锁、端口 | high 或 xhigh | 并发、退出竞态与数据保护，风险最高 |
+| 3 Windows 试用壳 | high | 新语言新工程，进程守护和就绪协议易出错 |
+| 4 签名安装 | medium | 流程与配置为主，按清单执行 |
+| 5–7 前端分页改版 | medium，涉及状态、轮询、i18n 时 high | 以抽取和样式为主，逐页验收 |
+| 8 可选签名更新 | high | 验签、回滚与升级时序 |
+| 独立评审 agent | high | 需要主动找漏洞 |
+
+默认 high；纯搬运、纯样式用 medium；阶段 2、3 及卡住的缺陷用 xhigh；max 仅在反复修不好时临时使用。
+
 ### 验收命令的环境与判据
 
 **离线和端到端。** 阶段 0 先处理两处真实库复制、runner、harness 与子脚本的临时清理。使用仓库外新目录，隔离数据、备份、浏览器配置。本机清理按全局规则使用 `D:\AgentData\ops\Send-ToRecycleBin.ps1`，受保护项目只报告。预检固定端口，遇占用中止该组并报告，防止写到已有服务。新 Node 测试复用 harness，原生测试放在 desktop/，避免 npm test 依赖 Rust 或 Chrome。
