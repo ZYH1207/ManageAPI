@@ -19,6 +19,7 @@ import { runProbes } from './probe-runner.js'
 import { collectProviderSnapshots } from './monitor-runner.js'
 import { spawn } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
+import { desktopPreflight, emitReady } from './desktop-guard.js'
 
 const args = process.argv.slice(2)
 function flag(name, fallback) {
@@ -30,6 +31,7 @@ function flag(name, fallback) {
 
 const preferredPort = Number(flag('port', process.env.PORT || 4319))
 const shouldOpen = Boolean(flag('open', false))
+const desktopMode = Boolean(flag('desktop', false))
 const HOST = '127.0.0.1'
 
 await mkdir(dataDir(), { recursive: true })
@@ -41,6 +43,7 @@ await mkdir(dataDir(), { recursive: true })
 const lock = await acquireInstanceLock({ port: preferredPort })
 if (lock.conflict) {
   const { pid, port, startedAt } = lock.conflict
+  if (desktopMode) emitReady({ status: 'blocked', code: 'lock-conflict', conflict: { pid, port, startedAt } })
   console.error('')
   console.error(`  已有 ManageAPI 实例在运行（PID ${pid}${port ? `，端口 ${port}` : ''}）。`)
   if (startedAt) console.error(`  启动时间 ${startedAt}`)
@@ -48,6 +51,24 @@ if (lock.conflict) {
   console.error(`  如果确认旧进程已退出，删除锁文件后重试：${lock.file}`)
   console.error('')
   process.exit(1)
+}
+
+// 桌面模式：拿锁之后、任何业务写入与启动备份轮转之前做一次只读检查，
+// 防止空库/坏库被静默初始化覆盖历史数据（见 daemon/desktop-guard.js）。
+if (desktopMode) {
+  const preflight = await desktopPreflight({ dataDir: dataDir(), backupDir: backupRoot() })
+  if (!preflight.ok) {
+    emitReady({
+      status: 'blocked',
+      code: preflight.code,
+      message: preflight.message,
+      backup: preflight.backup || null,
+      scene: preflight.scene || null,
+    })
+    console.error(`  [桌面保护] ${preflight.message}`)
+    if (preflight.backup) console.error(`  最近备份候选 ${preflight.backup}`)
+    process.exit(2)
+  }
 }
 
 // 启动备份必须放在 ensureGatewayKeys 前面：它可能会给空库补网关 Key，
@@ -115,6 +136,11 @@ try {
   await lock.update({ port })
 } catch (error) {
   console.error('[daemon] 更新锁文件端口失败：', error)
+}
+
+// 结构化就绪消息：监听、锁回写完成后发出，供桌面壳逐行解析（协议版本 / PID / 实际端口）
+if (desktopMode) {
+  emitReady({ status: 'ready', port, url, gatewayEnabled: Boolean(gateway.enabled) })
 }
 
 const stopBackups = startBackupScheduler({ logger: console })

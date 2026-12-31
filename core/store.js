@@ -17,7 +17,7 @@ import { writeJsonAtomic } from './fsx.js'
 // 副作用引入：模块加载时把 globalThis.fetch 换成带代理支持的版本（见 core/http.js）
 import './http.js'
 
-const DB_VERSION = 3
+export const DB_VERSION = 3
 
 /** 写盘串行链（见 mutate） */
 let writeChain = Promise.resolve()
