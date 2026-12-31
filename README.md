@@ -68,6 +68,10 @@ node daemon/index.js --port 5000   # 指定端口（被占用会自动往后找�
 node daemon/index.js --open        # 启动后自动开浏览器
 ```
 
+**Windows 桌面版（可选）**
+
+不想开终端的话，去 [Releases](https://github.com/ZYH1207/ManageAPI/releases) 下载 `ManageAPI_<版本>_x64-setup.exe`。装好后从开始菜单打开面板，关窗收进托盘，网关继续在后台服务。桌面版与源码版共用同一份 `~/.manage-api` 数据，卸载不会删除数据；首版升级方式为手动下载新安装包。
+
 **五步上手**
 
 1. **站点**页添加中转站（地址以 `/v1` 结尾），粘贴 Key

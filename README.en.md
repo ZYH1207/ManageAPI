@@ -64,6 +64,10 @@ node daemon/index.js --port 5000   # custom port (walks forward if taken)
 node daemon/index.js --open        # open the browser on start
 ```
 
+**Windows desktop app (optional)**
+
+If you'd rather not use a terminal, download `ManageAPI_<version>_x64-setup.exe` from [Releases](https://github.com/ZYH1207/ManageAPI/releases). Launch the panel from the Start menu; closing the window hides it to the tray and the gateway keeps running. The desktop app shares the same `~/.manage-api` data with the CLI, and uninstalling does not delete your data. Upgrades are manual (download and run the new installer).
+
 **Five steps**
 
 1. Add a relay on **Sites** (the URL must end with `/v1`), paste its key
