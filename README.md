@@ -225,7 +225,7 @@ node daemon/index.js --open  # 本地开发
 
 ## 友情链接
 
-- [TokenBigKing](https://www.tokenbigking.com) —— 中转站比价实测，每天更新人民币到手价，帮你选站；ManageAPI 帮你管站。
+- [TokenBigKing](https://www.tokenbigking.com) —— 中转站比价实测，每天更新人民币到手价。
 
 ## License
 
