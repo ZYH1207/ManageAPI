@@ -223,6 +223,10 @@ node daemon/index.js --open  # 本地开发
 - 邮箱：<2385377554@qq.com>
 - 博客：<https://zyh1207.github.io/>
 
+## 友情链接
+
+- [TokenBigKing](https://www.tokenbigking.com) —— 中转站比价实测，每天更新人民币到手价，帮你选站；ManageAPI 帮你管站。
+
 ## License
 
 [MIT](LICENSE)
